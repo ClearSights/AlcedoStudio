@@ -110,6 +110,25 @@ TEST_F(ProjectMaintenanceStorageTest, BrokenRetainedReferenceRejectsWholeBatch) 
   EXPECT_TRUE(Find(3).removable);
   EXPECT_EQ(Find(3).retained_id, 2);
 }
+TEST_F(ProjectMaintenanceStorageTest, MarkAddedAfterReviewRejectsTheWholeRemovalBatch) {
+  Add(1);
+  Add(2);
+  Add(3);
+  ASSERT_TRUE(service_.Scan(*database_));
+  const std::vector<sl_element_id_t> ids{3, 2};
+  const auto                         removals = service_.Selection(ids);
+  for (const auto* mark : {"color_labels=4", "color_labels=0,delete_mark=true"}) {
+    Execute(std::string("UPDATE Image SET ") + mark + " WHERE id=2");
+    const auto images  = Rows("Image");
+    const auto entries = Rows("Element");
+    const auto roots   = Rows("PipelineRoot");
+    EXPECT_THROW(ProjectMaintenanceStore(*database_).RemovePristineProjectEntries(removals),
+                 std::exception);
+    EXPECT_EQ(Rows("Image"), images);
+    EXPECT_EQ(Rows("Element"), entries);
+    EXPECT_EQ(Rows("PipelineRoot"), roots);
+  }
+}
 TEST_F(ProjectMaintenanceStorageTest, InjectedOwnerFailureRollsBackAllRelatedTables) {
   Add(1);
   Add(2);

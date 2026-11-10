@@ -135,7 +135,7 @@ class ImportJob {
   using FinishedCallback = std::function<void(const ImportResult&)>;
 
   /// Set by the caller to cancel the job. Admission and source reads observe this request;
-  /// unread or partially hashed occurrences report CANCELED. Completed work is finalized.
+  /// unread occurrences report CANCELED. Completed work is finalized.
   std::atomic<bool>          canceled_{false};
   std::atomic<bool>          cancelation_acked_{false};
   std::atomic<bool>          submission_closed_{false};

@@ -52,6 +52,27 @@ TEST_F(ProjectMaintenanceServiceTest, RatedUneditedEntryIsProtected) {
   const sl_element_id_t id = 2;
   EXPECT_THROW(service_.Selection(std::span(&id, 1)), std::invalid_argument);
 }
+TEST_F(ProjectMaintenanceServiceTest,
+       ColorLabelsAndDeletionMarksProtectDuplicateAndMissingEntries) {
+  Add(1);
+  Add(2);
+  Add(3);
+  Execute(
+      "UPDATE Image SET color_labels=1 WHERE id=2;"
+      "UPDATE Image SET delete_mark=true WHERE id=3");
+  ASSERT_TRUE(service_.Scan(*database_));
+  EXPECT_TRUE(Find(1).removable);
+  EXPECT_EQ(Find(1).retained_id, 2);
+  for (const sl_element_id_t id : {2U, 3U}) {
+    EXPECT_FALSE(Find(id).removable);
+    EXPECT_THROW(service_.Selection(std::span(&id, 1)), std::invalid_argument);
+  }
+  std::filesystem::remove(source_);
+  ASSERT_TRUE(service_.Scan(*database_));
+  EXPECT_TRUE(Find(1).removable);
+  EXPECT_FALSE(Find(2).removable);
+  EXPECT_FALSE(Find(3).removable);
+}
 TEST_F(ProjectMaintenanceServiceTest, RenamedVersionAndMissingSourceRemainProtected) {
   Add(1);
   Execute("UPDATE VersionRef SET display_name='Keep work' WHERE element_id=1");

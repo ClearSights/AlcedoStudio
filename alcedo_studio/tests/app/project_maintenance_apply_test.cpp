@@ -79,6 +79,16 @@ class ProjectMaintenanceApplyTest : public ::testing::Test {
   std::vector<MaintenanceRemoval> removals_;
 };
 TEST_F(ProjectMaintenanceApplyTest, SuccessfulMaintenancePreservesCompleteHistoryAndReopens) {
+  {
+    auto guard = project_->GetStorage()->GetDatabase().GetConnectionGuard();
+    auto lock  = guard.Lock();
+    duckorm::execute(
+        guard.conn_,
+        duckorm::expr::raw(std::format(
+            "UPDATE Image SET color_labels=5,delete_mark=true WHERE id=(SELECT image_id FROM "
+            "FileImage WHERE file_id={})",
+            *removals_.front().retained_id)));
+  }
   std::vector<size_t>       processed;
   ProjectMaintenancePackage operation({}, [&](size_t completed, size_t total) {
     EXPECT_TRUE(operation.BackupVerified());
@@ -103,6 +113,7 @@ TEST_F(ProjectMaintenanceApplyTest, SuccessfulMaintenancePreservesCompleteHistor
   Storage reopened(db);
   EXPECT_EQ(Count(reopened.GetDatabase(), "Image"), 1);
   EXPECT_EQ(Count(reopened.GetDatabase(), "PipelineRoot"), 1);
+  EXPECT_EQ(Count(reopened.GetDatabase(), "Image WHERE color_labels=5 AND delete_mark"), 1);
   ProjectMaintenanceService repeat;
   ASSERT_TRUE(repeat.Scan(reopened.GetDatabase()));
   EXPECT_TRUE(repeat.Findings().empty());
@@ -207,6 +218,34 @@ TEST_F(ProjectMaintenanceApplyTest, ReviewThenRatingPreventsSelectedRemoval) {
             "UPDATE Image SET rating=3,metadata=json_merge_patch(metadata,'{{\"Rating\":3}}') "
             "WHERE id=(SELECT image_id FROM FileImage WHERE file_id={})",
             ids_.front())));
+  }
+  ProjectMaintenancePackage operation;
+  EXPECT_THROW(operation.Apply(project_, original_, removals_), std::exception);
+  EXPECT_FALSE(operation.Installed());
+  EXPECT_EQ(LiveCount(), 2);
+}
+TEST_F(ProjectMaintenanceApplyTest, ReviewThenColorLabelPreventsSelectedRemoval) {
+  auto guard = project_->GetStorage()->GetDatabase().GetConnectionGuard();
+  {
+    auto lock = guard.Lock();
+    duckorm::execute(guard.conn_, duckorm::expr::raw(std::format(
+                                      "UPDATE Image SET color_labels=2 WHERE id=(SELECT image_id "
+                                      "FROM FileImage WHERE file_id={})",
+                                      ids_.front())));
+  }
+  ProjectMaintenancePackage operation;
+  EXPECT_THROW(operation.Apply(project_, original_, removals_), std::exception);
+  EXPECT_FALSE(operation.Installed());
+  EXPECT_EQ(LiveCount(), 2);
+}
+TEST_F(ProjectMaintenanceApplyTest, ReviewThenDeletionMarkPreventsSelectedRemoval) {
+  auto guard = project_->GetStorage()->GetDatabase().GetConnectionGuard();
+  {
+    auto lock = guard.Lock();
+    duckorm::execute(guard.conn_, duckorm::expr::raw(std::format(
+                                      "UPDATE Image SET delete_mark=true WHERE id=(SELECT image_id "
+                                      "FROM FileImage WHERE file_id={})",
+                                      ids_.front())));
   }
   ProjectMaintenancePackage operation;
   EXPECT_THROW(operation.Apply(project_, original_, removals_), std::exception);

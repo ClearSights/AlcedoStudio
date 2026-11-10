@@ -2,7 +2,7 @@
 
 Created: 2026-11-08
 
-Updated: 2026-11-09
+Updated: 2026-11-10
 
 Status: Import Duplicate Skipping I1-I5 is implemented and verified on Windows.
 Project Maintenance PM1-PM5 is implemented and qualified on Windows; platform and native review limits are recorded in its feature plan. The separate one-time cleanup of Photos is complete.
@@ -19,6 +19,10 @@ The feature plans contain detailed phases, API changes, tests, commands, and com
 This document records shared decisions, dependency limits, and historical evidence.
 The earlier combined D1-D6 sequence is superseded. Do not execute its former phases.
 
+The 2026-11-10 revision uses path-and-size import comparisons and protects color labels and
+deletion marks during maintenance. The Release app and targeted Windows/CUDA tests passed.
+See [current qualification](import_duplicate_skipping_plan.md#12-current-qualification-2026-11-10).
+
 ## 1. Approved product decisions
 
 ### 1.1 Import duplicate skipping
@@ -26,17 +30,21 @@ The earlier combined D1-D6 sequence is superseded. Do not execute its former pha
 Use the normalized full source image path to select duplicate candidates. Preserve every folder
 component. Different source paths remain separate images, even when their names and bytes match.
 
-Within one matching path, compare file size in bytes first. Compare SHA-256 only when sizes match.
-Store the source size and digest during each successful new import. This gives later comparisons
-an import-time value. Hashing a legacy file later cannot reconstruct its historical bytes.
+Within one matching path, compare only the current and recorded byte sizes. Do not hash file
+contents or store source hashes. On a changed size, preserve IDs, edits, ratings, color labels,
+deletion marks, masks, Versions, and memberships. Record the new size, notify the user, and refresh
+affected previews/editor content. The user accepts undetected same-size changes.
 
 | Comparison | Required result |
 | --- | --- |
 | Different normalized full source paths | Import as separate images |
-| Same path, same byte size, same recorded SHA-256 | Skip the duplicate |
-| Same path, different byte size or recorded SHA-256 | Report a changed source; do not silently skip |
-| Same path, no recorded identity | Establish an explicitly identified current-source legacy value, without a historical claim |
+| Same path and recorded byte size | Skip the duplicate |
+| Same path and different recorded byte size | Reuse the entry with its existing edits and ratings; record the new size |
+| Same path without a recorded size | Record the current readable size and skip |
 | Missing or unrecorded entry at another path | Do not block an unrelated import |
+
+The owner confirmed that Photos.alcd already uses size-only storage. The hash prototype was not
+merged upstream. Do not retain prototype hash migration or cleanup on project opening.
 
 The option is enabled by default. Put its visible control at
 **Settings > Default Behavior > Import > Skip duplicate imports**.
@@ -54,6 +62,9 @@ only against an entry whose import completed successfully. Count duplicates inde
 failures. Preserve existing edits, ratings, Versions, and album memberships.
 
 ### 1.2 Project Maintenance
+
+Color labels and deletion marks are owner-managed user work. Protect them during scan and removal,
+including marks added after review. Preserve their exact values on surviving entries after reopen.
 
 Deliver Project Maintenance as a separate product feature. Add its text button directly below
 **Background Tasks** in the top-left Collections sidebar. Open one application-owned review dialog.
@@ -87,10 +98,10 @@ Do not add a generation, version counter, or a new stale-result protocol.
 | Feature | Responsibilities | Detailed plan | Status |
 | --- | --- | --- | --- |
 | Import duplicate skipping | ImportService owns admission, source identity, and checked finalization. Import preferences own the setting. Existing UI and automation adapters pass request options. | [Import phases](import_duplicate_skipping_plan.md) | implemented; Windows verified |
-| Project Maintenance | The host-owned service and controller own scan, findings, selection, backup, checked removal, and publication. The controller coordinates project activation. Storage and history owners perform focused operations. | [Maintenance phases](project_maintenance_plan.md) | planned |
+| Project Maintenance | The host-owned service and controller own scan, findings, selection, backup, checked removal, and publication. The controller coordinates project activation. Storage and history owners perform focused operations. | [Maintenance phases](project_maintenance_plan.md) | implemented; Windows verified |
 
 Neither feature requires the other feature's UI or database schema to ship.
-Maintenance does not need an import fingerprint table to identify repeated full paths.
+Maintenance does not need the import size table to identify repeated full paths.
 Import skipping does not need a maintenance scan or removal workflow.
 
 Import now provides the shared pure path utility:
@@ -116,9 +127,9 @@ The detailed feature documents are authoritative for phase work and completion e
 
 | Feature phase | Result | Expected changed lines | Status |
 | --- | --- | ---: | --- |
-| I1 | Shared full-path identity and source fingerprint persistence | 1,100-1,700 | complete on Windows |
+| I1 | Shared full-path comparison and source-size persistence | 1,100-1,700 | complete on Windows |
 | I2 | Checked finalization owned by ImportService | 1,000-1,700 | complete |
-| I3 | Path, size, and SHA-256 duplicate admission with correct counts | 1,100-1,900 | complete on Windows |
+| I3 | Path-and-size duplicate admission with correct counts | 1,100-1,900 | complete on Windows |
 | I4 | Settings preference and UI/automation option propagation | 850-1,500 | complete |
 | I5 | Import integration, failure, and resource qualification | 650-1,100 | complete on Windows; platform limits recorded |
 | PM1 | Read-only full-path scan and preservation evidence | 900-1,500 | complete on Windows; limits recorded |
@@ -144,7 +155,7 @@ Paths in this table are relative to `alcedo_studio/`.
 | UI filtering | `src/ui/alcedo_main/album_backend/import_export.cpp:190` | Removes repeated raw path strings in one request. Equivalent Windows spellings can remain. |
 | Import finalization | `src/app/import_service.cpp:440` | Image, root, and filesystem writes finish separately. The image-pool sync result is not checked. |
 | Existing checksum | `src/image/image.cpp:302` | Hashes Image object memory. It is unsuitable for source identity. |
-| Image mapping | `src/include/storage/mapper/image/image_mapper.hpp:63` | Uses positional mapping. Keep optional fingerprint persistence separate. |
+| Image mapping | `src/include/storage/mapper/image/image_mapper.hpp:63` | Uses positional mapping. Keep optional source-size persistence separate. |
 | Settings | `src/ui/alcedo_main/qml/SettingDialog.qml:621` | Default Behavior exists. Reset and Apply already stage settings changes. |
 | Import dialogs | `src/ui/alcedo_main/qml/AppDialogs.qml:41` | File selection starts import. Folder selection opens the existing scan/type dialog. |
 | Sidebar | `src/ui/alcedo_main/qml/CollectionsPanel.qml:20` | The utility list contains Search and Background Tasks. Maintenance follows Background Tasks. |
@@ -277,6 +288,9 @@ Do not mark a phase complete without that evidence.
 
 ## 7. Import implementation completion (2026-11-09)
 
+Historical hash-prototype evidence follows. The approved size-only behavior in section 1.1 and
+the current import feature plan supersede this earlier source-identity design and API list.
+
 I1-I5 are implemented. The default-on setting applies to file, folder, drop, and automation requests.
 An explicit automation boolean overrides the saved preference for one request. Native file/folder
 selection and folder scan/type confirmation retain their existing flows. Welcome now exposes a
@@ -307,7 +321,7 @@ Actual feature work before roadmap records totals 2,646 changed lines, plus a se
 LF-only conversion in commit `6f4857f6`. Shared core changes are counted once across I2/I3.
 Feature changes remain uncommitted. No remote push was made.
 
-See [phase completion records](import_duplicate_skipping_plan.md#7-detailed-phases) for owner APIs
+See [phase completion records](import_duplicate_skipping_plan.md#7-detailed-phases-historical-implementation-records) for owner APIs
 and success/failure chains, and [execution evidence](import_duplicate_skipping_plan.md#11-execution-evidence-2026-11-09)
 for exact commands, per-suite counts, source-I/O/memory measurements, file-size review, and limits.
 Project Maintenance and the historical cleanup records are separate from this completion.

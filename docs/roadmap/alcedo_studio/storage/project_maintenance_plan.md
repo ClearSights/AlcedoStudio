@@ -2,6 +2,8 @@
 
 Date: 2026-11-09
 
+Updated: 2026-11-10. Color-label and deletion-mark preservation now apply to scan and removal.
+
 Status: PM1-PM5 are implemented and qualified on Windows. Platform and native review limits are recorded in section 11.
 
 Source audit: `7bcac45d`.
@@ -155,7 +157,7 @@ probe. Never merge distinct visible paths by resolving symlinks,
 hard links, filenames, capture times, EXIF, or content hashes.
 
 This utility can be introduced by either feature's first phase. The other feature reuses it.
-Project Maintenance does not depend on the import fingerprint table, the import preference, or the
+Project Maintenance does not depend on the import source-size table, the import preference, or the
 import admission changes. It works when those changes have not shipped.
 
 The first release checks these concrete findings:
@@ -181,6 +183,9 @@ reads only the active Version's head. A removable entry must satisfy every condi
 
 1. Image and element bindings exist and belong to the requested entry.
 2. Both `Image.rating` and the metadata `Rating` are zero and agree.
+   `Image.color_labels` must be zero and `Image.delete_mark` must be false.
+   A color label or deletion mark protects the entry, including when added after scan review.
+   Recheck these fields through the same storage inspection before any removal transaction.
 3. `CommitGraphStore::LoadGraph` succeeds. Its root has zero stored commits, including unreachable
    or undone commits. Any stored commit protects the entry.
 4. The entry has exactly its original Default Version at the empty root head. Additional or
@@ -364,8 +369,8 @@ connection, the Database lock, and one transaction in the staged database.
   Delete an Image only after its last FileImage reference is gone. Keep shared mask assets unless
   their owner proves that no retained pipeline or history refers to them.
 - Remove semantic/AI rows for removed entries through their owners. If the import feature's
-  optional fingerprint table exists, the last-Image-reference removal owner also removes its unused
-  fingerprint. That integration belongs to the import feature's storage owner; maintenance calls
+  optional ImageSourceSize table exists, the last-Image-reference removal owner also removes
+  its unused size row. That integration belongs to the import feature's storage owner; maintenance calls
   the ordinary Image removal operation and acquires no import feature dependency. Do not add
   independent SQL copies of those owners.
 - Publish no notifications until the transaction and package activation are complete.
@@ -451,7 +456,7 @@ Before implementation, reread AGENTS.md, CONTRIBUTING.md, `alcedo-create-plan`, 
 Prove the distinction between repeated full paths, missing sources, and protected work.
 
 **Inputs and prerequisites:** Current source; shared path utility if already delivered by import.
-Otherwise introduce that utility here with the same API. No fingerprint database is required.
+Otherwise introduce that utility here with the same API. No source-size database is required.
 
 **Modules, files, and APIs:** Proposed ProjectMaintenanceService and result definitions; shared path
 utility; ElementStore scoped reads; CommitGraphStore reads; source-status utility; app CMake.
@@ -570,7 +575,7 @@ of the currently selected album. Exercise it only through isolated storage fixtu
 The staged package lifecycle does not exist yet, so the UI cannot call this mutator directly.
 
 **Modules, files, and APIs:** ElementStore, related mappers, ImageStore, CommitGraphStore, annotation
-owners, MaskAssetStore, optional fingerprint owner; proposed RemovePristineProjectEntries.
+owners, MaskAssetStore, source-size storage owner; proposed RemovePristineProjectEntries.
 
 **Data rules and invariants:** One operation-boundary connection/lock and one transaction.
 Validate every pair before mutation. Preserve all protected rows and survivor-owned data.
@@ -1054,3 +1059,26 @@ The provided project files stayed unchanged throughout native qualification:
 `SyntheticMaintenance.initial.alcd` SHA-256 `CECA00B07A3F6EE0E7F8CFDF100924312D2D0948D921FDBA5D9E5C444152014A`.
 Only the disposable copy received the 105 removals. Its backup and temporary logs/copies were
 removed after recording the results. The supplied synthetic projects and launcher were retained.
+
+## 12. Mark preservation qualification (2026-11-10)
+
+Color labels and deletion marks were added after the initial maintenance implementation.
+`ProjectMaintenanceStore::Inspect` now reads both fields in its existing evidence query.
+Either mark protects an entry. Scan, staged-package revalidation, and direct transactional removal
+use that same owner operation. No extra per-entry query or copy of Image state was introduced.
+
+New evidence passed on Windows:
+
+- `ColorLabelsAndDeletionMarksProtectDuplicateAndMissingEntries`: neither marked duplicate nor
+  marked missing-source entry is removable or selectable.
+- `MarkAddedAfterReviewRejectsTheWholeRemovalBatch`: either mark added after scan rejects all
+  requested removals; Image, Element and pipeline-root rows remain unchanged.
+- `ReviewThenColorLabelPreventsSelectedRemoval` and
+  `ReviewThenDeletionMarkPreventsSelectedRemoval`: package revalidation refuses the changed selection.
+- `SuccessfulMaintenancePreservesCompleteHistoryAndReopens`: the retained Image keeps its exact
+  color-label mask and deletion mark after removal, package publication and reopen.
+
+All 53 selected maintenance cases passed: service 13, storage 12, package 11, model 5, controller 12.
+The Release app rebuilt successfully. Shared import/rendering checks and exact commands are in
+[current qualification](import_duplicate_skipping_plan.md#12-current-qualification-2026-11-10).
+The full suite and macOS execution were not run. No PR or commit was created for this revision.

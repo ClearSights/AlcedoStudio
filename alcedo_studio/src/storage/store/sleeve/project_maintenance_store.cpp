@@ -85,13 +85,13 @@ auto ProjectMaintenanceStore::Inspect(sl_element_id_t id) -> MaintenanceEntryEvi
   try {
     const auto rows = ReadRows(
         guard.conn_,
-        std::format(
-            "SELECT e.id,e.type,epoch_us(e.added_time) AS added_time,i.image_path,i.rating,"
-            "i.metadata,(SELECT count(*) FROM FileImage f WHERE f.image_id=i.id) AS bindings "
-            "FROM (SELECT {} AS id) requested LEFT JOIN Element e ON e.id=requested.id "
-            "LEFT JOIN FileImage fi ON fi.file_id=requested.id LEFT JOIN Image i ON "
-            "i.id=fi.image_id",
-            id));
+        std::format("SELECT e.id,e.type,epoch_us(e.added_time) AS added_time,i.image_path,i.rating,"
+                    "i.metadata,i.color_labels,i.delete_mark,"
+                    "(SELECT count(*) FROM FileImage f WHERE f.image_id=i.id) AS bindings "
+                    "FROM (SELECT {} AS id) requested LEFT JOIN Element e ON e.id=requested.id "
+                    "LEFT JOIN FileImage fi ON fi.file_id=requested.id LEFT JOIN Image i ON "
+                    "i.id=fi.image_id",
+                    id));
     if (rows.size() != 1 || rows[0]["id"].is_null() || rows[0]["type"] != 0 ||
         rows[0]["image_path"].is_null()) {
       throw std::runtime_error("Missing or ambiguous Element, FileImage, or Image reference");
@@ -109,6 +109,10 @@ auto ProjectMaintenanceStore::Inspect(sl_element_id_t id) -> MaintenanceEntryEvi
       result.protection_reasons.emplace_back("Image and metadata ratings disagree");
     }
     if (result.rating != 0) result.protection_reasons.emplace_back("Rated entry");
+    if (row.at("color_labels").get<int>() != 0)
+      result.protection_reasons.emplace_back("Color-labeled entry");
+    if (row.at("delete_mark").get<bool>())
+      result.protection_reasons.emplace_back("Deletion-marked entry");
     if (row["bindings"] != 1) result.protection_reasons.emplace_back("Shared Image binding");
     if (duckorm::select_int64(
             guard.conn_,

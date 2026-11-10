@@ -94,23 +94,6 @@ void Database::InitializeDB() {
       byte_size UBIGINT NOT NULL
     );
   )sql");
-  // Retain accepted sizes from this branch's older imports, then remove stored hashes.
-  // A transaction keeps the previous table and its values intact if migration fails.
-  if (duckorm::select_int64(
-          guard.conn_,
-          duckorm::expr::raw("SELECT count(*) FROM information_schema.tables "
-                             "WHERE table_schema='main' AND table_name='ImageSourceFingerprint'"))
-          .value_or(0)) {
-    duckorm::Transaction migration(guard.conn_);
-    RunDdl(guard.conn_, R"sql(
-      INSERT INTO ImageSourceSize
-        SELECT f.image_id, f.byte_size FROM ImageSourceFingerprint f
-        JOIN Image i ON i.id = f.image_id
-        WHERE NOT EXISTS (SELECT 1 FROM ImageSourceSize s WHERE s.image_id = f.image_id);
-      DROP TABLE ImageSourceFingerprint;
-    )sql");
-    migration.commit();
-  }
   PopulateSemanticLabelQueries(guard.conn_);
   initialized_ = true;
 }

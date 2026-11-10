@@ -558,24 +558,6 @@ TEST_F(ImportDuplicateSkippingTest, ChangedSizeUpdatesWithoutReadingSourceConten
 }
 #endif
 
-TEST_F(ImportDuplicateSkippingTest, OpeningOlderHashStorageKeepsSizeAndDropsAllStoredHashes) {
-  ASSERT_EQ(Run({source_}).imported_, 1);
-  const auto images = StoredRows("Image");
-  const auto roots  = StoredRows("PipelineRoot");
-  Execute(
-      "CREATE TABLE ImageSourceFingerprint (image_id BIGINT PRIMARY KEY, "
-      "byte_size UBIGINT NOT NULL, sha256 VARCHAR NOT NULL, basis VARCHAR NOT NULL)");
-  Execute(
-      "INSERT INTO ImageSourceFingerprint SELECT image_id, byte_size, repeat('a',64), "
-      "'import' FROM ImageSourceSize");
-  Execute("DROP TABLE ImageSourceSize");
-  Reopen();
-  EXPECT_EQ(Count("information_schema.tables WHERE table_name='ImageSourceFingerprint'"), 0);
-  EXPECT_EQ(Count("ImageSourceSize"), 1);
-  EXPECT_EQ(StoredRows("Image"), images);
-  EXPECT_EQ(StoredRows("PipelineRoot"), roots);
-  EXPECT_EQ(Run({source_}).duplicates_, 1);
-}
 TEST_F(ImportDuplicateSkippingTest, FailedSourceSizeUpdateKeepsThePreviousSizeAndAllUserState) {
   ASSERT_EQ(Run({source_}).imported_, 1);
   const auto size = std::filesystem::file_size(source_);

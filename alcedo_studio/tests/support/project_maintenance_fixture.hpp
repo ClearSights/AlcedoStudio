@@ -15,9 +15,13 @@
 
 namespace alcedo::test {
 auto MaintenanceTestDirectory() -> QString {
-  const auto root =
-      std::filesystem::path(__FILE__).parent_path().parent_path().parent_path().parent_path() /
-      "build/tmp/project_maintenance/cases";
+  const auto root = std::filesystem::path(__FILE__)
+                        .lexically_normal()
+                        .parent_path()
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "build/tmp/project_maintenance/cases";
   std::filesystem::create_directories(root);
   return QString::fromStdWString((root / "case-XXXXXX").wstring());
 }
