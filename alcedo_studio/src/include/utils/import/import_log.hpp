@@ -86,8 +86,8 @@ class ImportLog {
   auto Snapshot() const -> ImportLogSnapshot {
     std::lock_guard<std::mutex> lock(mtx_);
     ImportLogSnapshot           snapshot;
-    snapshot.duplicates_            = duplicates_;
-    snapshot.metadata_failed_       = rejected_;
+    snapshot.duplicates_      = duplicates_;
+    snapshot.metadata_failed_ = rejected_;
     snapshot.created_.reserve(entries_.size());
     snapshot.metadata_ok_.reserve(metadata_ok_.size());
     snapshot.metadata_failed_.reserve(entries_.size());
@@ -107,11 +107,11 @@ class ImportLog {
   }
 
  private:
-  mutable std::mutex                                      mtx_{};
-  std::unordered_map<image_id_t, ImportLogEntry>          entries_{};
-  std::unordered_set<image_id_t>                          metadata_ok_{};
-  std::vector<ImportLogEntry>                             rejected_;
-  std::vector<image_path_t>                               duplicates_;
+  mutable std::mutex                             mtx_{};
+  std::unordered_map<image_id_t, ImportLogEntry> entries_{};
+  std::unordered_set<image_id_t>                 metadata_ok_{};
+  std::vector<ImportLogEntry>                    rejected_;
+  std::vector<image_path_t>                      duplicates_;
 };
 
 }  // namespace alcedo

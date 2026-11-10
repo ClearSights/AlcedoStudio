@@ -106,12 +106,12 @@ struct ImportResult {
   uint32_t                        raw_updated_ = 0;
   std::vector<ImportSourceChange> source_changes_;
 
-  uint32_t                 duplicates_     = 0;
-  uint32_t                 raw_duplicates_ = 0;
+  uint32_t                        duplicates_     = 0;
+  uint32_t                        raw_duplicates_ = 0;
   /// Per-occurrence errors, including failures before an Image exists.
-  std::vector<ImportError> errors_;
+  std::vector<ImportError>        errors_;
   /// Nonempty when restoration failed. Admission stops and affected IDs remain in the log.
-  std::string              restoration_error_;
+  std::string                     restoration_error_;
   uint32_t requested_ = 0;
   uint32_t imported_  = 0;
   uint32_t failed_    = 0;

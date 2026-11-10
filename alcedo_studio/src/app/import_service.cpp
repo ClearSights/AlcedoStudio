@@ -27,10 +27,10 @@ auto IsRawExtension(const image_path_t& path) -> bool {
 /// Algorithm output owned until publication. The open reader protects the accepted bytes
 /// through persistence. Image data stays in the pool, with exclusive worker access until get().
 struct PreparedImport {
-  std::unique_ptr<SourceFileReader>        reader;
-  EncodedImageRoot                         root;
-  ImportErrorCode                          error = ImportErrorCode::UNKNOWN;
-  std::string                              message;
+  std::unique_ptr<SourceFileReader> reader;
+  EncodedImageRoot                  root;
+  ImportErrorCode                   error = ImportErrorCode::UNKNOWN;
+  std::string                       message;
 };
 
 /// Provisional IDs, source path, and owned pin/future of one bounded batch item.
@@ -85,15 +85,15 @@ auto ImportServiceImpl::ImportToFolder(const std::vector<image_path_t>& paths,
 void ImportServiceImpl::RunImport(const std::vector<image_path_t>& paths, const image_path_t& dest,
                                   const ImportOptions&              options,
                                   const std::shared_ptr<ImportJob>& job) {
-  auto&                                           progress = *job->progress_;
-  ImportResult                                    result;
-  SourceFileStore                                 sources(fs_service_->GetStorage()->GetDatabase());
+  auto&           progress = *job->progress_;
+  ImportResult    result;
+  SourceFileStore sources(fs_service_->GetStorage()->GetDatabase());
   std::map<std::wstring, std::vector<SourceFileBinding>> bindings;
-  std::vector<PendingImport>                      batch;
-  std::set<std::wstring>                          pending_paths;
-  bool                                            stop_admission = !restoration_error_.empty();
-  result.restoration_error_                                      = restoration_error_;
-  auto report                                                    = [&] {
+  std::vector<PendingImport>                             batch;
+  std::set<std::wstring>                                 pending_paths;
+  bool stop_admission       = !restoration_error_.empty();
+  result.restoration_error_ = restoration_error_;
+  auto report               = [&] {
     if (job->on_progress_) job->on_progress_(progress);
   };
   auto fail = [&](const image_path_t& path, ImportErrorCode code, const std::string& message,
@@ -309,8 +309,8 @@ void ImportServiceImpl::RunImport(const std::vector<image_path_t>& paths, const 
               throw SourceReadError(ImportErrorCode::CANCELED,
                                     "Import canceled before reading source");
             }
-            auto reader      = std::make_unique<SourceFileReader>(path);
-            auto image       = pin->Get();
+            auto reader = std::make_unique<SourceFileReader>(path);
+            auto image  = pin->Get();
             MetadataExtractor::ExtractEXIF_ToImage(path, *image, allowed);
             if (job->IsCancelled()) {
               throw SourceReadError(ImportErrorCode::CANCELED,

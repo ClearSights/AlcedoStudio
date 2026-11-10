@@ -88,12 +88,26 @@ class ProjectMaintenanceController final : public QObject {
   void Finished(bool success);
 
  private:
+  /// UI thread: validate reviewed IDs and resolve the backup folder/local file URL, then
+  /// reserve writes and prepare. Returns false for busy/unavailable state or invalid IDs.
   bool BeginApply(std::vector<sl_element_id_t> ids, const QString& backup_directory);
+  /// UI preparation timer: drain admitted tasks and finalize/save the editor before starting
+  /// the package worker. Preparation errors call Fail; writes stay reserved during activation.
   void ContinuePreparation();
+  /// UI thread after publication/restoration: close without saving and reopen original_path_.
+  /// Requires operation_; launch failure restores the backup or reports unresolved recovery.
   void OpenPublishedProject();
+  /// UI load-completion callback: verify activation before releasing artifacts/task locks.
+  /// Invalid activation starts restoration; restored activation reports the original failure.
   void OnProjectLoadFinished();
+  /// UI thread with operation_ set: retain the original error and restore on the worker, then
+  /// reopen. Repeated restoration or a worker failure keeps writes reserved for recovery.
   void Restore(const QString& reason);
+  /// UI thread: clear review/results and emit Finished(false) with the supplied error.
+  /// recovery=true keeps busy/task write restrictions; false finishes the failed task.
   void Fail(const QString& reason, bool recovery = false);
+  /// UI completion/shutdown path: wait for worker return without publishing state changes.
+  /// Never call on worker_; its UI notifications are queued and do not wait for this thread.
   void JoinWorker();
   ProjectMaintenanceService&                 service_;
   ProjectModule&                             project_;
