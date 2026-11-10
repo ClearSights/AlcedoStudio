@@ -169,6 +169,44 @@ TEST_F(AutomationLibraryCommandsTest, FolderRequestsKeepThePreferenceAndPerReque
   EXPECT_TRUE(session.host().import_behavior()->SkipDuplicateImports());
 }
 
+TEST_F(AutomationLibraryCommandsTest,
+       ChangedSourceReportsUpdatedCountAndNoticeAndReopensAsOneEntry) {
+  InProcessAutomationSession session;
+  const auto                 created =
+      session.CallResult("project.create", {{"folder", Folder()}, {"name", "changed_source"}});
+  ASSERT_FALSE(created.isEmpty());
+  const auto fixture = std::filesystem::path(__FILE__).parent_path().parent_path() /
+                       "resources/raster/adobe_rgb_exif_r03_no_icc.jpg";
+  const auto source  = QDir(Folder()).filePath("source.jpg");
+  ASSERT_TRUE(QFile::copy(ui::test::PathToQString(fixture), source));
+  const auto import = [&] {
+    const auto id = session
+                        .CallResult("library.import",
+                                    {{"paths", QJsonArray{source}}, {"skip_duplicates", true}})
+                        .value("task_id");
+    return session.CallResult("tasks.wait", {{"task_id", id}});
+  };
+  EXPECT_EQ(import().value("counts").toObject().value("completed").toInt(), 1);
+  QFile changed(source);
+  ASSERT_TRUE(changed.open(QIODevice::Append));
+  ASSERT_EQ(changed.write("x"), 1);
+  changed.close();
+  const auto result = import();
+  EXPECT_EQ(result.value("state").toString(), QStringLiteral("succeeded"));
+  const auto counts = result.value("counts").toObject();
+  EXPECT_EQ(counts.value("completed").toInt(), 1);
+  EXPECT_EQ(counts.value("updated").toInt(), 1);
+  EXPECT_EQ(counts.value("duplicates").toInt(), 0);
+  EXPECT_EQ(counts.value("failed").toInt(), 0);
+  EXPECT_TRUE(result.value("message").toString().contains("Existing edits and ratings"));
+  EXPECT_EQ(session.CallResult("library.list").value("total").toInt(), 1);
+  EXPECT_EQ(session.CallResult("project.open", {{"path", created.value("path")}})
+                .value("photo_count")
+                .toInt(),
+            1);
+  EXPECT_EQ(import().value("counts").toObject().value("duplicates").toInt(), 1);
+}
+
 TEST_F(AutomationLibraryCommandsTest, InvalidDuplicateOverrideIsRejectedBeforeImport) {
   InProcessAutomationSession session;
   const auto                 response =

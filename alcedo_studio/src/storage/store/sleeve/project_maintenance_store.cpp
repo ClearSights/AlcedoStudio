@@ -318,7 +318,7 @@ auto ProjectMaintenanceStore::RetainedRowDigests(std::span<const MaintenanceRemo
           retained, memberships, ids);
     } else if (table == "Image")
       query += " WHERE id NOT IN (" + images + ")";
-    else if (table == "ImageSourceFingerprint")
+    else if (table == "ImageSourceSize")
       query += " WHERE image_id NOT IN (" + images + ")";
     else if (table == "FileImage" || table == "PipelineParam" ||
              table.starts_with("SemanticImage") || table.starts_with("AiImage"))

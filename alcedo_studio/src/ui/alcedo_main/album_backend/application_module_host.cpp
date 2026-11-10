@@ -360,6 +360,8 @@ ApplicationModuleHost::ApplicationModuleHost(QObject* parent, LifecycleObserver 
                    editor_session_.get(),
                    [session = editor_session_.get()] { session->NotifyLutResourcesChanged(); });
   editor_session_->SetInteractionPolicy(interaction_policy_.get());
+  QObject::connect(import_export_.get(), &ImportExportHandler::SourceFileChanged,
+                   editor_session_.get(), &EditorSessionController::NotifySourceChanged);
   editor_session_->SetAlbumCatalog(library_.get());
   // control.acquire waits while the user drags a slider: the pending input of the editor has a
   // sequence that no Release or Cancel boundary sealed. Every session result and state change

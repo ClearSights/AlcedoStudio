@@ -39,7 +39,7 @@ set(STORAGE_SRCS
     "${ALCEDO_SRC_ROOT}/storage/store/database.cpp"
     "${ALCEDO_SRC_ROOT}/storage/store/duckdb_extension.cpp"
     "${ALCEDO_SRC_ROOT}/storage/store/image/image_store.cpp"
-    "${ALCEDO_SRC_ROOT}/storage/store/image/source_fingerprint_store.cpp"
+    "${ALCEDO_SRC_ROOT}/storage/store/image/source_file_store.cpp"
     "${ALCEDO_SRC_ROOT}/storage/store/semantic/semantic_model_registry.cpp"
     "${ALCEDO_SRC_ROOT}/storage/store/semantic/semantic_embedding_store.cpp"
     "${ALCEDO_SRC_ROOT}/storage/store/semantic/semantic_label_store.cpp"

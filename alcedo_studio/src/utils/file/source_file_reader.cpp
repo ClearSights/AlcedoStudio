@@ -1,11 +1,9 @@
 // Copyright 2026 Yurun Zi
 // SPDX-License-Identifier: GPL-3.0-only
-#include "utils/file/source_fingerprint.hpp"
+#include "utils/file/source_file_reader.hpp"
 
 #include <sys/stat.h>
 
-#include <QCryptographicHash>
-#include <array>
 #include <cerrno>
 #include <cstring>
 #ifdef _WIN32
@@ -17,7 +15,7 @@
 #endif
 
 namespace alcedo {
-SourceFingerprintReader::SourceFingerprintReader(const image_path_t& path) : path_(path) {
+SourceFileReader::SourceFileReader(const image_path_t& path) : path_(path) {
 #ifdef _WIN32
   file_ = _wfsopen(path.c_str(), L"rb", _SH_DENYWR);
 #else
@@ -60,34 +58,9 @@ SourceFingerprintReader::SourceFingerprintReader(const image_path_t& path) : pat
   }
 }
 
-SourceFingerprintReader::~SourceFingerprintReader() { std::fclose(file_); }
+SourceFileReader::~SourceFileReader() { std::fclose(file_); }
 
-auto SourceFingerprintReader::Read(const std::function<bool()>& canceled) -> SourceFingerprint {
-  std::rewind(file_);
-  QCryptographicHash          hash(QCryptographicHash::Sha256);
-  std::array<char, 64 * 1024> buffer;
-  uint64_t                    count = 0;
-  for (;;) {
-    if (canceled && canceled()) {
-      throw SourceReadError(ImportErrorCode::CANCELED, "Import canceled while reading source");
-    }
-    const auto read = std::fread(buffer.data(), 1, buffer.size(), file_);
-    count += read;
-    hash.addData(QByteArrayView(buffer.data(), static_cast<qsizetype>(read)));
-    if (read < buffer.size()) {
-      if (std::ferror(file_)) {
-        throw SourceReadError(ImportErrorCode::READ_FAILED, "Source read failed");
-      }
-      break;
-    }
-  }
-  if (count != size_) {
-    throw SourceReadError(ImportErrorCode::SOURCE_CHANGED, "Source size changed during import");
-  }
-  return {count, hash.result().toHex().toStdString()};
-}
-
-void SourceFingerprintReader::Validate(const SourceFingerprint& expected) {
+void SourceFileReader::Validate() const {
 #ifndef _WIN32
   struct stat info{};
   bool        changed = stat(path_.c_str(), &info) != 0 || uint64_t(info.st_dev) != device_ ||
@@ -102,13 +75,12 @@ void SourceFingerprintReader::Validate(const SourceFingerprint& expected) {
             info.st_mtim.tv_nsec != modified_nanoseconds_ ||
             info.st_ctim.tv_sec != changed_seconds_ || info.st_ctim.tv_nsec != changed_nanoseconds_;
 #endif
-  if (changed || Read() != expected) {
+  if (changed) {
     throw SourceReadError(ImportErrorCode::SOURCE_CHANGED, "Source changed during import");
   }
 #else
   // The CRT read handle uses FILE_SHARE_READ only: writers, renames and deletion cannot
   // succeed while this reader is alive, including across the metadata reader's reopen.
-  (void)expected;
 #endif
 }
 }  // namespace alcedo

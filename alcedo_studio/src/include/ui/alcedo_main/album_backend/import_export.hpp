@@ -69,6 +69,7 @@ class ImportExportHandler final : public QObject {
   Q_PROPERTY(int importCompleted READ ImportCompleted NOTIFY ImportStateChanged)
   Q_PROPERTY(int importFailed READ ImportFailed NOTIFY ImportStateChanged)
   Q_PROPERTY(int importDuplicates READ ImportDuplicates NOTIFY ImportStateChanged)
+  Q_PROPERTY(int importUpdated READ ImportUpdated NOTIFY ImportStateChanged)
   Q_PROPERTY(int importRawDuplicates READ ImportRawDuplicates NOTIFY ImportStateChanged)
   /// Subset of importFailed: files that are not a supported RAW or raster image.
   Q_PROPERTY(int importUnsupported READ ImportUnsupported NOTIFY ImportStateChanged)
@@ -199,6 +200,7 @@ class ImportExportHandler final : public QObject {
   [[nodiscard]] int  import_completed() const { return import_completed_; }
   [[nodiscard]] int  ImportFailed() const { return import_failed_; }
   [[nodiscard]] int  ImportDuplicates() const { return import_duplicates_; }
+  int                ImportUpdated() const { return import_updated_; }
   [[nodiscard]] int  ImportRawDuplicates() const { return import_raw_duplicates_; }
   [[nodiscard]] int  import_failed() const { return import_failed_; }
   [[nodiscard]] auto ImportStatus() const -> QString { return import_status_text_.Render(); }
@@ -248,6 +250,8 @@ class ImportExportHandler final : public QObject {
   }
 
  signals:
+  /// A persisted source-size update requires loaded bytes and previews to be refreshed.
+  void SourceFileChanged(uint element_id);
   void ImportStateChanged();
   void importStateChanged();
   void ExportStateChanged();
@@ -315,6 +319,7 @@ class ImportExportHandler final : public QObject {
   int                           import_completed_   = 0;
   int                           import_failed_      = 0;
   int                           import_duplicates_     = 0;
+  int                           import_updated_        = 0;
   int                           import_raw_duplicates_ = 0;
   ImportBehaviorPreferences*    import_preferences_    = nullptr;
   int                           import_unsupported_ = 0;

@@ -49,6 +49,9 @@ struct ImportOptions {
 };
 
 struct ImportProgress {
+  /// Existing same-path entries now using a source with a different recorded size.
+  std::atomic<uint32_t> updated_              = 0;
+  std::atomic<uint32_t> raw_updated_          = 0;
   std::atomic<uint32_t> duplicates_           = 0;
   std::atomic<uint32_t> raw_duplicates_       = 0;
   uint32_t              total_                = 0;
@@ -56,7 +59,7 @@ struct ImportProgress {
   /// Provisional SleeveFile nodes and Image bindings created by admission.
   std::atomic<uint32_t> placeholders_created_ = 0;
 
-  /// Images whose metadata, library binding, root, and source identity persisted successfully.
+  /// Images whose metadata, library binding, root, and source byte size persisted successfully.
   std::atomic<uint32_t> metadata_done_        = 0;
 
   std::atomic<uint32_t> failed_               = 0;
@@ -91,7 +94,18 @@ struct ImportError {
   std::string     message_{};
 };
 
+/// Change description for refreshing affected previews after a source-size update. The import
+/// owns these IDs and the path through completion; Image and history remain with their owners.
+struct ImportSourceChange {
+  image_path_t                                        path;
+  std::vector<std::pair<sl_element_id_t, image_id_t>> entries;
+};
+
 struct ImportResult {
+  uint32_t                        updated_     = 0;
+  uint32_t                        raw_updated_ = 0;
+  std::vector<ImportSourceChange> source_changes_;
+
   uint32_t                 duplicates_     = 0;
   uint32_t                 raw_duplicates_ = 0;
   /// Per-occurrence errors, including failures before an Image exists.
@@ -189,7 +203,7 @@ class ImportServiceImpl final : public ImportService {
   /// the image's history root after metadata extraction succeeds.
   std::shared_ptr<PipelineMgmtService> pipeline_service_ = nullptr;
 
-  /// Parallel source hashing, metadata reads, and root encoding, bounded by the import batch.
+  /// Parallel metadata reads and root encoding, bounded by the import batch.
   ThreadPool thread_pool_{std::max<size_t>(8, std::thread::hardware_concurrency())};
 
   /// Runs the placeholder loop of each import (sleeve element + pinned Image per file, then one

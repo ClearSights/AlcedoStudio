@@ -230,7 +230,7 @@ void ImportExportHandler::StartImportResolvedPaths(std::vector<image_path_t> pat
   import_prepared_    = 0;
   import_completed_   = 0;
   import_failed_      = 0;
-  import_duplicates_ = import_raw_duplicates_ = 0;
+  import_duplicates_ = import_raw_duplicates_ = import_updated_ = 0;
   import_unsupported_ = 0;
   import_excluded_    = 0;
   import_canceled_    = 0;
@@ -309,14 +309,15 @@ void ImportExportHandler::ApplyImportProgress() {
   const uint32_t        excluded    = progress.excluded_type_.load();
   const uint32_t        canceled    = progress.canceled_.load();
   const uint32_t        raw_failed  = progress.raw_failed_.load();
-  const uint32_t        raw_done    = progress.raw_imported_.load();
+  const uint32_t        raw_done = (progress.raw_imported_.load() + progress.raw_updated_.load());
   const uint32_t        failed      = progress.failed_.load();
-  const uint32_t        imported    = progress.metadata_done_.load();
+  const uint32_t        imported    = (progress.metadata_done_.load() + progress.updated_.load());
   const uint32_t        prepared    = progress.placeholders_created_.load();
   const uint32_t        total       = std::max<uint32_t>(progress.total_, 1);
 
   import_prepared_    = static_cast<int>(prepared);
   import_completed_   = static_cast<int>(imported);
+  import_updated_                   = static_cast<int>(progress.updated_.load());
   import_duplicates_                = static_cast<int>(progress.duplicates_.load());
   import_raw_duplicates_            = static_cast<int>(progress.raw_duplicates_.load());
   import_failed_      = static_cast<int>(failed);
@@ -660,7 +661,8 @@ void ImportExportHandler::FinishImport(const ImportResult& result) {
   auto snapshot =
       std::make_shared<const ImportLogSnapshot>(importJob->import_log_->Snapshot());
   import_phase_       = ImportPhaseState::Finalizing;
-  import_completed_   = static_cast<int>(result.imported_);
+  import_completed_      = static_cast<int>(result.imported_ + result.updated_);
+  import_updated_        = static_cast<int>(result.updated_);
   import_duplicates_     = static_cast<int>(result.duplicates_);
   import_raw_duplicates_ = static_cast<int>(result.raw_duplicates_);
   import_failed_      = static_cast<int>(result.failed_);
@@ -668,7 +670,7 @@ void ImportExportHandler::FinishImport(const ImportResult& result) {
   import_excluded_    = static_cast<int>(result.excluded_type_);
   import_canceled_    = static_cast<int>(result.canceled_);
   import_raw_total_     = static_cast<int>(result.raw_requested_);
-  import_raw_completed_ = static_cast<int>(result.raw_imported_);
+  import_raw_completed_  = static_cast<int>(result.raw_imported_ + result.raw_updated_);
   import_raw_failed_    = static_cast<int>(result.raw_failed_);
   import_status_text_ = PL_TEXT("Saving %1 imported photo(s) to the library...", result.imported_);
   emit ImportStateChanged();
@@ -738,6 +740,27 @@ void ImportExportHandler::CompleteImport(const ImportResult&                    
         result.imported_, result.duplicates_, result.canceled_, result.excluded_type_,
         result.unsupported_, errors);
   }
+  if (result.updated_ > 0) {
+    const auto notice = PL_TEXT(
+        "%1 source file(s) changed size. Existing edits and ratings now apply to the current "
+        "files.",
+        result.updated_);
+    task_text = PL_TEXT("%1 %2", task_text.Render(), notice.Render());
+    status_->SetServiceMessage(notice);
+    for (const auto& change : result.source_changes_)
+      for (const auto& [element, image] : change.entries) {
+        (void)image;
+        emit SourceFileChanged(element);
+      }
+    if (const auto thumbnails = project_->handler().thumbnail_service()) {
+      for (const auto& change : result.source_changes_) {
+        for (const auto& [element, image] : change.entries) {
+          thumbnails->InvalidateThumbnail(element);
+          (void)library_->thumbs().RefreshCurrentThumbnail(element, image);
+        }
+      }
+    }
+  }
   if (!result.errors_.empty()) {
     status_->SetServiceMessage(
         PL_TEXT("Import failed: %1", QString::fromStdString(result.errors_.front().message_)));
@@ -752,7 +775,8 @@ void ImportExportHandler::CompleteImport(const ImportResult&                    
   import_running_     = false;
   import_canceling_   = false;
   import_phase_       = ImportPhaseState::Idle;
-  import_completed_   = static_cast<int>(result.imported_);
+  import_completed_      = static_cast<int>(result.imported_ + result.updated_);
+  import_updated_        = static_cast<int>(result.updated_);
   import_duplicates_     = static_cast<int>(result.duplicates_);
   import_raw_duplicates_ = static_cast<int>(result.raw_duplicates_);
   import_failed_      = static_cast<int>(result.failed_);
@@ -760,7 +784,7 @@ void ImportExportHandler::CompleteImport(const ImportResult&                    
   import_excluded_    = static_cast<int>(result.excluded_type_);
   import_canceled_    = static_cast<int>(result.canceled_);
   import_raw_total_     = static_cast<int>(result.raw_requested_);
-  import_raw_completed_ = static_cast<int>(result.raw_imported_);
+  import_raw_completed_  = static_cast<int>(result.raw_imported_ + result.raw_updated_);
   import_raw_failed_    = static_cast<int>(result.raw_failed_);
   import_status_text_ = task_text;
   emit ImportStateChanged();

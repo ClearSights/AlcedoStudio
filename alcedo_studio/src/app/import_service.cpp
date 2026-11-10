@@ -12,8 +12,8 @@
 #include "edit/graph/pipeline_document.hpp"
 #include "image/metadata_extractor.hpp"
 #include "storage/store/edit_history/commit_graph_store.hpp"
-#include "storage/store/image/source_fingerprint_store.hpp"
-#include "utils/file/source_fingerprint.hpp"
+#include "storage/store/image/source_file_store.hpp"
+#include "utils/file/source_file_reader.hpp"
 #include "utils/file/source_image_path.hpp"
 
 namespace alcedo {
@@ -27,8 +27,7 @@ auto IsRawExtension(const image_path_t& path) -> bool {
 /// Algorithm output owned until publication. The open reader protects the accepted bytes
 /// through persistence. Image data stays in the pool, with exclusive worker access until get().
 struct PreparedImport {
-  std::unique_ptr<SourceFingerprintReader> reader;
-  SourceFingerprint                        fingerprint;
+  std::unique_ptr<SourceFileReader>        reader;
   EncodedImageRoot                         root;
   ImportErrorCode                          error = ImportErrorCode::UNKNOWN;
   std::string                              message;
@@ -88,8 +87,8 @@ void ImportServiceImpl::RunImport(const std::vector<image_path_t>& paths, const 
                                   const std::shared_ptr<ImportJob>& job) {
   auto&                                           progress = *job->progress_;
   ImportResult                                    result;
-  SourceFingerprintStore                          sources(fs_service_->GetStorage()->GetDatabase());
-  std::map<std::wstring, std::vector<image_id_t>> bindings;
+  SourceFileStore                                 sources(fs_service_->GetStorage()->GetDatabase());
+  std::map<std::wstring, std::vector<SourceFileBinding>> bindings;
   std::vector<PendingImport>                      batch;
   std::set<std::wstring>                          pending_paths;
   bool                                            stop_admission = !restoration_error_.empty();
@@ -165,20 +164,21 @@ void ImportServiceImpl::RunImport(const std::vector<image_path_t>& paths, const 
         if (stop_admission) throw std::runtime_error("Import stopped after restoration failure");
         std::vector<EncodedImageRoot> roots;
         for (auto i : accepted) {
-          prepared[i].reader->Validate(prepared[i].fingerprint);
+          prepared[i].reader->Validate();
           roots.push_back(std::move(prepared[i].root));
         }
         image_pool_service_->PersistImportedImages(images);
         const auto sync = fs_service_->Sync();
         if (!sync.success_) throw std::runtime_error(sync.message_);
         pipeline_service_->WriteImageRoots(std::move(roots));
-        std::vector<std::pair<image_id_t, SourceFingerprint>> identities;
-        for (auto i : accepted) identities.emplace_back(batch[i].image, prepared[i].fingerprint);
-        sources.InsertBatch(identities, "import");
-        for (auto i : accepted) prepared[i].reader->Validate(prepared[i].fingerprint);
+        std::vector<std::pair<image_id_t, uint64_t>> sizes;
+        for (auto i : accepted) sizes.emplace_back(batch[i].image, prepared[i].reader->Size());
+        sources.RecordSizes(sizes);
+        for (auto i : accepted) prepared[i].reader->Validate();
         for (auto i : accepted) {
           job->import_log_->MarkMetadataSuccess(batch[i].image);
-          bindings[batch[i].normalized].push_back(batch[i].image);
+          bindings[batch[i].normalized].push_back(
+              {batch[i].image, batch[i].element, prepared[i].reader->Size()});
           progress.metadata_done_.fetch_add(1);
           if (IsRawExtension(batch[i].path)) progress.raw_imported_.fetch_add(1);
         }
@@ -214,6 +214,12 @@ void ImportServiceImpl::RunImport(const std::vector<image_path_t>& paths, const 
       try {
         normalized = NormalizeSourceImagePath(path);
         if (options.skip_duplicates_ && pending_paths.contains(normalized)) flush();
+        // Completion reporting inside flush can deliver cancellation before this occurrence
+        // is inspected. Finalize the saved batch, then leave this source unread.
+        if (job->IsCancelled()) {
+          fail(path, ImportErrorCode::CANCELED, "Import canceled before the file was read");
+          continue;
+        }
         if (stop_admission) {
           fail(path, ImportErrorCode::DB_WRITE_FAILED,
                "Import admission stopped after storage failure");
@@ -221,53 +227,31 @@ void ImportServiceImpl::RunImport(const std::vector<image_path_t>& paths, const 
         }
         const auto candidates = bindings.find(normalized);
         if (options.skip_duplicates_ && candidates != bindings.end()) {
-          std::vector<image_id_t>        legacy;
-          std::vector<SourceFingerprint> recorded;
-          for (auto id : candidates->second) {
-            auto previous = sources.Load(id);
-            if (previous)
-              recorded.push_back(std::move(previous->source));
-            else
-              legacy.push_back(id);
+          // Size comparison never reads image contents. The same Image and editing roots
+          // continue to reference this path after replacement; only its recorded size changes.
+          SourceFileReader               reader(path);
+          bool                           changed = false;
+          std::map<image_id_t, uint64_t> updates;
+          ImportSourceChange             change{path, {}};
+          for (const auto& binding : candidates->second) {
+            if (binding.byte_size && *binding.byte_size != reader.Size()) changed = true;
+            if (!binding.byte_size || *binding.byte_size != reader.Size())
+              updates.emplace(binding.image_id, reader.Size());
+            change.entries.emplace_back(binding.element_id, binding.image_id);
           }
-          auto promise = std::make_shared<std::promise<PreparedImport>>();
-          auto ready   = promise->get_future();
-          thread_pool_.Submit([path, recorded = std::move(recorded), job, promise] {
-            try {
-              auto reader = std::make_unique<SourceFingerprintReader>(path);
-              for (const auto& previous : recorded) {
-                if (reader->Size() != previous.byte_size) {
-                  throw SourceReadError(ImportErrorCode::SOURCE_CHANGED,
-                                        "Recorded source size differs");
-                }
-              }
-              auto source = reader->Read([&] { return job->IsCancelled(); });
-              for (const auto& previous : recorded) {
-                if (source.sha256 != previous.sha256) {
-                  throw SourceReadError(ImportErrorCode::SOURCE_CHANGED,
-                                        "Recorded source SHA-256 differs");
-                }
-              }
-              reader->Validate(source);
-              PreparedImport comparison;
-              comparison.reader      = std::move(reader);
-              comparison.fingerprint = std::move(source);
-              promise->set_value(std::move(comparison));
-            } catch (...) {
-              promise->set_exception(std::current_exception());
-            }
-          });
-          const auto                                            comparison = ready.get();
-          std::vector<std::pair<image_id_t, SourceFingerprint>> identities;
-          for (auto id : legacy) identities.emplace_back(id, comparison.fingerprint);
-          if (!identities.empty()) {
-            comparison.reader->Validate(comparison.fingerprint);
-            sources.InsertBatch(identities, "legacy_current_source");
-            for (auto id : legacy) job->import_log_->RecordLegacyCurrentSource(id);
+          reader.Validate();
+          const std::vector<std::pair<image_id_t, uint64_t>> sizes(updates.begin(), updates.end());
+          sources.RecordSizes(sizes);
+          for (auto& binding : candidates->second) binding.byte_size = reader.Size();
+          if (changed) {
+            result.source_changes_.push_back(std::move(change));
+            progress.updated_.fetch_add(1);
+            if (IsRawExtension(path)) progress.raw_updated_.fetch_add(1);
+          } else {
+            job->import_log_->RecordDuplicate(path);
+            progress.duplicates_.fetch_add(1);
+            if (IsRawExtension(path)) progress.raw_duplicates_.fetch_add(1);
           }
-          job->import_log_->RecordDuplicate(path);
-          progress.duplicates_.fetch_add(1);
-          if (IsRawExtension(path)) progress.raw_duplicates_.fetch_add(1);
           report();
           continue;
         }
@@ -325,11 +309,14 @@ void ImportServiceImpl::RunImport(const std::vector<image_path_t>& paths, const 
               throw SourceReadError(ImportErrorCode::CANCELED,
                                     "Import canceled before reading source");
             }
-            auto reader      = std::make_unique<SourceFingerprintReader>(path);
-            work.fingerprint = reader->Read([&] { return job->IsCancelled(); });
+            auto reader      = std::make_unique<SourceFileReader>(path);
             auto image       = pin->Get();
             MetadataExtractor::ExtractEXIF_ToImage(path, *image, allowed);
-            reader->Validate(work.fingerprint);
+            if (job->IsCancelled()) {
+              throw SourceReadError(ImportErrorCode::CANCELED,
+                                    "Import canceled while reading metadata");
+            }
+            reader->Validate();
             work.root   = EncodeImportedImageRoot(*pipeline_service_, element, image);
             work.reader = std::move(reader);
           } catch (const SourceReadError& error) {
@@ -360,12 +347,16 @@ void ImportServiceImpl::RunImport(const std::vector<image_path_t>& paths, const 
     flush();
   } catch (const std::exception& error) {
     flush();
-    while (progress.metadata_done_ + progress.duplicates_ + progress.failed_ < progress.total_) {
-      fail(paths[progress.metadata_done_ + progress.duplicates_ + progress.failed_],
+    while (progress.metadata_done_ + progress.updated_ + progress.duplicates_ + progress.failed_ <
+           progress.total_) {
+      fail(paths[progress.metadata_done_ + progress.updated_ + progress.duplicates_ +
+                 progress.failed_],
            ImportErrorCode::DB_WRITE_FAILED, error.what());
     }
   }
   job->submission_closed_ = true;
+  result.updated_         = progress.updated_;
+  result.raw_updated_     = progress.raw_updated_;
   result.requested_       = progress.total_;
   result.imported_        = progress.metadata_done_;
   result.duplicates_      = progress.duplicates_;

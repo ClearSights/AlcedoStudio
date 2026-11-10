@@ -1758,6 +1758,10 @@ Alcedo 将改用 %1。</translation>
         <source>Converted Nikon HE files were reimported: %1 imported, %2 duplicates skipped, %3 failed.</source>
         <translation>已重新导入转换后的尼康 HE 文件：已导入 %1 个，跳过重复 %2 个，失败 %3 个。</translation>
     </message>
+    <message>
+        <source>%1 source file(s) changed size. Existing edits and ratings now apply to the current files.</source>
+        <translation>%1 个源文件的大小已更改。现有编辑和评分将应用于当前文件。</translation>
+    </message>
 </context>
 <context>
     <name>AgentSessionCard</name>

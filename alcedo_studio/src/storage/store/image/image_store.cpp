@@ -20,9 +20,9 @@
 namespace alcedo {
 namespace {
 /// Remove identity rows with no Image owner, in the caller's deletion transaction.
-void RemoveUnownedSourceFingerprints(duckdb_connection& connection) {
+void RemoveUnownedSourceSizes(duckdb_connection& connection) {
   duckorm::execute(connection,
-                   duckorm::expr::raw("DELETE FROM ImageSourceFingerprint f WHERE NOT EXISTS "
+                   duckorm::expr::raw("DELETE FROM ImageSourceSize f WHERE NOT EXISTS "
                                       "(SELECT 1 FROM Image i WHERE i.id = f.image_id)"));
 }
 }  // namespace
@@ -84,7 +84,7 @@ void ImageStore::RemoveImagesByIds(std::span<const image_id_t> remove_ids) {
   auto db_lock = guard_.Lock();
   duckorm::Transaction transaction(guard_.conn_);
   for (auto id : remove_ids) {
-    auto query = duckorm::expr::raw("DELETE FROM ImageSourceFingerprint WHERE image_id = ");
+    auto query = duckorm::expr::raw("DELETE FROM ImageSourceSize WHERE image_id = ");
     query.append(duckorm::expr::param(static_cast<int64_t>(id)));
     duckorm::execute(guard_.conn_, query);
   }
@@ -97,16 +97,16 @@ void ImageStore::RemoveImagesWithoutFileBinding() {
   duckorm::Transaction transaction(guard_.conn_);
   image_mapper_.RemoveByClause(
       std::string("NOT EXISTS (SELECT 1 FROM FileImage fi WHERE fi.image_id = Image.id)"));
-  RemoveUnownedSourceFingerprints(guard_.conn_);
+  RemoveUnownedSourceSizes(guard_.conn_);
   transaction.commit();
 }
 
 void ImageStore::RemoveUnreferencedImagesInTransaction(duckdb_connection&          connection,
                                                        std::span<const image_id_t> ids) {
-  const bool fingerprints =
+  const bool source_sizes =
       duckorm::select_int64(connection,
                             duckorm::expr::raw("SELECT count(*) FROM information_schema.tables "
-                                               "WHERE table_name='ImageSourceFingerprint'"))
+                                               "WHERE table_name='ImageSourceSize'"))
           .value_or(0) != 0;
   for (auto id : ids) {
     if (duckorm::select_int64(
@@ -115,10 +115,9 @@ void ImageStore::RemoveUnreferencedImagesInTransaction(duckdb_connection&       
             .value() != 0) {
       continue;
     }
-    if (fingerprints) {
-      duckorm::execute(
-          connection, duckorm::expr::raw(
-                          std::format("DELETE FROM ImageSourceFingerprint WHERE image_id={}", id)));
+    if (source_sizes) {
+      duckorm::execute(connection, duckorm::expr::raw(std::format(
+                                       "DELETE FROM ImageSourceSize WHERE image_id={}", id)));
     }
     ImageMapper(connection).Remove(id);
   }
@@ -133,7 +132,7 @@ void ImageStore::RemoveImageByType(ImageType type) {
   auto db_lock = guard_.Lock();
   duckorm::Transaction transaction(guard_.conn_);
   image_mapper_.RemoveByClause(std::format("type={}", static_cast<uint32_t>(type)));
-  RemoveUnownedSourceFingerprints(guard_.conn_);
+  RemoveUnownedSourceSizes(guard_.conn_);
   transaction.commit();
 }
 
@@ -146,7 +145,7 @@ void ImageStore::RemoveImageByPath(const std::wstring& path) {
   auto db_lock = guard_.Lock();
   duckorm::Transaction transaction(guard_.conn_);
   image_mapper_.RemoveByClause(duckorm::expr::column_eq("image_path", conv::ToBytes(path)));
-  RemoveUnownedSourceFingerprints(guard_.conn_);
+  RemoveUnownedSourceSizes(guard_.conn_);
   transaction.commit();
 }
 
@@ -160,9 +159,9 @@ void ImageStore::UpdateImages(
   auto db_lock = guard_.Lock();
   duckorm::Transaction transaction(guard_.conn_);
   for (const auto& [id, image] : updates) {
-    // A source replacement invalidates the recorded identity in the same transaction. Changes
+    // A source replacement invalidates the recorded size in the same transaction. Changes
     // to metadata alone preserve it. Inputs reference the owner's Image, not an editable copy.
-    auto query = duckorm::expr::raw("DELETE FROM ImageSourceFingerprint WHERE image_id = ");
+    auto query = duckorm::expr::raw("DELETE FROM ImageSourceSize WHERE image_id = ");
     query.append(duckorm::expr::param(static_cast<int64_t>(id)));
     query.append(duckorm::expr::raw(" AND EXISTS (SELECT 1 FROM Image WHERE id = "));
     query.append(duckorm::expr::param(static_cast<int64_t>(id)));

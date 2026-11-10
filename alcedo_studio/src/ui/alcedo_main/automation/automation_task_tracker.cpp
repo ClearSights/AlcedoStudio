@@ -27,6 +27,7 @@ auto ImportCounts(const ui::ImportExportHandler& import_export) -> QJsonObject {
   return QJsonObject{{"total", import_export.ImportTotal()},
                      {"completed", import_export.ImportCompleted()},
                      {"duplicates", import_export.ImportDuplicates()},
+                     {"updated", import_export.ImportUpdated()},
                      {"failed", import_export.ImportFailed()},
                      {"unsupported", import_export.ImportUnsupported()},
                      {"excluded", import_export.ImportExcluded()}};
@@ -106,6 +107,7 @@ auto AutomationTaskTracker::RecordEmptyImport() -> QString {
                      {"counts", QJsonObject{{"total", 0},
                                             {"completed", 0},
                                             {"duplicates", 0},
+                                            {"updated", 0},
                                             {"failed", 0},
                                             {"unsupported", 0},
                                             {"excluded", 0}}}};

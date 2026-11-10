@@ -1399,6 +1399,10 @@ Alcedo will use %1 instead.</translation>
         <source>Converted Nikon HE files were reimported: %1 imported, %2 duplicates skipped, %3 failed.</source>
         <translation>Converted Nikon HE files were reimported: %1 imported, %2 duplicates skipped, %3 failed.</translation>
     </message>
+    <message>
+        <source>%1 source file(s) changed size. Existing edits and ratings now apply to the current files.</source>
+        <translation>%1 source file(s) changed size. Existing edits and ratings now apply to the current files.</translation>
+    </message>
 </context>
 <context>
     <name>AgentSessionCard</name>

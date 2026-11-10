@@ -89,13 +89,28 @@ void Database::InitializeDB() {
   RunDdl(guard.conn_, commit_graph_table_query);
   RunDdl(guard.conn_, mask_asset_table_query);
   RunDdl(guard.conn_, R"sql(
-    CREATE TABLE IF NOT EXISTS ImageSourceFingerprint (
+    CREATE TABLE IF NOT EXISTS ImageSourceSize (
       image_id BIGINT PRIMARY KEY,
-      byte_size UBIGINT NOT NULL,
-      sha256 VARCHAR NOT NULL CHECK (regexp_full_match(sha256, '[0-9a-f]{64}')),
-      basis VARCHAR NOT NULL CHECK (basis IN ('import', 'legacy_current_source'))
+      byte_size UBIGINT NOT NULL
     );
   )sql");
+  // Retain accepted sizes from this branch's older imports, then remove stored hashes.
+  // A transaction keeps the previous table and its values intact if migration fails.
+  if (duckorm::select_int64(
+          guard.conn_,
+          duckorm::expr::raw("SELECT count(*) FROM information_schema.tables "
+                             "WHERE table_schema='main' AND table_name='ImageSourceFingerprint'"))
+          .value_or(0)) {
+    duckorm::Transaction migration(guard.conn_);
+    RunDdl(guard.conn_, R"sql(
+      INSERT INTO ImageSourceSize
+        SELECT f.image_id, f.byte_size FROM ImageSourceFingerprint f
+        JOIN Image i ON i.id = f.image_id
+        WHERE NOT EXISTS (SELECT 1 FROM ImageSourceSize s WHERE s.image_id = f.image_id);
+      DROP TABLE ImageSourceFingerprint;
+    )sql");
+    migration.commit();
+  }
   PopulateSemanticLabelQueries(guard.conn_);
   initialized_ = true;
 }

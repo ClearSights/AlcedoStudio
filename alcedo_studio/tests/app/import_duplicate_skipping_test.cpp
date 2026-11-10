@@ -23,7 +23,7 @@
 #include "edit/mask/mask_asset.hpp"
 #include "edit/operators/models/builtin_type_ids.hpp"
 #include "storage/mapper/duckorm/duckdb_orm.hpp"
-#include "storage/store/image/source_fingerprint_store.hpp"
+#include "storage/store/image/source_file_store.hpp"
 
 namespace alcedo {
 namespace {
@@ -74,9 +74,10 @@ class ImportDuplicateSkippingTest : public ::testing::Test {
       return {};
     }
     auto result = ready.get();
-    EXPECT_EQ(result.requested_, result.imported_ + result.duplicates_ + result.failed_);
-    EXPECT_EQ(result.raw_requested_,
-              result.raw_imported_ + result.raw_duplicates_ + result.raw_failed_);
+    EXPECT_EQ(result.requested_,
+              result.imported_ + result.updated_ + result.duplicates_ + result.failed_);
+    EXPECT_EQ(result.raw_requested_, result.raw_imported_ + result.raw_updated_ +
+                                         result.raw_duplicates_ + result.raw_failed_);
     return result;
   }
   void Execute(const std::string& sql) {
@@ -109,19 +110,17 @@ class ImportDuplicateSkippingTest : public ::testing::Test {
   std::shared_ptr<ImportJob>         last_job_;
 };
 
-TEST_F(ImportDuplicateSkippingTest, CompletionRunsAfterImageLibraryRootAndFingerprintPersistence) {
+TEST_F(ImportDuplicateSkippingTest, CompletionRunsAfterImageLibraryRootAndSourceSizePersistence) {
   const auto result = Run({source_});
   ASSERT_EQ(result.imported_, 1);
   EXPECT_EQ(Count("Image"), 1);
   EXPECT_EQ(Count("FileImage"), 1);
   EXPECT_EQ(Count("PipelineRoot"), 1);
-  EXPECT_EQ(Count("ImageSourceFingerprint"), 1);
-  SourceFingerprintStore store(project_->GetStorage()->GetDatabase());
-  const auto             recorded = store.Load(ImageId());
-  ASSERT_TRUE(recorded);
-  EXPECT_EQ(recorded->basis, "import");
-  SourceFingerprintReader reader(source_);
-  EXPECT_EQ(recorded->source, reader.Read());
+  EXPECT_EQ(Count("ImageSourceSize"), 1);
+  EXPECT_EQ(Count("ImageSourceSize WHERE byte_size = " +
+                  std::to_string(std::filesystem::file_size(source_))),
+            1);
+  EXPECT_EQ(Count("information_schema.tables WHERE table_name='ImageSourceFingerprint'"), 0);
 }
 TEST_F(ImportDuplicateSkippingTest, RepeatedImportSkipsAndPreservesExistingRatingAndRoot) {
   ASSERT_EQ(Run({source_}).imported_, 1);
@@ -137,34 +136,21 @@ TEST_F(ImportDuplicateSkippingTest, RepeatedImportSkipsAndPreservesExistingRatin
   EXPECT_EQ(Count("VersionRef"), 1);
   EXPECT_TRUE(last_job_->import_log_->Snapshot().created_.empty());
 }
-TEST_F(ImportDuplicateSkippingTest, InvalidFingerprintOrMissingBindingCannotPublishPartialRows) {
+TEST_F(ImportDuplicateSkippingTest, MissingSizeOwnerRejectsTheWholeUpdateWithoutPartialRows) {
   ASSERT_EQ(Run({source_}).imported_, 1);
-  const auto             id = ImageId();
-  SourceFingerprintStore store(project_->GetStorage()->GetDatabase());
-  const auto             recorded = store.Load(id);
-  ASSERT_TRUE(recorded);
-  store.Remove(std::span(&id, 1));
-  EXPECT_THROW(store.Insert(id, {recorded->source.byte_size, "invalid"}, "import"),
-               std::invalid_argument);
-  EXPECT_THROW(store.Insert(id, recorded->source, "unknown"), std::invalid_argument);
-  EXPECT_EQ(Count("ImageSourceFingerprint"), 0);
-  const std::vector<std::pair<image_id_t, SourceFingerprint>> entries{
-      {id, recorded->source}, {id + 1000, recorded->source}};
-  EXPECT_THROW(store.InsertBatch(entries, "import"), std::runtime_error);
-  EXPECT_EQ(Count("ImageSourceFingerprint"), 0);
-  store.Insert(id, recorded->source, "import");
-  EXPECT_THROW(
-      store.Insert(id, {recorded->source.byte_size + 1, recorded->source.sha256}, "import"),
-      std::runtime_error);
-  ASSERT_TRUE(store.Load(id));
-  EXPECT_EQ(store.Load(id)->source, recorded->source);
+  const auto                                         id     = ImageId();
+  const auto                                         before = StoredRows("ImageSourceSize");
+  SourceFileStore                                    store(project_->GetStorage()->GetDatabase());
+  const std::vector<std::pair<image_id_t, uint64_t>> sizes{{id, 17}, {id + 1000, 18}};
+  EXPECT_THROW(store.RecordSizes(sizes), std::runtime_error);
+  EXPECT_EQ(StoredRows("ImageSourceSize"), before);
 }
 TEST_F(ImportDuplicateSkippingTest, IdenticalBytesInDifferentFoldersCreateSeparateEntries) {
   const auto other  = Copy("second/image.jpg");
   const auto result = Run({source_, other});
   EXPECT_EQ(result.imported_, 2);
   EXPECT_EQ(result.duplicates_, 0);
-  EXPECT_EQ(Count("ImageSourceFingerprint"), 2);
+  EXPECT_EQ(Count("ImageSourceSize"), 2);
   EXPECT_EQ(Count("PipelineRoot"), 2);
 }
 TEST_F(ImportDuplicateSkippingTest, SameFilenameWithDifferentFolderAndContentImportsSeparately) {
@@ -175,7 +161,7 @@ TEST_F(ImportDuplicateSkippingTest, SameFilenameWithDifferentFolderAndContentImp
   const auto result = Run({source_, other});
   EXPECT_EQ(result.imported_, 2);
   EXPECT_EQ(result.duplicates_, 0);
-  EXPECT_EQ(Count("ImageSourceFingerprint"), 2);
+  EXPECT_EQ(Count("ImageSourceSize"), 2);
 }
 TEST_F(ImportDuplicateSkippingTest, DuplicateAndFailureCountsIncludeTheirCorrectRawSubsets) {
   const auto raw_extension = Copy("raw/image.NEF");
@@ -188,6 +174,20 @@ TEST_F(ImportDuplicateSkippingTest, DuplicateAndFailureCountsIncludeTheirCorrect
   EXPECT_EQ(result.raw_duplicates_, 1);
   EXPECT_EQ(result.raw_failed_, 1);
 }
+
+TEST_F(ImportDuplicateSkippingTest, ChangedRawSourceCountsOneUpdateAndOneLaterDuplicate) {
+  const auto source = Copy("raw/source.NEF");
+  ASSERT_EQ(Run({source}).raw_imported_, 1);
+  std::ofstream(source, std::ios::binary | std::ios::app) << 'x';
+  const auto result = Run({source, source});
+  EXPECT_EQ(result.raw_requested_, 2);
+  EXPECT_EQ(result.updated_, 1);
+  EXPECT_EQ(result.raw_updated_, 1);
+  EXPECT_EQ(result.duplicates_, 1);
+  EXPECT_EQ(result.raw_duplicates_, 1);
+  EXPECT_EQ(result.raw_imported_, 0);
+  EXPECT_EQ(result.failed_, 0);
+}
 TEST_F(ImportDuplicateSkippingTest, SameJobEquivalentPathSpellingsCreateOnePersistedEntry) {
   const auto equivalent = source_.parent_path() / "." / source_.filename();
   const auto result     = Run({source_, equivalent, source_});
@@ -195,57 +195,75 @@ TEST_F(ImportDuplicateSkippingTest, SameJobEquivalentPathSpellingsCreateOnePersi
   EXPECT_EQ(result.duplicates_, 2);
   EXPECT_EQ(result.failed_, 0);
   EXPECT_EQ(Count("FileImage"), 1);
-  EXPECT_EQ(Count("ImageSourceFingerprint"), 1);
+  EXPECT_EQ(Count("ImageSourceSize"), 1);
 }
-TEST_F(ImportDuplicateSkippingTest, SamePathSizeMismatchReportsSourceChangedWithoutNewEntry) {
+TEST_F(ImportDuplicateSkippingTest, ChangedSizeUpdatesTheExistingSourceAndPreservesItsRating) {
   ASSERT_EQ(Run({source_}).imported_, 1);
-  {
-    std::ofstream(source_, std::ios::binary | std::ios::app) << 'x';
-  }
-  const auto result = Run({source_});
-  EXPECT_EQ(result.failed_, 1);
-  EXPECT_EQ(result.duplicates_, 0);
-  ASSERT_EQ(result.errors_.size(), 1);
-  EXPECT_EQ(result.errors_[0].code_, ImportErrorCode::SOURCE_CHANGED);
+  const auto id = ImageId();
+  project_->GetImagePoolService()->Write<void>(id, [](const auto& image) {
+    image->exif_display_.rating_ = 4;
+    image->SetColorLabel(ColorLabel::kRed, true);
+    image->SetDeleteMark(true);
+  });
+  const auto image    = StoredRows("Image");
+  const auto roots    = StoredRows("PipelineRoot");
+  const auto versions = StoredRows("VersionRef");
+  std::ofstream(source_, std::ios::binary | std::ios::app) << 'x';
+  const auto result = Run({source_, source_});
+  EXPECT_EQ(result.updated_, 1);
+  EXPECT_EQ(result.imported_, 0);
+  EXPECT_EQ(result.failed_, 0);
+  EXPECT_EQ(result.duplicates_, 1);
+  ASSERT_EQ(result.source_changes_.size(), 1);
+  EXPECT_EQ(result.source_changes_.front().path, source_);
+  ASSERT_EQ(result.source_changes_.front().entries.size(), 1);
+  EXPECT_EQ(result.source_changes_.front().entries.front().second, id);
+  Reopen();
+  EXPECT_EQ(StoredRows("Image"), image);
+  EXPECT_EQ(StoredRows("PipelineRoot"), roots);
+  EXPECT_EQ(StoredRows("VersionRef"), versions);
   EXPECT_EQ(Count("FileImage"), 1);
+  EXPECT_EQ(Count("ImageSourceSize WHERE byte_size = " +
+                  std::to_string(std::filesystem::file_size(source_))),
+            1);
+  EXPECT_EQ(Run({source_}).duplicates_, 1);
 }
-TEST_F(ImportDuplicateSkippingTest, SamePathEqualSizeHashMismatchReportsSourceChanged) {
+TEST_F(ImportDuplicateSkippingTest, SamePathAndSizeSkipsWithoutInspectingChangedContents) {
   ASSERT_EQ(Run({source_}).imported_, 1);
+  const auto before = StoredRows("ImageSourceSize");
   {
     std::fstream file(source_, std::ios::binary | std::ios::in | std::ios::out);
     file.put('x');
   }
   const auto result = Run({source_});
-  EXPECT_EQ(result.failed_, 1);
-  EXPECT_EQ(result.duplicates_, 0);
-  ASSERT_EQ(result.errors_.size(), 1);
-  EXPECT_EQ(result.errors_[0].code_, ImportErrorCode::SOURCE_CHANGED);
-  EXPECT_EQ(Count("ImageSourceFingerprint"), 1);
+  EXPECT_EQ(result.failed_, 0);
+  EXPECT_EQ(result.duplicates_, 1);
+  EXPECT_EQ(result.updated_, 0);
+  EXPECT_TRUE(result.source_changes_.empty());
+  EXPECT_EQ(StoredRows("ImageSourceSize"), before);
 }
-TEST_F(ImportDuplicateSkippingTest, SkipDisabledCreatesIndependentEntriesAndRecordsEveryIdentity) {
+TEST_F(ImportDuplicateSkippingTest, SkipDisabledCreatesIndependentEntriesAndRecordsEverySize) {
   const auto result = Run({source_, source_}, false);
   EXPECT_EQ(result.imported_, 2);
   EXPECT_EQ(result.duplicates_, 0);
   EXPECT_EQ(Count("FileImage"), 2);
   EXPECT_EQ(Count("PipelineRoot"), 2);
-  EXPECT_EQ(Count("ImageSourceFingerprint WHERE basis = 'import'"), 2);
+  EXPECT_EQ(Count("ImageSourceSize"), 2);
 }
 TEST_F(ImportDuplicateSkippingTest,
-       LegacyCurrentSourceInitializationSurvivesReopenWithoutHistoricalClaim) {
+       EntryWithoutRecordedSizeSkipsAndRecordsCurrentSizeAcrossReopen) {
   ASSERT_EQ(Run({source_}).imported_, 1);
-  const auto images   = StoredRows("Image");
-  const auto roots    = StoredRows("PipelineRoot");
-  const auto versions = StoredRows("VersionRef");
-  Execute("DROP TABLE ImageSourceFingerprint");
+  const auto images = StoredRows("Image");
+  const auto roots  = StoredRows("PipelineRoot");
+  Execute("DELETE FROM ImageSourceSize");
+  Reopen();
+  const auto result = Run({source_});
+  EXPECT_EQ(result.duplicates_, 1);
+  EXPECT_EQ(result.updated_, 0);
   Reopen();
   EXPECT_EQ(StoredRows("Image"), images);
   EXPECT_EQ(StoredRows("PipelineRoot"), roots);
-  EXPECT_EQ(StoredRows("VersionRef"), versions);
-  const auto result = Run({source_});
-  EXPECT_EQ(result.duplicates_, 1);
-  EXPECT_EQ(last_job_->import_log_->Snapshot().legacy_current_source_.size(), 1);
-  Reopen();
-  EXPECT_EQ(Count("ImageSourceFingerprint WHERE basis = 'legacy_current_source'"), 1);
+  EXPECT_EQ(Count("ImageSourceSize"), 1);
 }
 TEST_F(ImportDuplicateSkippingTest, SavedDuplicateImportReopensWithOneSamePathEntry) {
   EXPECT_EQ(Run({source_, source_}).duplicates_, 1);
@@ -256,7 +274,7 @@ TEST_F(ImportDuplicateSkippingTest, SavedDuplicateImportReopensWithOneSamePathEn
 }
 TEST_F(ImportDuplicateSkippingTest, UnrelatedUnindexedOfflineEntryDoesNotBlockNewPathImport) {
   ASSERT_EQ(Run({source_}).imported_, 1);
-  Execute("DELETE FROM ImageSourceFingerprint");
+  Execute("DELETE FROM ImageSourceSize");
   std::filesystem::remove(source_);
   EXPECT_EQ(Run({Copy("second/image.jpg")}).imported_, 1);
   EXPECT_EQ(Count("FileImage"), 2);
@@ -271,13 +289,12 @@ TEST_F(ImportDuplicateSkippingTest, FailedRepresentativeCannotProduceSuccessfulF
   EXPECT_EQ(result.duplicates_, 0);
   EXPECT_EQ(Count("Image"), 0);
   EXPECT_EQ(Count("FileImage"), 0);
-  EXPECT_EQ(Count("ImageSourceFingerprint"), 0);
+  EXPECT_EQ(Count("ImageSourceSize"), 0);
 }
-TEST_F(ImportDuplicateSkippingTest, FingerprintWriteFailureRemovesProvisionalBindingAndRoot) {
+TEST_F(ImportDuplicateSkippingTest, SizeWriteFailureRemovesProvisionalBindingAndRoot) {
   Execute(
-      "CREATE OR REPLACE TABLE ImageSourceFingerprint (image_id BIGINT PRIMARY KEY, "
-      "byte_size UBIGINT NOT NULL, sha256 VARCHAR NOT NULL, "
-      "basis VARCHAR NOT NULL CHECK (basis <> 'import'))");
+      "CREATE OR REPLACE TABLE ImageSourceSize (image_id BIGINT PRIMARY KEY, "
+      "byte_size UBIGINT NOT NULL CHECK(byte_size = 0))");
   const auto result = Run({source_, source_});
   EXPECT_EQ(result.imported_, 0);
   EXPECT_EQ(result.duplicates_, 0);
@@ -331,7 +348,7 @@ TEST_F(ImportDuplicateSkippingTest, CanceledJobFinalizesCompletedEntriesExactlyO
   EXPECT_EQ(Count("Image"), 1);
   EXPECT_EQ(Count("FileImage"), 1);
   EXPECT_EQ(Count("PipelineRoot"), 1);
-  EXPECT_EQ(Count("ImageSourceFingerprint"), 1);
+  EXPECT_EQ(Count("ImageSourceSize"), 1);
   EXPECT_EQ(job->metadata_tasks_finished_.load(), job->metadata_tasks_submitted_.load());
 }
 
@@ -342,7 +359,7 @@ TEST_F(ImportDuplicateSkippingTest, ImageWriteFailureCannotBeReportedAsImported)
   EXPECT_EQ(result.failed_, 2);
   EXPECT_EQ(Count("Image"), 0);
   EXPECT_EQ(Count("FileImage"), 0);
-  EXPECT_EQ(Count("ImageSourceFingerprint"), 0);
+  EXPECT_EQ(Count("ImageSourceSize"), 0);
 }
 TEST_F(ImportDuplicateSkippingTest, RootWriteFailureRemovesProvisionalBinding) {
   Execute(
@@ -368,8 +385,8 @@ TEST_F(ImportDuplicateSkippingTest, LibraryWriteFailureRestoresProvisionalImages
   EXPECT_EQ(Count("FileImage"), 0);
 }
 TEST_F(ImportDuplicateSkippingTest, RestorationFailureIsReturnedAndStopsLaterAdmission) {
-  Execute("DROP TABLE ImageSourceFingerprint");
-  const auto result = Run({source_, source_});
+  Execute("DROP TABLE ImageSourceSize");
+  const auto result = Run({source_, source_}, false);
   EXPECT_EQ(result.imported_, 0);
   EXPECT_EQ(result.failed_, 2);
   EXPECT_FALSE(result.restoration_error_.empty());
@@ -389,29 +406,35 @@ TEST_F(ImportDuplicateSkippingTest, AllDuplicateJobCompletesWithZeroImportsAndFa
   EXPECT_EQ(result.failed_, 0);
   EXPECT_EQ(Count("FileImage"), 1);
 }
-TEST_F(ImportDuplicateSkippingTest, SourceBindingReplacementInvalidatesOnlyItsFingerprint) {
+TEST_F(ImportDuplicateSkippingTest, SourceBindingReplacementInvalidatesOnlyItsRecordedSize) {
   ASSERT_EQ(Run({source_}).imported_, 1);
   const auto id     = ImageId();
   const auto other  = Copy("other/image.jpg");
   const auto status = project_->GetImagePoolService()->Write<void>(
       id, [&](const auto& image) { image->image_path_ = other; });
   EXPECT_TRUE(status.failed_images_.empty());
-  EXPECT_EQ(Count("ImageSourceFingerprint"), 0);
+  EXPECT_EQ(Count("ImageSourceSize"), 0);
   EXPECT_EQ(Run({other}).duplicates_, 1);
-  EXPECT_EQ(Count("ImageSourceFingerprint WHERE basis = 'legacy_current_source'"), 1);
+  EXPECT_EQ(Count("ImageSourceSize"), 1);
 }
-TEST_F(ImportDuplicateSkippingTest, MultipleSamePathEntriesMustAgreeWithEveryRecordedDigest) {
+TEST_F(ImportDuplicateSkippingTest, ChangedSizeRefreshesEveryExistingSamePathEntry) {
   ASSERT_EQ(Run({source_, source_}, false).imported_, 2);
   Execute(
-      "UPDATE ImageSourceFingerprint SET sha256 = repeat('0', 64) "
-      "WHERE image_id = (SELECT min(image_id) FROM ImageSourceFingerprint)");
+      "UPDATE ImageSourceSize SET byte_size = 1 WHERE image_id = "
+      "(SELECT min(image_id) FROM ImageSourceSize)");
   const auto result = Run({source_});
-  EXPECT_EQ(result.failed_, 1);
+  EXPECT_EQ(result.failed_, 0);
+  EXPECT_EQ(result.updated_, 1);
   EXPECT_EQ(result.duplicates_, 0);
-  EXPECT_EQ(result.errors_.front().code_, ImportErrorCode::SOURCE_CHANGED);
+  ASSERT_EQ(result.source_changes_.size(), 1);
+  EXPECT_EQ(result.source_changes_.front().entries.size(), 2);
   EXPECT_EQ(Count("FileImage"), 2);
+  EXPECT_EQ(Count("ImageSourceSize WHERE byte_size = " +
+                  std::to_string(std::filesystem::file_size(source_))),
+            2);
 }
-TEST_F(ImportDuplicateSkippingTest, DuplicateSkippingPreservesCompleteStoredRowsAcrossReopen) {
+TEST_F(ImportDuplicateSkippingTest,
+       ChangedSourcePreservesCompleteHistoryMarksAndMembershipsAcrossReopen) {
   ASSERT_EQ(Run({source_}).imported_, 1);
   const auto element = last_job_->import_log_->Snapshot().created_.front().element_id_;
   {
@@ -450,10 +473,16 @@ TEST_F(ImportDuplicateSkippingTest, DuplicateSkippingPreservesCompleteStoredRows
   }
   const std::vector<std::string> tables{"Image",        "Element",    "FileImage",
                                         "PipelineRoot", "VersionRef", "ImageEditState",
-                                        "EditCommit",   "MaskAsset",  "ImageSourceFingerprint"};
+                                        "EditCommit",   "MaskAsset",  "FolderContent"};
   std::vector<std::string>       before;
   for (const auto& table : tables) before.push_back(StoredRows(table));
   EXPECT_EQ(Run({source_}).duplicates_, 1);
+  for (std::size_t i = 0; i < tables.size(); ++i)
+    EXPECT_EQ(StoredRows(tables[i]), before[i]) << tables[i];
+  std::ofstream(source_, std::ios::binary | std::ios::app) << 'x';
+  const auto updated = Run({source_});
+  EXPECT_EQ(updated.updated_, 1);
+  EXPECT_EQ(updated.failed_, 0);
   Reopen();
   for (std::size_t i = 0; i < tables.size(); ++i)
     EXPECT_EQ(StoredRows(tables[i]), before[i]) << tables[i];
@@ -493,7 +522,7 @@ TEST_F(ImportDuplicateSkippingTest, DistinctPathThroughputWithBothPoliciesPreser
   const auto middle = std::chrono::steady_clock::now();
   EXPECT_EQ(Run(paths, false).imported_, paths.size());
   const auto end = std::chrono::steady_clock::now();
-  EXPECT_EQ(Count("ImageSourceFingerprint"), 256);
+  EXPECT_EQ(Count("ImageSourceSize"), 256);
   RecordProperty(
       "skip_enabled_ms",
       std::to_string(
@@ -503,7 +532,7 @@ TEST_F(ImportDuplicateSkippingTest, DistinctPathThroughputWithBothPoliciesPreser
       std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(end - middle).count()));
 }
 #ifdef _WIN32
-TEST_F(ImportDuplicateSkippingTest, ReadFailureCreatesNoFingerprintOrProvisionalBinding) {
+TEST_F(ImportDuplicateSkippingTest, ReadFailureCreatesNoSizeOrProvisionalBinding) {
   const auto handle = CreateFileW(source_.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
                                   FILE_ATTRIBUTE_NORMAL, nullptr);
   ASSERT_NE(handle, INVALID_HANDLE_VALUE);
@@ -512,22 +541,62 @@ TEST_F(ImportDuplicateSkippingTest, ReadFailureCreatesNoFingerprintOrProvisional
   EXPECT_EQ(result.failed_, 1);
   ASSERT_EQ(result.errors_.size(), 1);
   EXPECT_EQ(result.errors_[0].code_, ImportErrorCode::READ_FAILED);
-  EXPECT_EQ(Count("ImageSourceFingerprint"), 0);
+  EXPECT_EQ(Count("ImageSourceSize"), 0);
   EXPECT_EQ(Count("FileImage"), 0);
 }
-TEST_F(ImportDuplicateSkippingTest, SamePathSizeMismatchDoesNotReadTheChangedSourceContents) {
+TEST_F(ImportDuplicateSkippingTest, ChangedSizeUpdatesWithoutReadingSourceContents) {
   ASSERT_EQ(Run({source_}).imported_, 1);
-  std::filesystem::resize_file(source_, 32 * 1024 * 1024);
+  std::filesystem::resize_file(source_, 35 * 1024 * 1024);
   IO_COUNTERS before{}, after{};
   ASSERT_TRUE(GetProcessIoCounters(GetCurrentProcess(), &before));
   const auto result = Run({source_});
   ASSERT_TRUE(GetProcessIoCounters(GetCurrentProcess(), &after));
-  EXPECT_EQ(result.failed_, 1);
-  ASSERT_EQ(result.errors_.size(), 1);
-  EXPECT_EQ(result.errors_[0].code_, ImportErrorCode::SOURCE_CHANGED);
-  EXPECT_LT(after.ReadTransferCount - before.ReadTransferCount, 8 * 1024 * 1024);
+  EXPECT_EQ(result.failed_, 0);
+  EXPECT_EQ(result.updated_, 1);
+  EXPECT_LT(after.ReadTransferCount - before.ReadTransferCount, 1024 * 1024);
   RecordProperty("read_bytes", std::to_string(after.ReadTransferCount - before.ReadTransferCount));
 }
 #endif
+
+TEST_F(ImportDuplicateSkippingTest, OpeningOlderHashStorageKeepsSizeAndDropsAllStoredHashes) {
+  ASSERT_EQ(Run({source_}).imported_, 1);
+  const auto images = StoredRows("Image");
+  const auto roots  = StoredRows("PipelineRoot");
+  Execute(
+      "CREATE TABLE ImageSourceFingerprint (image_id BIGINT PRIMARY KEY, "
+      "byte_size UBIGINT NOT NULL, sha256 VARCHAR NOT NULL, basis VARCHAR NOT NULL)");
+  Execute(
+      "INSERT INTO ImageSourceFingerprint SELECT image_id, byte_size, repeat('a',64), "
+      "'import' FROM ImageSourceSize");
+  Execute("DROP TABLE ImageSourceSize");
+  Reopen();
+  EXPECT_EQ(Count("information_schema.tables WHERE table_name='ImageSourceFingerprint'"), 0);
+  EXPECT_EQ(Count("ImageSourceSize"), 1);
+  EXPECT_EQ(StoredRows("Image"), images);
+  EXPECT_EQ(StoredRows("PipelineRoot"), roots);
+  EXPECT_EQ(Run({source_}).duplicates_, 1);
+}
+TEST_F(ImportDuplicateSkippingTest, FailedSourceSizeUpdateKeepsThePreviousSizeAndAllUserState) {
+  ASSERT_EQ(Run({source_}).imported_, 1);
+  const auto size = std::filesystem::file_size(source_);
+  Execute("CREATE UNIQUE INDEX reject_repeated_size ON ImageSourceSize(byte_size)");
+  // A second live entry with the replacement size makes the incoming update fail atomically.
+  const auto other = Copy("other/image.jpg");
+  std::ofstream(other, std::ios::binary | std::ios::app) << 'x';
+  ASSERT_EQ(Run({other}).imported_, 1);
+  const auto images = StoredRows("Image");
+  const auto roots  = StoredRows("PipelineRoot");
+  const auto sizes  = StoredRows("ImageSourceSize");
+  std::ofstream(source_, std::ios::binary | std::ios::app) << 'x';
+  const auto result = Run({source_});
+  EXPECT_EQ(result.updated_, 0);
+  EXPECT_EQ(result.failed_, 1);
+  EXPECT_TRUE(result.source_changes_.empty());
+  EXPECT_EQ(StoredRows("ImageSourceSize"), sizes);
+  EXPECT_EQ(StoredRows("Image"), images);
+  EXPECT_EQ(StoredRows("PipelineRoot"), roots);
+  EXPECT_EQ(Count("ImageSourceSize WHERE byte_size = " + std::to_string(size)), 1);
+  EXPECT_EQ(Count("PipelineRoot"), 2);
+}
 }  // namespace
 }  // namespace alcedo

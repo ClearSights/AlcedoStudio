@@ -656,6 +656,10 @@ image root, star overlay, editing tile ink).
   failures use `dangerColor`. Cancel is hidden while saving.
 - Show confirmed duplicate skips in a separate muted body-text line. The RAW ring removes its
   duplicate subset from the expected count. A duplicate never increases the failure count.
+- Match duplicate imports by normalized full source path and recorded file size. Import does
+  not hash source contents. Same-size content changes can remain undetected.
+- Count sources whose size changed as updates. Keep the existing entry, edits, ratings, and album
+  memberships. Show a completion notice and refresh affected thumbnails and the open editor source.
 - Nikon HE converted-file reimport uses the same duplicate count. Include skips in its progress
   value and show the count in its wrapped completion caption.
 
