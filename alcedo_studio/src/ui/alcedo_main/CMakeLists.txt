@@ -715,11 +715,15 @@ if(WIN32)
     get_filename_component(_alcedo_qt_runtime_prefix
         "${Qt6_DIR}/../../.." ABSOLUTE
     )
+    set(_alcedo_qt_conf_prefix "${_alcedo_qt_runtime_prefix}")
+    if(CMAKE_BUILD_TYPE STREQUAL "Release")
+        set(_alcedo_qt_conf_prefix ".")
+    endif()
     file(GENERATE
         OUTPUT "${ALCEDO_MAIN_RUNTIME_DIR}/qt.conf"
         CONTENT
 "[Paths]
-Prefix = ${_alcedo_qt_runtime_prefix}
+Prefix = ${_alcedo_qt_conf_prefix}
 Plugins = plugins
 QmlImports = qml
 "
@@ -1476,6 +1480,30 @@ if(ALCEDO_ARIA2C_BINARY AND TARGET alcedo_main)
 endif()
 
 # The linker signs the executable before the bundle resources above are copied.
+if(WIN32 AND CMAKE_BUILD_TYPE STREQUAL "Release")
+    # QML plugins load Qt libraries that are absent from the executable's linked DLL set.
+    # Deploy their dependencies and imports beside the personal Release executable.
+    find_program(ALCEDO_WINDEPLOYQT_EXECUTABLE windeployqt
+        PATHS "${_alcedo_qt_runtime_prefix}/bin"
+        NO_DEFAULT_PATH
+        REQUIRED
+    )
+    add_custom_command(TARGET alcedo_main POST_BUILD
+        COMMAND "${ALCEDO_WINDEPLOYQT_EXECUTABLE}"
+            --release
+            --no-patchqt
+            --qmldir "${ALCEDO_UI_SHELL_ROOT}/qml"
+            --qmlimport "${CMAKE_BINARY_DIR}/third_party/QuickQanava"
+            --qmlimport "${CMAKE_CURRENT_BINARY_DIR}"
+            --dir "$<TARGET_FILE_DIR:alcedo_main>"
+            --plugindir "$<TARGET_FILE_DIR:alcedo_main>/plugins"
+            --qml-deploy-dir "$<TARGET_FILE_DIR:alcedo_main>/qml"
+            "$<TARGET_FILE:alcedo_main>"
+        COMMENT "Deploying Qt libraries and QML plugins for the personal Release"
+        VERBATIM
+    )
+endif()
+
 # Re-sign the complete build-tree bundle last so Launch Services and Dock see a
 # valid application identity during direct development launches as well as from
 # installed/package builds.
