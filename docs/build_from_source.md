@@ -108,6 +108,44 @@ cmd /c scripts\msvc_env.cmd --preset win_release `
 The Windows packaging script can prepare the extension automatically when the
 `duckdb` CLI is available.
 
+### 3.3.1 Personal dev Release / 个人 dev 发布构建
+
+The `dev` branch uses the same `win_release` preset as feature branches. It places the
+application, runtime DLLs, Qt plugins, QML imports, and resources in `build/release/dev/`.
+Keep this directory together. The EXE alone is not a complete application.
+Build intermediates remain in `build/release/`.
+
+Run these commands from the repository root in PowerShell:
+
+```powershell
+git switch dev
+
+# Match this machine's cached compiler and installed CUDA-compatible MSVC toolset.
+$env:VCToolsVersion = '14.44.35207'
+
+cmd /c scripts\msvc_env.cmd --preset win_release `
+  -DCMAKE_PREFIX_PATH="C:/Qt/6.12.0/msvc2022_64/lib/cmake"
+if ($LASTEXITCODE -ne 0) { throw 'Release configuration failed.' }
+
+cmd /c scripts\msvc_env.cmd --build --preset win_release --parallel 4
+if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
+
+Start-Process -FilePath '.\build\release\dev\alcedo_main.exe'
+```
+
+The MSVC version and Qt path above match this Windows machine. On another machine,
+use the installed versions that match its configured compiler. `VCToolsVersion` applies
+to the current PowerShell session. A compiler cached as MSVC 14.44 must use the 14.44
+headers and libraries; loading 14.51 headers causes `STL1001` compilation errors.
+
+The build runs `windeployqt` after linking. It copies Qt libraries required by dynamically
+loaded QML plugins, including the Basic controls style. `qt.conf` selects the local
+`plugins/` and `qml/` directories. No manual DLL copy or Qt `PATH` change is required.
+
+After switching to `main` or a feature branch, run that branch's configure command before
+building. Those branches retain their existing output location. Keep this configuration
+change on `dev`.
+
 ### 3.4 Release tests preset (`win_release_test`) / 发布测试预设（`win_release_test`）
 
 ```powershell
