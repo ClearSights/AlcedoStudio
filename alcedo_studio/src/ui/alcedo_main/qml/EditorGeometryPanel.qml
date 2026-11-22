@@ -711,6 +711,7 @@ Item {
                         objectName: "geometryAspectCombo"
                         controlObjectName: "geometryAspectControl"
                         Layout.fillWidth: true
+                        fitPopupToWindow: true
                         model: aspectModel
                         infoText: qsTr("Set the shape of the output frame.")
                         handleActivation: function(index) {
