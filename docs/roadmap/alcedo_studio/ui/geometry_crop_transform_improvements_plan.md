@@ -2,13 +2,13 @@
 
 Date: 2026-11-14
 
-Revised: 2026-11-23
+Revised: 2026-11-26
 
 Status: UI layout approved from the standalone QML preview. A1 is complete and verified locally.
 O2 is implemented and passed its feature tests. Its regression results are in Section 7.
 O3, A2, and A3 are implemented and verified in Windows Release.
 Manual visual verification is pending for O3 and A2.
-The remaining numerical and persistence design is an implementation proposal.
+The transform branch verification is recorded in T5.
 
 Parent: Standalone extension to the editor workspace roadmap.
 
@@ -17,7 +17,7 @@ Implementation base and revision audit: upstream `main`, `d587167860c03aaf338fa2
 This base includes PR #943 at `f599ab8c9ed3a51d73babbd57c33cd2700cc6a5a`.
 Source inspection and upstream test reports do not supply local execution evidence.
 
-Implementation branch for F1: `feature/geometry-crop-transform-f1`.
+Implementation branch: `feature/geometry-crop-transform`.
 Design branch: `docs/geometry-crop-transform-improvements`.
 Tracking issues: [manual transforms, composition guides, and aspect controls #954](https://github.com/zidage/AlcedoStudio/issues/954)
 and [whole-image orientation #459](https://github.com/zidage/AlcedoStudio/issues/459).
@@ -733,9 +733,8 @@ accepted revision set limited to the formats already supported.
 **Success and failure**
 
 Project or transfer open → stored version and bytes checked → current document published.
-An unsupported project version, invalid immutable root, or invalid transfer stops that load.
-A checkpoint decoder rejects a revision mismatch or noncanonical document before publication.
-The existing history loader reconstructs an unusable checkpoint from the verified root and commits.
+A future version, a nested mismatch, or invalid canonical data returns the existing load error
+before active state changes.
 
 **Verification and exit**
 
@@ -745,7 +744,6 @@ Add `AcceptedProjectKeepsCanonicalRootBytesAndCommitHash`,
 Build `ProjectCompatibilityTest`, `PipelineDocumentCheckpointTest`,
 `EditorMiniGitMaterializerTest`, and `DocumentTransferTest`. Compare current written bytes against
 the same fixture on the base revision. Verify that replay, reopen, and transfer retain their current behavior.
-
 #### F1 completion record (2026-11-18)
 
 **Status** Implemented on `feature/geometry-crop-transform-f1` from `a993eaa5`.
@@ -1392,6 +1390,56 @@ one typed command. The 1,999-line catalog test and 2,405-line history test use t
 fixtures for catalog constraints and settled history respectively. The 783-line automation
 test source exercises the saved project through the production command surfaces.
 
+### A3. Original aspect and crop reset
+
+**Deliverable and inputs**
+
+Add Original as the third option. Use A1's menu and A2's stored effective ratio and Lock behavior.
+Implement the reset and restore behavior in Section 5.2.2. Use the current displayed-axis projection
+when whole-image orientation is available.
+
+**Owners and steps**
+
+1. Add `original` to `CropAspectPresetOptions()` and the catalog option projection.
+   Classify it separately from fixed presets in `CropLockedAspectRatio()` and `ConstrainCrop()`.
+2. Read the active image's full reference extent through the editor source owner.
+   Pass the dimensions through `EditorParameterSource`. Validate both dimensions before reset.
+   Convert the source ratio in the catalog. Store it in the existing `aspect_ratio` fields.
+3. Route explicit Original activation in `EditorGeometryPanel.qml` to the existing editor command owner.
+   Handle reactivation independently of a changed-index signal. Keep `AdjustmentCombo` input and styling.
+   Use `ParseGeometryUpdate()` and `ImageGeometryModel::ApplyUpdate()` for one focused geometry update.
+   Write the resolved crop rectangle, effective ratio, and preset together.
+4. Advance the versions in Section 6.1. Validate `original` with its accepted ratio and frame.
+   Restore from those fields through the same history and panel projection paths as the other presets.
+5. For Swap Aspect from Original, use the Custom behavior in Section 5.6.
+   When T5 adds Constrain Crop, verify Original against the projective coverage rules in its owner.
+
+**Success and failure**
+
+Original activation → editor command and full source extent → catalog and crop coverage validation
+→ one complete `ImageGeometryUpdate` → one settled history edit → panel and render publication.
+If the accepted state already matches the current state, return success with no history edit.
+Missing extent or impossible coverage returns the corresponding edit error before mutation.
+Saved state → version-aware reader → panel selection and accepted frame, with no new edit.
+
+**Verification and exit**
+
+- `OriginalFitsLandscapeAndPortraitSourcesWithoutChangingOrientation` verifies full-frame reset for
+  3:2, 4:3, and nonstandard source dimensions. Include a quarter turn when that feature is present.
+- `OriginalFitsSourceRatioWithStraighteningPreserved` verifies maximum framing inside rotated coverage.
+- `OriginalReactivationResetsResizedCropOnce` verifies one settled edit, then no edit for an identical reset.
+- `OriginalWithMissingSourceExtentKeepsCropSelectionAndHistory` verifies the edit error and unchanged state.
+  Verify the same result when coverage has no valid frame.
+- `OriginalSelectionAndAcceptedCropSurviveUndoRedoAndReopen` verifies the stored ratio and frame.
+  Verify that Swap Aspect selects Custom for a nonsquare source and creates no edit for a square source.
+- `AspectMenuPlacesOriginalAfterFreeAndCustom` verifies all thirteen options in order.
+  Check keyboard activation and reactivation with the existing combo.
+
+Build `EditorGeometryMathTest`, `EditorParameterCatalogTest`, `EditorSessionEditControllerTest`,
+`EditorGeometryPanelQmlTest`, and the F1 compatibility targets. Discover and run focused cases
+with Section 8. Test the actual prior reader against a project that contains `original`.
+Completion record pending. Use Section 9.
+
 ### G1. Selectable composition guides
 
 **Deliverable and inputs**
@@ -1576,7 +1624,72 @@ old canonical bytes, and the actual prior reader. Build the F1 targets,
 With A3 present, add `OriginalUsesProjectiveCoverageAndPreservesTransformSettings`.
 Check that enabled Constrain Crop limits the source-ratio frame. Check that disabled Constrain Crop
 keeps the requested full frame with the existing border policy. Verify the transform values in both cases.
-Completion record pending. Use Section 9.
+
+#### T5 completion record (2026-11-26)
+
+T5 is complete on `feature/geometry-crop-transform-t5`. The branch starts at upstream
+`f4d364746` and includes T1–T4 through `96a8b10ae` and F1 at `4eba9df14`.
+
+The `geometry_transform` catalog field accepts partial writes in UI units. The document
+owner validates the combined mapping using the presented source extent and stores the accepted
+transform and crop together. The same render parameters feed the preview, final frame, and
+mask thumbnails. Crop-only transfers keep their existing history field.
+
+New documents write revision 8. Revision 7 documents load identity transforms and keep their
+canonical root bytes and history hashes. Workspace metadata advances to 0.13.0 before the
+editor can write a recovery journal. The packed project header stays at revision 7.
+
+Primary success path
+
+```text
+editor.set geometry_transform
+  -> EditorParameterCatalog::ToModelJson -> ParseEditorParameterWrite
+  -> EditorSessionEditController -> EditorSessionHistoryPort
+  -> ImageGeometryModel::ApplyResolvedUpdate -> geometry resolver
+  -> journal commit -> publish accepted crop and transforms
+  -> GraphCompiler::BindFrameGeometry -> render and readback
+```
+
+Failure and restore paths
+
+```text
+Invalid field or impossible crop -> return the validation error -> retain the document and head
+Journal write fails -> restore the before-values -> retain the published document and head
+Undo, Redo, Version selection, or journal replay -> restore the recorded crop and transforms
+Accepted edit followed by a render error -> report the render error through the editor session
+```
+
+The Windows Release build used `cmd /c scripts\msvc_env.cmd --preset win_release
+-DALCEDO_BUILD_TESTS=ON` and `--build --preset win_release --target` with the affected
+targets below and `--parallel 4`. The focused discovery and serial run used
+`ctest --test-dir build/release -N -R <selection>` and
+`ctest --test-dir build/release -R <selection> --no-tests=error --output-on-failure -j 1`.
+The final run passed all 491 selected cases in 65.83 seconds, with zero failures or skips.
+
+| Verification area | Executed targets and assertions |
+| --- | --- |
+| Partial writes and rejection | `EditorParameterCatalogTest`, `EditorPipelineCommandServiceTest`, and `EditorSessionEditControllerTest` |
+| History, rollback, Versions, and journal replay | `EditorSessionHistoryPortTest`, `EditorMiniGitMaterializerTest`, `CommitGraphTest`, and `PipelineEditBatchTest` |
+| Legacy bytes, transfer, and project metadata | `PipelineDocumentCheckpointTest`, `DocumentTransferTest`, `ProjectCompatibilityTest`, and `ProjectServiceTest` |
+| Constrained output, uncovered borders, and the editing view | `GpuDagGeometryTest`, `MaskThumbnailServiceTest`, `EditorGeometryOverlayPipelineTest`, and `EditorGeometryPanelQmlTest` |
+| Automation and CUDA reopen | `AutomationEditorCommandsTest` and the `SavedTransformsRestoreAfterReopen` and `EveryValueReadByGetIsAcceptedBySetAndKeepsItsValue` cases of `AutomationEditorE2ETest` |
+
+The previous Release executable opened a legacy fixture and wrote metadata 0.12.0. Its build
+worktree revision was `bc3aaa1035f0`, whose project reader matches upstream `f4d364746`.
+That executable rejected a 0.13.0 project with a CUDA-rendered transform commit before its
+automation session started. The CLI returned exit code 3 and reported an incompatible project
+format. Temporary evidence was stored under `build/tmp/geometry_crop_transform_t5/`.
+
+The verification also corrected the fixture setup and assertions documented in
+[#553](https://github.com/zidage/AlcedoStudio/issues/553),
+[#554](https://github.com/zidage/AlcedoStudio/issues/554), and
+[#555](https://github.com/zidage/AlcedoStudio/issues/555). The stored compatibility samples
+retain their original bytes. The pinned new-paste test uses the hashes recorded on clean upstream.
+The new document geometry model implementation is 149 lines. The changes in the existing larger
+session and catalog files use their current ownership and dispatch paths.
+
+A3 is on a separate branch. Its Original reset case is conditional on A3. The verification
+covered Windows CUDA, with the macOS backend and full-suite run outside this run.
 
 ### T6. Transform controls and product acceptance
 
