@@ -418,7 +418,8 @@ auto PipelineDocument::ToJson() const -> nlohmann::json {
 }
 
 void PipelineDocument::ApplyGeometryUpdate(ImageGeometryUpdate update,
-                                           std::optional<Extent2D> source) {
+                                           std::optional<Extent2D> source,
+                                           std::optional<NormalizedRect> requested_crop) {
   const auto revision = update.document_format_version;
   if (revision &&
       (!IsSupportedPipelineDocumentFormatVersion(*revision) ||
@@ -432,7 +433,7 @@ void PipelineDocument::ApplyGeometryUpdate(ImageGeometryUpdate update,
     throw std::invalid_argument("Original crop requires a newer pipeline document revision");
   }
   if (source) {
-    geometry_.ApplyResolvedUpdate(update, *source);
+    geometry_.ApplyResolvedUpdate(update, *source, requested_crop);
   } else {
     geometry_.ApplyUpdate(update);
   }
