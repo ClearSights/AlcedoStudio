@@ -23,6 +23,7 @@ auto BuildFolderView(const std::filesystem::path&         parent_path,
   out.folder_id_   = folder ? folder->element_id_ : 0;
   out.folder_name_ = folder ? folder->element_name_ : file_name_t{};
   out.folder_path_ = parent_path / out.folder_name_;
+  out.mount_id_    = folder ? folder->mount_id_ : std::nullopt;
   return out;
 }
 
@@ -43,6 +44,50 @@ auto BuildFileView(const std::filesystem::path&       parent_path,
 auto IsRootFolderPath(const std::filesystem::path& path) -> bool {
   const auto normalized = path.lexically_normal();
   return normalized.empty() || !normalized.has_relative_path();
+}
+
+/// Appends the files of @p files that have an image to out.deleted_files_.
+void AppendFileViews(const std::vector<std::shared_ptr<SleeveFile>>& files,
+                     sl_element_id_t folder_id, AlbumDeleteResult& out) {
+  out.deleted_files_.reserve(out.deleted_files_.size() + files.size());
+  for (const auto& file : files) {
+    if (file && file->image_id_ != 0) {
+      out.deleted_files_.push_back(BuildFileView({}, file, folder_id));
+    }
+  }
+}
+
+/// Puts each id of @p requested_ids that the request neither deleted nor kept as a mounted
+/// photo into out.failed_element_ids_.
+void CollectFailedIds(const std::vector<sl_element_id_t>& requested_ids, AlbumDeleteResult& out) {
+  std::unordered_set<sl_element_id_t> done_ids;
+  done_ids.reserve((out.deleted_files_.size() + out.kept_mounted_element_ids_.size()) * 2 + 1);
+  for (const auto& file : out.deleted_files_) {
+    done_ids.insert(file.element_id_);
+  }
+  done_ids.insert(out.kept_mounted_element_ids_.begin(), out.kept_mounted_element_ids_.end());
+  for (const auto element_id : requested_ids) {
+    if (!done_ids.contains(element_id)) {
+      out.failed_element_ids_.push_back(element_id);
+    }
+  }
+}
+
+/// Deletes @p delete_ids from the library. The mounted photos of the request stay, and the
+/// others are deleted (#1135); a request of only mounted photos is refused.
+void DeleteFromLibrary(SleeveServiceImpl& sleeve, const std::vector<sl_element_id_t>& delete_ids,
+                       AlbumDeleteResult& out) {
+  try {
+    auto [removal, sync] = sleeve.DeleteFilesEverywhereKeepingMounted(delete_ids);
+    if (sync.success_) {
+      AppendFileViews(removal.deleted_files_, 0, out);
+      out.kept_mounted_element_ids_ = std::move(removal.kept_mounted_ids_);
+    }
+  } catch (const SleeveOperationError& e) {
+    out.refusal_ = e.Code();
+  } catch (...) {
+  }
+  CollectFailedIds(delete_ids, out);
 }
 
 }  // namespace
@@ -192,34 +237,34 @@ auto AlbumBrowseService::ElementStoreForRead(std::string_view operation) const -
 }
 
 auto AlbumBrowseService::ReadAlbumQuery(
-    sl_element_id_t folder_id, const std::optional<FilterNode>& filter,
+    const AlbumScope& scope, const std::optional<FilterNode>& filter,
     const AlbumQueryOptions& options, const std::string& active_semantic_model_key,
     const AlbumQueryRead&                        read,
     const std::optional<SemanticQueryEmbedding>& semantic_relevance) const -> AlbumQueryResult {
   auto& store = ElementStoreForRead("ReadAlbumQuery");
-  return store.ReadAlbumQuery(folder_id, CompileFilterPredicate(filter), options,
+  return store.ReadAlbumQuery(scope, CompileFilterPredicate(filter), options,
                               active_semantic_model_key, read, semantic_relevance);
 }
 
 auto AlbumBrowseService::ReadAlbumFilePosition(
-    sl_element_id_t folder_id, const std::optional<FilterNode>& filter,
+    const AlbumScope& scope, const std::optional<FilterNode>& filter,
     const AlbumQueryOptions& options, const std::string& active_semantic_model_key,
     sl_element_id_t file_id, const std::optional<AlbumGroupKey>& preferred_group,
     const std::optional<SemanticQueryEmbedding>& semantic_relevance) const
     -> std::optional<AlbumFilePosition> {
   auto& store = ElementStoreForRead("ReadAlbumFilePosition");
-  return store.ReadAlbumFilePosition(folder_id, CompileFilterPredicate(filter), options,
+  return store.ReadAlbumFilePosition(scope, CompileFilterPredicate(filter), options,
                                      active_semantic_model_key, file_id, preferred_group,
                                      semantic_relevance);
 }
 
 auto AlbumBrowseService::ReadAlbumFileIds(
-    sl_element_id_t folder_id, const std::optional<FilterNode>& filter,
+    const AlbumScope& scope, const std::optional<FilterNode>& filter,
     const AlbumQueryOptions& options, const std::string& active_semantic_model_key, int64_t begin,
     int64_t end, const std::optional<SemanticQueryEmbedding>& semantic_relevance) const
     -> std::vector<sl_element_id_t> {
   auto& store = ElementStoreForRead("ReadAlbumFileIds");
-  return store.ReadAlbumFileIds(folder_id, CompileFilterPredicate(filter), options,
+  return store.ReadAlbumFileIds(scope, CompileFilterPredicate(filter), options,
                                 active_semantic_model_key, begin, end, semantic_relevance);
 }
 
@@ -249,6 +294,8 @@ auto AlbumBrowseService::CreateFolder(const std::filesystem::path& parent_folder
       return std::nullopt;
     }
     return BuildFolderView(parent_folder_path, result.first);
+  } catch (const SleeveOperationError&) {
+    throw;
   } catch (...) {
     return std::nullopt;
   }
@@ -261,6 +308,8 @@ bool AlbumBrowseService::DeleteFolder(const std::filesystem::path& folder_path) 
 
   try {
     return sleeve_service_->DeletePath(folder_path).success_;
+  } catch (const SleeveOperationError&) {
+    throw;
   } catch (...) {
     return false;
   }
@@ -296,6 +345,9 @@ auto AlbumBrowseService::RenameFolder(const std::filesystem::path& folder_path,
     if (!sleeve_service_->RenameFolder(folder_path, new_name).success_) {
       return out;
     }
+  } catch (const SleeveOperationError&) {
+    out.status_ = AlbumFolderEditStatus::StructureIsReadOnly;
+    return out;
   } catch (...) {
     return out;
   }
@@ -343,6 +395,9 @@ auto AlbumBrowseService::MoveFolder(const std::filesystem::path& folder_path,
       }
     }
     out.folder_path_ = destination / folder->element_name_;
+  } catch (const SleeveOperationError&) {
+    out.status_ = AlbumFolderEditStatus::StructureIsReadOnly;
+    return out;
   } catch (...) {
     return out;
   }
@@ -383,6 +438,9 @@ auto AlbumBrowseService::DeleteFiles(const std::vector<std::filesystem::path>& f
         continue;
       }
       out.deleted_files_.push_back(view);
+    } catch (const SleeveOperationError& e) {
+      out.refusal_ = e.Code();
+      out.failed_paths_.push_back(path);
     } catch (...) {
       out.failed_paths_.push_back(path);
     }
@@ -414,29 +472,7 @@ auto AlbumBrowseService::DeleteFilesByElementIds(const std::vector<sl_element_id
     delete_ids.push_back(element_id);
   }
 
-  try {
-    auto [deleted_files, sync] = sleeve_service_->DeleteFilesEverywhere(delete_ids);
-    if (sync.success_) {
-      out.deleted_files_.reserve(deleted_files.size());
-      for (const auto& file : deleted_files) {
-        if (file && file->image_id_ != 0) {
-          out.deleted_files_.push_back(BuildFileView({}, file, 0));
-        }
-      }
-    }
-  } catch (...) {
-  }
-
-  std::unordered_set<sl_element_id_t> deleted_ids;
-  deleted_ids.reserve(out.deleted_files_.size() * 2 + 1);
-  for (const auto& file : out.deleted_files_) {
-    deleted_ids.insert(file.element_id_);
-  }
-  for (const auto element_id : delete_ids) {
-    if (!deleted_ids.contains(element_id)) {
-      out.failed_element_ids_.push_back(element_id);
-    }
-  }
+  DeleteFromLibrary(*sleeve_service_, delete_ids, out);
 
   if (filter_service_ && !out.deleted_files_.empty()) {
     filter_service_->InvalidateResultCache();
@@ -465,30 +501,19 @@ auto AlbumBrowseService::DeleteFilesInFolderByElementIds(
     delete_ids.push_back(element_id);
   }
 
-  try {
-    auto [deleted_files, sync] =
-        folder_id == 0 ? sleeve_service_->DeleteFilesEverywhere(delete_ids)
-                       : sleeve_service_->DeleteFilesFromFolder(delete_ids, folder_id);
-    if (sync.success_) {
-      out.deleted_files_.reserve(deleted_files.size());
-      for (const auto& file : deleted_files) {
-        if (file && file->image_id_ != 0) {
-          out.deleted_files_.push_back(BuildFileView({}, file, folder_id));
-        }
+  if (folder_id == 0) {
+    DeleteFromLibrary(*sleeve_service_, delete_ids, out);
+  } else {
+    try {
+      auto [deleted_files, sync] = sleeve_service_->DeleteFilesFromFolder(delete_ids, folder_id);
+      if (sync.success_) {
+        AppendFileViews(deleted_files, folder_id, out);
       }
+    } catch (const SleeveOperationError& e) {
+      out.refusal_ = e.Code();
+    } catch (...) {
     }
-  } catch (...) {
-  }
-
-  std::unordered_set<sl_element_id_t> deleted_ids;
-  deleted_ids.reserve(out.deleted_files_.size() * 2 + 1);
-  for (const auto& file : out.deleted_files_) {
-    deleted_ids.insert(file.element_id_);
-  }
-  for (const auto element_id : delete_ids) {
-    if (!deleted_ids.contains(element_id)) {
-      out.failed_element_ids_.push_back(element_id);
-    }
+    CollectFailedIds(delete_ids, out);
   }
 
   if (filter_service_ && !out.deleted_files_.empty()) {
@@ -538,6 +563,10 @@ auto AlbumBrowseService::LinkFilesToFolder(const std::vector<sl_element_id_t>& e
         continue;
       }
       out.deleted_files_.push_back(BuildFileView({}, file, target_folder_id));
+    } catch (const SleeveOperationError& e) {
+      // The target folder refuses every file: the request changes nothing.
+      out.refusal_ = e.Code();
+      out.failed_element_ids_.push_back(element_id);
     } catch (...) {
       out.failed_element_ids_.push_back(element_id);
     }

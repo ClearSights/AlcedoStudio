@@ -5,11 +5,15 @@
 #include "ui/alcedo_main/album_backend/folder_controller.hpp"
 
 #include <QDebug>
+#include <QUrl>
 #include <algorithm>
 #include <cstdint>
 #include <exception>
+#include <optional>
+#include <utility>
 
 #include "app/album_browse_service.hpp"
+#include "app/sleeve_error.hpp"
 #include "ui/alcedo_main/album_backend/folder_controller.hpp"
 #include "ui/alcedo_main/album_backend/import_export.hpp"
 #include "ui/alcedo_main/album_backend/library_module.hpp"
@@ -136,6 +140,7 @@ void FolderController::LoadChildren(const std::filesystem::path& parentPath) {
       auto& child =
           EnsureNode(folder.folder_path_, folder.folder_name_, parent_it->second.depth_ + 1);
       child.element_id_ = folder.folder_id_;
+      child.mount_id_   = folder.mount_id_;
       child_keys.push_back(PathKey(child.folder_path_));
     }
   } catch (...) {
@@ -206,7 +211,8 @@ void FolderController::AppendVisibleEntries(const std::filesystem::path&      fo
   }
 
   out.push_back({it->second.ui_id_, it->second.element_id_, it->second.folder_name_,
-                 it->second.folder_path_, it->second.depth_, it->second.expanded_});
+                 it->second.folder_path_, it->second.depth_, it->second.expanded_,
+                 it->second.mount_id_});
 
   if (!it->second.expanded_) {
     return;
@@ -254,18 +260,20 @@ void FolderController::RebuildFolderView() {
       }
     }
     // parentFolderId of the root row is 0 as well; the root row is the one with folderId 0.
-    next.push_back(QVariantMap{{"folderId", folder.ui_id_},
-                               {"elementId", static_cast<uint>(folder.element_id_)},
-                               {"parentFolderId", parent_ui_id},
-                               {"parentElementId", parent_element_id},
-                               {"name", name},
-                               {"depth", folder.depth_},
-                               {"path", album_util::FolderPathToDisplay(folder.folder_path_)},
-                               {"deletable", folder.ui_id_ != 0},
-                               {"childCount", child_count},
-                               {"hasChildren", child_count > 0},
-                               {"imageCount", RowImageCount(folder)},
-                               {"expanded", folder.expanded_}});
+    QVariantMap row{{"folderId", folder.ui_id_},
+                    {"elementId", static_cast<uint>(folder.element_id_)},
+                    {"parentFolderId", parent_ui_id},
+                    {"parentElementId", parent_element_id},
+                    {"name", name},
+                    {"depth", folder.depth_},
+                    {"path", album_util::FolderPathToDisplay(folder.folder_path_)},
+                    {"deletable", folder.ui_id_ != 0},
+                    {"childCount", child_count},
+                    {"hasChildren", child_count > 0},
+                    {"imageCount", RowImageCount(folder)},
+                    {"expanded", folder.expanded_}};
+    AddMountFields(folder, row);
+    next.push_back(std::move(row));
   }
 
   folders_ = std::move(next);
@@ -276,9 +284,10 @@ auto FolderController::RowImageCount(const ExistingFolderEntry& folder) const ->
   if (!image_counts_loaded_) {
     return -1;
   }
-  // The root row is the library view of the whole project.
+  // The root row is the Library row: the photos directly in the root and in the collections,
+  // without the mount trees (#1076). All Photos reads allPhotosCount.
   if (folder.ui_id_ == 0) {
-    return static_cast<qint64>(project_image_count_);
+    return static_cast<qint64>(library_root_image_count_);
   }
   const auto it = image_count_by_folder_.find(folder.element_id_);
   return it != image_count_by_folder_.end() ? static_cast<qint64>(it->second) : 0;
@@ -292,28 +301,38 @@ void FolderController::RefreshImageCounts() {
   }
   // The destructor waits for a running job, and Qt drops the posted result of a destroyed
   // receiver, so the job and the result may use `this`.
-  auto job = [this, browse = std::move(browse)](std::uint64_t generation) {
-    FolderImageCounts counts;
-    QString           error;
+  auto job = [this, browse = std::move(browse),
+              mounts = proj->GetMountService()](std::uint64_t generation) {
+    FolderImageCounts         counts;
+    std::vector<MountSummary> summaries;
+    QString                   error;
     try {
       counts = browse->ReadFolderImageCounts();
+      if (mounts) {
+        summaries = mounts->ListMounts();
+      }
     } catch (const std::exception& e) {
       error = QString::fromUtf8(e.what());
     }
     QMetaObject::invokeMethod(
         this,
-        [this, generation, counts = std::move(counts), error]() mutable {
-          ApplyImageCounts(generation, counts.project_photo_count_,
-                           std::move(counts.folder_photo_counts_), error);
+        [this, generation, counts = std::move(counts), summaries = std::move(summaries),
+         error]() mutable {
+          if (!library_->query_worker().IsCurrent(SearchRequestKind::kFolderCounts, generation)) {
+            return;
+          }
+          if (error.isEmpty()) {
+            ApplyMountSummaries(std::move(summaries));
+          }
+          ApplyImageCounts(generation, std::move(counts), error);
         },
         Qt::QueuedConnection);
   };
   library_->query_worker().Submit(SearchRequestKind::kFolderCounts, std::move(job));
 }
 
-void FolderController::ApplyImageCounts(std::uint64_t generation, uint64_t project_count,
-                                        std::unordered_map<sl_element_id_t, uint64_t> folder_counts,
-                                        const QString&                                error) {
+void FolderController::ApplyImageCounts(std::uint64_t generation, FolderImageCounts counts,
+                                        const QString& error) {
   if (!library_->query_worker().IsCurrent(SearchRequestKind::kFolderCounts, generation)) {
     // A newer read, or a project close, replaced this one.
     return;
@@ -324,9 +343,10 @@ void FolderController::ApplyImageCounts(std::uint64_t generation, uint64_t proje
     image_counts_loaded_ = false;
     image_count_by_folder_.clear();
   } else {
-    image_counts_loaded_   = true;
-    project_image_count_   = project_count;
-    image_count_by_folder_ = std::move(folder_counts);
+    image_counts_loaded_      = true;
+    project_image_count_      = counts.project_photo_count_;
+    library_root_image_count_ = counts.library_root_photo_count_;
+    image_count_by_folder_    = std::move(counts.folder_photo_counts_);
   }
   RebuildFolderView();
 }
@@ -335,9 +355,13 @@ void FolderController::DropImageCounts() {
   if (library_ != nullptr) {
     library_->query_worker().Invalidate(SearchRequestKind::kFolderCounts);
   }
-  image_counts_loaded_ = false;
-  project_image_count_ = 0;
+  image_counts_loaded_      = false;
+  project_image_count_      = 0;
+  library_root_image_count_ = 0;
   image_count_by_folder_.clear();
+  mount_summaries_.clear();
+  present_mounted_ids_.clear();
+  missing_mounted_ids_.clear();
 }
 
 auto FolderController::TryGetPathForUiId(uint folderUiId) const
@@ -362,7 +386,9 @@ void FolderController::ApplyFolderSelection(uint folderUiId, bool emitSignal) {
   const auto     it           = nodes_by_path_.find(key);
   const uint32_t next_ui_id   = it != nodes_by_path_.end() ? it->second.ui_id_ : 0;
 
-  const bool     id_changed   = current_folder_ui_id_ != next_ui_id;
+  // A folder other than the root is never the Library row.
+  const bool     root_changed = next_ui_id != 0 && std::exchange(library_root_selected_, false);
+  const bool     id_changed   = current_folder_ui_id_ != next_ui_id || root_changed;
   const bool     path_changed = current_folder_path_ != next_path;
   current_folder_ui_id_       = next_ui_id;
   current_folder_path_        = next_path;
@@ -377,6 +403,7 @@ void FolderController::ApplyFolderSelection(uint folderUiId, bool emitSignal) {
 
   if (emitSignal || id_changed || path_changed || text_changed) {
     emit FolderSelectionChanged();
+    emit MountStateChanged();
     emit folderSelectionChanged();
   }
 }
@@ -434,6 +461,23 @@ auto FolderController::FolderElementIdForUiId(uint folderUiId) const
   }
 }
 
+auto FolderController::FolderUiIdForElementId(const sl_element_id_t elementId) const
+    -> std::optional<uint> {
+  // The root node does not store its element id (EnsureRootNode), so the sleeve resolves it.
+  if (FolderElementIdForUiId(0) == elementId) {
+    return 0u;
+  }
+  if (elementId == 0) {
+    return std::nullopt;
+  }
+  for (const auto& [key, node] : nodes_by_path_) {
+    if (node.element_id_ == elementId) {
+      return node.ui_id_;
+    }
+  }
+  return std::nullopt;
+}
+
 void FolderController::ReloadTree(const std::filesystem::path& preferredFolderPath) {
   ResetTreeState();
 
@@ -458,7 +502,23 @@ void FolderController::SelectFolder(uint folderUiId) {
     return;
   }
 
+  library_root_selected_ = false;
   ApplyFolderSelection(folderUiId, true);
+  ReloadSelectedScope();
+}
+
+void FolderController::SelectLibraryRoot() {
+  auto& ph = project_->handler();
+  if (ph.project_loading() || !ph.project()) {
+    return;
+  }
+
+  library_root_selected_ = true;
+  ApplyFolderSelection(0, true);
+  ReloadSelectedScope();
+}
+
+void FolderController::ReloadSelectedScope() {
   if (stats_) stats_->ClearFilters();
   if (search_) search_->ClearSearchState(false);
   library_->ReloadCurrentFolder();
@@ -604,7 +664,13 @@ uint FolderController::CreateFolderIn(uint parentFolderUiId, const QString& fold
     return 0;
   }
 
-  const auto created = browse->CreateFolder(parent_path.value(), name->toStdWString());
+  std::optional<AlbumFolderView> created;
+  try {
+    created = browse->CreateFolder(parent_path.value(), name->toStdWString());
+  } catch (const SleeveOperationError&) {
+    status_->SetTaskState(PL_TEXT("The structure of a mounted folder is read-only."), 0, false);
+    return 0;
+  }
   if (!created.has_value()) {
     status_->SetTaskState(PL_TEXT("Failed to create folder."), 0, false);
     return 0;
@@ -649,6 +715,9 @@ bool FolderController::RenameFolder(uint folderUiId, const QString& newName) {
     case AlbumFolderEditStatus::InvalidTarget:
     case AlbumFolderEditStatus::Failed:
       status_->SetTaskState(PL_TEXT("Failed to rename folder."), 0, false);
+      return false;
+    case AlbumFolderEditStatus::StructureIsReadOnly:
+      status_->SetTaskState(PL_TEXT("The structure of a mounted folder is read-only."), 0, false);
       return false;
   }
 
@@ -695,6 +764,9 @@ bool FolderController::MoveFolder(uint folderUiId, uint newParentFolderUiId) {
     case AlbumFolderEditStatus::Failed:
       status_->SetTaskState(PL_TEXT("Failed to move folder."), 0, false);
       return false;
+    case AlbumFolderEditStatus::StructureIsReadOnly:
+      status_->SetTaskState(PL_TEXT("The structure of a mounted folder is read-only."), 0, false);
+      return false;
   }
 
   const bool save_ok = SaveProjectState();
@@ -722,8 +794,15 @@ void FolderController::DeleteFolder(uint folderUiId) {
   const bool deleted_holds_current = IsAtOrBelow(current_folder_path_, folder_path);
   const auto next_path = deleted_holds_current ? parent_path : current_folder_path_;
 
-  auto browse = project_->handler().project()->GetAlbumBrowseService();
-  if (!browse || !browse->DeleteFolder(folder_path)) {
+  auto       browse                = project_->handler().project()->GetAlbumBrowseService();
+  bool       deleted               = false;
+  try {
+    deleted = browse && browse->DeleteFolder(folder_path);
+  } catch (const SleeveOperationError&) {
+    status_->SetTaskState(PL_TEXT("The structure of a mounted folder is read-only."), 0, false);
+    return;
+  }
+  if (!deleted) {
     status_->SetTaskState(PL_TEXT("Failed to delete folder."), 0, false);
     return;
   }
@@ -749,7 +828,82 @@ void FolderController::ClearState() {
   current_folder_path_text_ = album_util::RootPathText();
   current_folder_ui_id_     = 0;
   next_folder_ui_id_        = 1;
+  library_root_selected_    = false;
   DropImageCounts();
+  DismissArrivedVolume();
+}
+
+void FolderController::BindMountScans(MountScanCoordinator* mount_scans) {
+  if (mount_scans_ != nullptr) {
+    disconnect(mount_scans_, &MountScanCoordinator::VolumeWithoutMountArrived, this, nullptr);
+    disconnect(mount_scans_, &MountScanCoordinator::MountPointRemoved, this, nullptr);
+  }
+  mount_scans_ = mount_scans;
+  if (mount_scans_ != nullptr) {
+    connect(mount_scans_, &MountScanCoordinator::VolumeWithoutMountArrived, this,
+            &FolderController::SetArrivedVolume);
+    connect(mount_scans_, &MountScanCoordinator::MountPointRemoved, this,
+            &FolderController::HandleMountPointRemoved);
+  }
+}
+
+void FolderController::SetArrivedVolume(const QString& volumeName, const QString& mountPoint,
+                                        bool hasDcimDirectory, const QString& volumeIdentity) {
+  const auto root = album_util::InputToPath(mountPoint);
+  if (!root.has_value()) {
+    return;
+  }
+  arrived_mount_point_ = *root;
+  arrived_identity_    = volumeIdentity.toStdString();
+  const auto to_url = [](const std::filesystem::path& path) {
+    return QUrl::fromLocalFile(album_util::PathToQString(path));
+  };
+  arrived_volume_ =
+      QVariantMap{{QStringLiteral("name"), volumeName},
+                  {QStringLiteral("mountPoint"), album_util::MountPointDisplay(*root)},
+                  {QStringLiteral("hasDcim"), hasDcimDirectory},
+                  {QStringLiteral("rootUrl"), to_url(*root)},
+                  {QStringLiteral("dcimUrl"), hasDcimDirectory ? to_url(*root / L"DCIM") : QUrl{}}};
+  emit ArrivedVolumeChanged();
+}
+
+void FolderController::DismissArrivedVolume() {
+  if (arrived_volume_.isEmpty()) {
+    return;
+  }
+  arrived_volume_.clear();
+  arrived_mount_point_.clear();
+  arrived_identity_.clear();
+  emit ArrivedVolumeChanged();
+}
+
+bool FolderController::TakeArrivedVolume() {
+  if (arrived_volume_.isEmpty()) {
+    return false;
+  }
+  const auto    mount_point = arrived_mount_point_;
+  const auto    identity    = arrived_identity_;
+  const QString name        = arrived_volume_.value(QStringLiteral("name")).toString();
+  const QString shown       = name.isEmpty()
+                                  ? arrived_volume_.value(QStringLiteral("mountPoint")).toString()
+                                  : name;
+  DismissArrivedVolume();
+  // A volume that replaced the one of the card at the same mount point has other files.
+  if (mount_scans_ == nullptr || !mount_scans_->IsArrivedVolumeAt(mount_point, identity)) {
+    status_->SetTaskState(PL_TEXT("%1 is no longer connected.", shown), 0, false);
+    return false;
+  }
+  return true;
+}
+
+void FolderController::HandleMountPointRemoved(const QString& mountPoint) {
+  if (arrived_volume_.isEmpty()) {
+    return;
+  }
+  const auto removed = album_util::InputToPath(mountPoint);
+  if (removed.has_value() && *removed == arrived_mount_point_) {
+    DismissArrivedVolume();
+  }
 }
 
 }  // namespace alcedo::ui

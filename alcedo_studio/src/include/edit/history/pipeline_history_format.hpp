@@ -25,6 +25,13 @@ namespace alcedo {
  * defaults, and the next save writes 0.11.0. Builds that accept only 0.10.0 reject a 0.11.0
  * project, so they never write Image rows without the marks. The other identities are unchanged.
  *
+ * Project metadata 0.12.0 adds the mounted folder records: the column `Element.mount_id` and the
+ * tables `MountRoot` and `SourceFile` (Mounted Folder Plan, MF1). A 0.10.0 or 0.11.0 project
+ * opens: Database adds the column with NULL for each element (an ordinary element) and the two
+ * empty tables, and the next save writes 0.12.0. Builds that accept only 0.11.0 reject a 0.12.0
+ * project, so they never write Element rows without the mount id. The root id of an image does
+ * not read the Element row, so it is unchanged. The other identities are unchanged.
+ *
  * | Identity | Constant | Value |
  * | --- | --- | --- |
  * Project metadata 0.12.0 and document revision 8 add whole-image orientation.
@@ -41,13 +48,14 @@ namespace alcedo {
  * | Typed batch payload | @ref kPipelineEditBatchFormatVersion | 4 |
  * | Immutable root serialized pipeline state | @ref kRootStateFormatVersion | 5 |
  * | Checkpoint serialized pipeline state | @ref kCheckpointStateFormatVersion | 5 |
- * | Mini-Git WAL record | @ref kMiniGitJournalRecordFormatVersion | 6 |
+ * | Mini-Git WAL record | @ref kMiniGitJournalRecordFormatVersion | 7 |
  * | Transfer package schema | @ref kAdjustmentTransferSchema | alcedo.adjustment_transfer.v7 |
  */
 
 /// Project metadata version written by SaveProject and required on open.
 inline constexpr std::string_view kProjectFileVersion                       = "0.14.0";
-/// Inclusive lower bound of accepted project metadata: 0.10.0 opens and gains the mark columns.
+/// Inclusive lower bound of accepted project metadata: 0.10.0 opens and gains the mark columns
+/// and the mounted folder records.
 inline constexpr std::string_view kMinSupportedProjectFileVersion = "0.10.0";
 /// Inclusive upper bound of accepted project metadata. Equals @ref kProjectFileVersion.
 inline constexpr std::string_view kMaxSupportedProjectFileVersion   = kProjectFileVersion;
