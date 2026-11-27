@@ -60,8 +60,8 @@ TEST(CropGuidePathsTest, AxisGuidesDivideBothAxesAtSpecifiedFractions) {
   check_grid(CropGuide::Fifths, {0.2, 0.4, 0.6, 0.8});
   check_grid(CropGuide::Center, {0.5});
   std::vector<double> grid_positions;
-  for (int i = 1; i < 50; ++i) {
-    grid_positions.push_back(i / 50.0);
+  for (int i = 1; i < 32; ++i) {
+    grid_positions.push_back(i / 32.0);
   }
   check_grid(CropGuide::Grid, grid_positions);
   check_grid(CropGuide::Ratio,

@@ -97,7 +97,7 @@ auto BuildCropGuidePaths(CropGuide guide, const QSizeF& crop_pixels, int orienta
     case CropGuide::Fifths:
       return SubdivisionPaths(5);
     case CropGuide::Grid:
-      return SubdivisionPaths(50);
+      return SubdivisionPaths(32);
     case CropGuide::Center:
       return SubdivisionPaths(2);
     case CropGuide::Ratio: {

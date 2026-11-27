@@ -488,7 +488,7 @@ TEST(EditorOverlayInteractionTest, GuideStrokesAreClippedAndOneLogicalPixelAtEac
 
     const auto grid =
         BuildOverlaySceneGeometry(geometry, true, CropGuideDisplay{.guide = CropGuide::Grid});
-    ASSERT_GT(grid.grid_triangles.size(), 98u * 6);
+    ASSERT_GT(grid.grid_triangles.size(), 62u * 6);
     EXPECT_NEAR(grid.grid_triangles[2].y() - grid.grid_triangles[0].y(), 6.0, 1e-6);
     EXPECT_NEAR(grid.grid_triangles[6].y() - grid.grid_triangles[2].y(), 4.0, 1e-6);
     const auto delta = grid.grid_triangles[0] - grid.grid_triangles[1];
