@@ -786,6 +786,10 @@ Item {
                         enabled: root.viewportInputEnabled && !root.maskOwnsLeftButton
                         acceptedButtons: Qt.LeftButton
                         gesturePolicy: TapHandler.DragThreshold
+                        onPressedChanged: {
+                            if (pressed && editorInteraction.cropToolEnabled)
+                                viewportInteractionLayer.forceActiveFocus(Qt.MouseFocusReason)
+                        }
                         onDoubleTapped: function (eventPoint) {
                             editorInteraction.handleDoubleTap(
                                         eventPoint.position.x, eventPoint.position.y)
