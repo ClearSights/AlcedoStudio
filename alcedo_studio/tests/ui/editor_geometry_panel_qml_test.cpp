@@ -762,7 +762,7 @@ TEST(EditorGeometryPanelQmlTest, SectionResetsPreserveExpansionAndSubmitOneSettl
   ASSERT_NE(crop, nullptr);
   ASSERT_TRUE(transform->property("expanded").toBool());
   ASSERT_TRUE(crop->property("expanded").toBool());
-  EXPECT_LT(transform->y(), crop->y());
+  EXPECT_LT(crop->y(), transform->y());
   transform->setProperty("expanded", false);
   const std::pair<const char*, GeometryResetScope> resets[] = {
       {"geometryResetTransformButton", GeometryResetScope::Transform},

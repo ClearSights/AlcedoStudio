@@ -618,93 +618,6 @@ Item {
             }
 
             CollapsibleSection {
-                objectName: "editorAdjustmentGroupShell_geometry_transform"
-                title: qsTr("Transform")
-                controlsEnabled: root.canEditGeometry
-                bodyContentHeight: transformControls.implicitHeight
-                headerActions: Component {
-                    IconActionButton {
-                        objectName: "geometryResetTransformButton"
-                        compact: true
-                        enabled: root.canEditGeometry
-                        iconSrc: "qrc:/panel_icons/reset.svg"
-                        actionName: qsTr("Reset Transform")
-                        onClicked: root.resetSection("transform")
-                    }
-                }
-
-                ColumnLayout {
-                    id: transformControls
-                    width: parent.width
-                    spacing: appTheme.spaceSm
-
-                    Repeater {
-                        id: transformSliders
-                        model: [
-                            { key: "vertical", title: qsTr("Vertical"),
-                                hint: qsTr("Adjust vertical perspective. Positive values widen the bottom.") },
-                            { key: "horizontal", title: qsTr("Horizontal"),
-                                hint: qsTr("Adjust horizontal perspective. Positive values widen the right.") },
-                            { key: "aspect", title: qsTr("Aspect"),
-                                hint: qsTr("Stretch image content. Crop Aspect Ratio sets the frame shape.") },
-                            { key: "scale", title: qsTr("Scale"),
-                                hint: qsTr("Scale the image about its center independently of viewport zoom.") },
-                            { key: "offset_x", title: qsTr("X Offset"),
-                                hint: qsTr("Move image content horizontally. Crop X moves the crop frame.") },
-                            { key: "offset_y", title: qsTr("Y Offset"),
-                                hint: qsTr("Move image content vertically. Crop Y moves the crop frame.") }
-                        ]
-
-                        delegate: AdjustmentSlider {
-                            id: transformSlider
-                            required property var modelData
-                            readonly property string transformKey: modelData.key
-                            readonly property var spec: root.transformSpecs[transformKey]
-                            objectName: "geometryTransformSlider_" + transformKey
-                            partName: objectName
-                            flickable: scroller
-                            infoText: modelData.hint
-                            onEditStarting: function (model) { root.prepareGeometryEdit(model) }
-                            model: EditorAdjustmentValueModel {
-                                fieldKey: "geometry_transform"
-                                label: transformSlider.modelData.title
-                                minimum: transformSlider.spec.ui_min
-                                maximum: transformSlider.spec.ui_max
-                                railMinimum: minimum
-                                railMaximum: maximum
-                                step: transformSlider.spec.ui_step
-                                precision: transformSlider.spec.ui_decimals
-                                defaultValue: root.transformDefaults[transformSlider.transformKey]
-                                suffix: transformSlider.transformKey === "scale" ? "%" : ""
-                                enabled: root.canEditGeometry
-                                submitter: root.editorSession
-                                paramsBuilder: function (value) {
-                                    return root.transformParams(transformSlider.transformKey, value)
-                                }
-                            }
-                        }
-                    }
-
-                    ThemeCheckBox {
-                        id: constrainCrop
-                        objectName: "geometryConstrainCrop"
-                        text: qsTr("Constrain Crop")
-                        enabled: root.canEditGeometry
-                        Accessible.description: qsTr("Keep the crop inside the transformed image.")
-                        ToolTip.visible: constrainHover.hovered
-                        ToolTip.text: Accessible.description
-                        HoverHandler { id: constrainHover }
-                        onToggled: function (checked) {
-                            root.prepareGeometryEdit(null)
-                            root.editorSession.submitPatch("geometry_transform",
-                                                          root.transformParams("constrain_crop", checked),
-                                                          true)
-                        }
-                    }
-                }
-            }
-
-            CollapsibleSection {
                 id: cropSection
                 objectName: "editorAdjustmentGroupShell_geometry_crop"
                 Layout.fillWidth: true
@@ -878,6 +791,93 @@ Item {
                     EditorCropGuideControls {
                         Layout.fillWidth: true
                         preferences: root.editorBehavior
+                    }
+                }
+            }
+
+            CollapsibleSection {
+                objectName: "editorAdjustmentGroupShell_geometry_transform"
+                title: qsTr("Transform")
+                controlsEnabled: root.canEditGeometry
+                bodyContentHeight: transformControls.implicitHeight
+                headerActions: Component {
+                    IconActionButton {
+                        objectName: "geometryResetTransformButton"
+                        compact: true
+                        enabled: root.canEditGeometry
+                        iconSrc: "qrc:/panel_icons/reset.svg"
+                        actionName: qsTr("Reset Transform")
+                        onClicked: root.resetSection("transform")
+                    }
+                }
+
+                ColumnLayout {
+                    id: transformControls
+                    width: parent.width
+                    spacing: appTheme.spaceSm
+
+                    Repeater {
+                        id: transformSliders
+                        model: [
+                            { key: "vertical", title: qsTr("Vertical"),
+                                hint: qsTr("Adjust vertical perspective. Positive values widen the bottom.") },
+                            { key: "horizontal", title: qsTr("Horizontal"),
+                                hint: qsTr("Adjust horizontal perspective. Positive values widen the right.") },
+                            { key: "aspect", title: qsTr("Aspect"),
+                                hint: qsTr("Stretch image content. Crop Aspect Ratio sets the frame shape.") },
+                            { key: "scale", title: qsTr("Scale"),
+                                hint: qsTr("Scale the image about its center independently of viewport zoom.") },
+                            { key: "offset_x", title: qsTr("X Offset"),
+                                hint: qsTr("Move image content horizontally. Crop X moves the crop frame.") },
+                            { key: "offset_y", title: qsTr("Y Offset"),
+                                hint: qsTr("Move image content vertically. Crop Y moves the crop frame.") }
+                        ]
+
+                        delegate: AdjustmentSlider {
+                            id: transformSlider
+                            required property var modelData
+                            readonly property string transformKey: modelData.key
+                            readonly property var spec: root.transformSpecs[transformKey]
+                            objectName: "geometryTransformSlider_" + transformKey
+                            partName: objectName
+                            flickable: scroller
+                            infoText: modelData.hint
+                            onEditStarting: function (model) { root.prepareGeometryEdit(model) }
+                            model: EditorAdjustmentValueModel {
+                                fieldKey: "geometry_transform"
+                                label: transformSlider.modelData.title
+                                minimum: transformSlider.spec.ui_min
+                                maximum: transformSlider.spec.ui_max
+                                railMinimum: minimum
+                                railMaximum: maximum
+                                step: transformSlider.spec.ui_step
+                                precision: transformSlider.spec.ui_decimals
+                                defaultValue: root.transformDefaults[transformSlider.transformKey]
+                                suffix: transformSlider.transformKey === "scale" ? "%" : ""
+                                enabled: root.canEditGeometry
+                                submitter: root.editorSession
+                                paramsBuilder: function (value) {
+                                    return root.transformParams(transformSlider.transformKey, value)
+                                }
+                            }
+                        }
+                    }
+
+                    ThemeCheckBox {
+                        id: constrainCrop
+                        objectName: "geometryConstrainCrop"
+                        text: qsTr("Constrain Crop")
+                        enabled: root.canEditGeometry
+                        Accessible.description: qsTr("Keep the crop inside the transformed image.")
+                        ToolTip.visible: constrainHover.hovered
+                        ToolTip.text: Accessible.description
+                        HoverHandler { id: constrainHover }
+                        onToggled: function (checked) {
+                            root.prepareGeometryEdit(null)
+                            root.editorSession.submitPatch("geometry_transform",
+                                                          root.transformParams("constrain_crop", checked),
+                                                          true)
+                        }
                     }
                 }
             }
