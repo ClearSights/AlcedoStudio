@@ -44,6 +44,7 @@ class EditorBehaviorPreferences final : public QObject {
   /// The `odt` UI value of the remembered film print settings: method `film_print`, every field of
   /// the film print, and the defaults of the other fields. Empty when no settings are remembered.
   Q_PROPERTY(QVariantMap filmPrintUiValue READ film_print_ui_value NOTIFY filmPrintUiValueChanged)
+  Q_PROPERTY(QVariantList cropGuideOptions READ cropGuideOptions CONSTANT)
   Q_PROPERTY(int cropGuideIndex READ cropGuideIndex NOTIFY cropGuideChanged)
   Q_PROPERTY(int cropGuideVisibility READ cropGuideVisibility NOTIFY cropGuideChanged)
   Q_PROPERTY(int cropGuideOrientation READ cropGuideOrientation NOTIFY cropGuideChanged)
@@ -78,13 +79,15 @@ class EditorBehaviorPreferences final : public QObject {
    */
   Q_INVOKABLE bool   rememberFilmPrint(const QString& odtModelJson);
 
-  /// Selector index, or -1 when the saved settings require explicit reset.
+  /// Selectable guides in menu and shortcut order, with stable IDs and translation sources.
+  [[nodiscard]] auto        cropGuideOptions() const -> QVariantList;
+  /// Saved guide ID, or -1 when the saved settings require explicit reset.
   [[nodiscard]] auto        cropGuideIndex() const -> int;
   /// Visibility selector index, or -1 when the saved settings require explicit reset.
   [[nodiscard]] auto        cropGuideVisibility() const -> int;
   /// Current orientation, or -1 when orientation is unavailable for this selection.
   [[nodiscard]] auto        cropGuideOrientation() const -> int;
-  /// Select a guide, keeping both remembered orientations. Rejects invalid settings or index.
+  /// Select a guide, keeping the remembered spiral orientation. Rejects invalid settings or index.
   Q_INVOKABLE bool          selectCropGuide(int index);
   /// Select when the guide appears. Rejects invalid settings or index.
   Q_INVOKABLE bool          selectCropGuideVisibility(int index);
@@ -92,7 +95,7 @@ class EditorBehaviorPreferences final : public QObject {
   Q_INVOKABLE void          cycleCropGuide();
   /// Cycle the selected asymmetric guide's orientation.
   Q_INVOKABLE void          rotateCropGuide();
-  /// Restore Thirds, Always, and both default orientations, including after a read error.
+  /// Restore Thirds, Always, and the default spiral orientation, including after a read error.
   Q_INVOKABLE void          resetCropGuide();
 
  signals:
@@ -104,7 +107,6 @@ class EditorBehaviorPreferences final : public QObject {
   struct CropGuideSettings {
     CropGuide           guide                = CropGuide::Thirds;
     CropGuideVisibility visibility           = CropGuideVisibility::Always;
-    int                 triangle_orientation = 0;
     int                 spiral_orientation   = 0;
   };
 

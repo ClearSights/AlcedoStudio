@@ -194,7 +194,7 @@ TEST_F(EditorWorkspaceCropShortcutQmlTest, GuidePreferenceChangesDoNotCreateHist
             QLatin1String(shortcut_scope::kEditorCropEdit));
   const auto history_revision = session->history_revision();
   QSignalSpy history_changed(session, &EditorSessionController::HistoryChanged);
-  ASSERT_TRUE(preferences->selectCropGuide(static_cast<int>(CropGuide::Ratio)));
+  ASSERT_TRUE(preferences->selectCropGuide(static_cast<int>(CropGuide::Diagonal)));
   QTest::keyClick(window, Qt::Key_O);
   ASSERT_EQ(preferences->cropGuideIndex(), static_cast<int>(CropGuide::Spiral));
   EXPECT_EQ(overlay->cropGuideIndex(), static_cast<int>(CropGuide::Spiral));
@@ -261,7 +261,7 @@ TEST_F(EditorWorkspaceCropShortcutQmlTest, CropGuideDoesNotChangeExportedPixels)
   for (const bool show_guide : {false, true}) {
     SCOPED_TRACE(show_guide);
     ASSERT_TRUE(preferences->selectCropGuide(
-        static_cast<int>(show_guide ? CropGuide::Triangle : CropGuide::None)));
+        static_cast<int>(show_guide ? CropGuide::Center : CropGuide::None)));
     ASSERT_TRUE(QTest::qWaitFor([&] {
       const bool guide_drawn = !overlay->lastSceneGeometry().grid_triangles.empty();
       return guide_drawn == show_guide;

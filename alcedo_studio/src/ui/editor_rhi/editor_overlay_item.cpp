@@ -226,9 +226,9 @@ void AppendGuideStroke(std::vector<QPointF>& tris, const QPointF& a, const QPoin
   AppendConvexPolygonTriangles(tris, clipped);
 }
 
-/// Draw the inherited dashed thirds with the same spacing in logical pixels at every zoom.
+/// Draw dashes in logical pixels, continuing the pattern across polyline segments.
 void AppendDashedGuide(std::vector<QPointF>& tris, const QPointF& a, const QPointF& b,
-                       const std::array<QPointF, 4>& crop) {
+                       const std::array<QPointF, 4>& crop, double& phase) {
   constexpr double kDash = 6.0;
   constexpr double kGap  = 4.0;
   const double dx = b.x() - a.x();
@@ -239,19 +239,17 @@ void AppendDashedGuide(std::vector<QPointF>& tris, const QPointF& a, const QPoin
   }
   const double ux = dx / len;
   const double uy = dy / len;
-  double t = 0.0;
-  bool draw = true;
-  while (t < len - 1e-6) {
-    const double remaining = len - t;
-    const double step      = std::min(remaining, draw ? kDash : kGap);
-    if (draw && step > 1e-6) {
-      const QPointF p0(a.x() + ux * t, a.y() + uy * t);
-      const QPointF p1(a.x() + ux * (t + step), a.y() + uy * (t + step));
+  constexpr double kPeriod = kDash + kGap;
+  for (double start = -phase; start < len; start += kPeriod) {
+    const double first = std::max(0.0, start);
+    const double last  = std::min(len, start + kDash);
+    if (last - first > 1e-6) {
+      const QPointF p0(a.x() + ux * first, a.y() + uy * first);
+      const QPointF p1(a.x() + ux * last, a.y() + uy * last);
       AppendGuideStroke(tris, p0, p1, crop);
     }
-    t += step;
-    draw = !draw;
   }
+  phase = std::fmod(phase + len, kPeriod);
 }
 
 /// Use the current crop placement to draw its crop-relative polylines.
@@ -263,14 +261,11 @@ void AppendCropGuide(std::vector<QPointF>& tris, CropGuide guide, int orientatio
     return top + (bottom - top) * point.y();
   };
   for (const auto& path : BuildCropGuidePaths(guide, crop_pixels, orientation)) {
-    auto start = place(path.front());
+    auto   start = place(path.front());
+    double phase = 0.0;
     for (size_t i = 1; i < path.size(); ++i) {
       const auto end = place(path[i]);
-      if (guide == CropGuide::Thirds) {
-        AppendDashedGuide(tris, start, end, corners);
-      } else {
-        AppendGuideStroke(tris, start, end, corners);
-      }
+      AppendDashedGuide(tris, start, end, corners, phase);
       start = end;
     }
   }

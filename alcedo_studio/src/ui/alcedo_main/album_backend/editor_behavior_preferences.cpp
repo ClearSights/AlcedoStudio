@@ -5,11 +5,14 @@
 #include "ui/alcedo_main/album_backend/editor_behavior_preferences.hpp"
 
 #include <QByteArray>
+#include <QCoreApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLatin1String>
 #include <QMetaType>
 #include <QSettings>
+#include <algorithm>
+#include <array>
 #include <exception>
 #include <json.hpp>
 #include <optional>
@@ -21,6 +24,22 @@ namespace alcedo::ui {
 namespace {
 
 constexpr auto kFilmPrintMethod = "film_print";
+
+struct CropGuideOption {
+  CropGuide   guide;
+  const char* label;
+};
+
+constexpr std::array kCropGuideOptions{
+    CropGuideOption{CropGuide::None, QT_TRANSLATE_NOOP("EditorCropGuideControls", "None")},
+    CropGuideOption{CropGuide::Thirds, QT_TRANSLATE_NOOP("EditorCropGuideControls", "Thirds")},
+    CropGuideOption{CropGuide::Fifths, QT_TRANSLATE_NOOP("EditorCropGuideControls", "Fifths")},
+    CropGuideOption{CropGuide::Grid, QT_TRANSLATE_NOOP("EditorCropGuideControls", "Grid")},
+    CropGuideOption{CropGuide::Ratio, QT_TRANSLATE_NOOP("EditorCropGuideControls", "Golden Ratio")},
+    CropGuideOption{CropGuide::Center, QT_TRANSLATE_NOOP("EditorCropGuideControls", "Center")},
+    CropGuideOption{CropGuide::Diagonal, QT_TRANSLATE_NOOP("EditorCropGuideControls", "Diagonal")},
+    CropGuideOption{CropGuide::Spiral, QT_TRANSLATE_NOOP("EditorCropGuideControls", "Gold Spiral")},
+};
 
 /// The `film_print` object @p film_print in the form of DrtParamsModel::ToJson, read through the
 /// load of the Model. Nullopt when the Model does not load it.
@@ -92,18 +111,20 @@ auto EditorBehaviorPreferences::ReadCropGuide(const QVariant& value)
     return number >= 0 && number <= maximum ? number : -1;
   };
   const int guide =
-      index("guide", static_cast<int>(CropGuide::Thirds), static_cast<int>(CropGuide::Triangle));
+      index("guide", static_cast<int>(CropGuide::Thirds), static_cast<int>(CropGuide::Center));
   const int visibility = index("visibility", static_cast<int>(CropGuideVisibility::Always),
                                static_cast<int>(CropGuideVisibility::Never));
-  const int triangle =
-      index("triangleOrientation", 0, CropGuideOrientationCount(CropGuide::Triangle) - 1);
+  const int triangle = index("triangleOrientation", 0, 1);
   const int spiral =
       index("spiralOrientation", 0, CropGuideOrientationCount(CropGuide::Spiral) - 1);
   if (guide < 0 || visibility < 0 || triangle < 0 || spiral < 0) {
     return std::nullopt;
   }
-  return CropGuideSettings{static_cast<CropGuide>(guide),
-                           static_cast<CropGuideVisibility>(visibility), triangle, spiral};
+  // Triangle was removed from the menu. Its old ID selects no composition guide.
+  constexpr int kRetiredTriangleGuide = 6;
+  return CropGuideSettings{guide == kRetiredTriangleGuide ? CropGuide::None
+                                                        : static_cast<CropGuide>(guide),
+                           static_cast<CropGuideVisibility>(visibility), spiral};
 }
 
 void EditorBehaviorPreferences::saveCropGuide() {
@@ -112,9 +133,18 @@ void EditorBehaviorPreferences::saveCropGuide() {
       QLatin1String(kCropGuideSettingsKey),
       QVariantMap{{QStringLiteral("guide"), static_cast<int>(settings.guide)},
                   {QStringLiteral("visibility"), static_cast<int>(settings.visibility)},
-                  {QStringLiteral("triangleOrientation"), settings.triangle_orientation},
                   {QStringLiteral("spiralOrientation"), settings.spiral_orientation}});
   emit cropGuideChanged();
+}
+
+auto EditorBehaviorPreferences::cropGuideOptions() const -> QVariantList {
+  QVariantList options;
+  options.reserve(kCropGuideOptions.size());
+  for (const auto& option : kCropGuideOptions) {
+    options.append(QVariantMap{{QStringLiteral("value"), static_cast<int>(option.guide)},
+                              {QStringLiteral("label"), QString::fromLatin1(option.label)}});
+  }
+  return options;
 }
 
 auto EditorBehaviorPreferences::cropGuideIndex() const -> int {
@@ -126,9 +156,6 @@ auto EditorBehaviorPreferences::cropGuideVisibility() const -> int {
 }
 
 auto EditorBehaviorPreferences::cropGuideOrientation() const -> int {
-  if (crop_guide_ && crop_guide_->guide == CropGuide::Triangle) {
-    return crop_guide_->triangle_orientation;
-  }
   if (crop_guide_ && crop_guide_->guide == CropGuide::Spiral) {
     return crop_guide_->spiral_orientation;
   }
@@ -136,11 +163,13 @@ auto EditorBehaviorPreferences::cropGuideOrientation() const -> int {
 }
 
 bool EditorBehaviorPreferences::selectCropGuide(int index) {
-  if (!crop_guide_ || index < 0 || index > static_cast<int>(CropGuide::Triangle)) {
+  const auto guide = static_cast<CropGuide>(index);
+  if (!crop_guide_ ||
+      std::ranges::find(kCropGuideOptions, guide, &CropGuideOption::guide) == kCropGuideOptions.end()) {
     return false;
   }
-  if (index != cropGuideIndex()) {
-    crop_guide_->guide = static_cast<CropGuide>(index);
+  if (guide != crop_guide_->guide) {
+    crop_guide_->guide = guide;
     saveCropGuide();
   }
   return true;
@@ -159,7 +188,10 @@ bool EditorBehaviorPreferences::selectCropGuideVisibility(int index) {
 
 void EditorBehaviorPreferences::cycleCropGuide() {
   if (crop_guide_) {
-    selectCropGuide((cropGuideIndex() + 1) % (static_cast<int>(CropGuide::Triangle) + 1));
+    const auto current =
+        std::ranges::find(kCropGuideOptions, crop_guide_->guide, &CropGuideOption::guide);
+    const auto next = (current - kCropGuideOptions.begin() + 1) % kCropGuideOptions.size();
+    selectCropGuide(static_cast<int>(kCropGuideOptions[next].guide));
   }
 }
 
@@ -167,10 +199,8 @@ void EditorBehaviorPreferences::rotateCropGuide() {
   if (cropGuideOrientation() < 0) {
     return;
   }
-  auto& settings    = *crop_guide_;
-  int&  orientation = settings.guide == CropGuide::Triangle ? settings.triangle_orientation
-                                                            : settings.spiral_orientation;
-  orientation       = (orientation + 1) % CropGuideOrientationCount(settings.guide);
+  auto& orientation = crop_guide_->spiral_orientation;
+  orientation = (orientation + 1) % CropGuideOrientationCount(CropGuide::Spiral);
   saveCropGuide();
 }
 

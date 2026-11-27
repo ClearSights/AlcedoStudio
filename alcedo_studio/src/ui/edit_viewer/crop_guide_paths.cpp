@@ -8,19 +8,24 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <initializer_list>
 #include <numbers>
 #include <utility>
 
 namespace alcedo {
 namespace {
 
-/// Lines at the same relative positions on both axes.
-auto GridPaths(std::initializer_list<double> positions) -> CropGuidePaths {
+/// Add a line at the same relative position on both axes.
+void AppendGridLines(CropGuidePaths& paths, double position) {
+  paths.push_back({{position, 0.0}, {position, 1.0}});
+  paths.push_back({{0.0, position}, {1.0, position}});
+}
+
+/// Divide the crop into equal cells, using the crop border as the outer edge.
+auto SubdivisionPaths(int divisions) -> CropGuidePaths {
   CropGuidePaths paths;
-  for (const double t : positions) {
-    paths.push_back({{t, 0.0}, {t, 1.0}});
-    paths.push_back({{0.0, t}, {1.0, t}});
+  paths.reserve(2 * (divisions - 1));
+  for (int i = 1; i < divisions; ++i) {
+    AppendGridLines(paths, static_cast<double>(i) / divisions);
   }
   return paths;
 }
@@ -88,12 +93,19 @@ auto BuildCropGuidePaths(CropGuide guide, const QSizeF& crop_pixels, int orienta
     case CropGuide::None:
       return {};
     case CropGuide::Thirds:
-      return GridPaths({1.0 / 3.0, 2.0 / 3.0});
+      return SubdivisionPaths(3);
+    case CropGuide::Fifths:
+      return SubdivisionPaths(5);
     case CropGuide::Grid:
-      return GridPaths(
-          {1.0 / 8.0, 2.0 / 8.0, 3.0 / 8.0, 4.0 / 8.0, 5.0 / 8.0, 6.0 / 8.0, 7.0 / 8.0});
-    case CropGuide::Ratio:
-      return GridPaths({1.0 - 1.0 / std::numbers::phi, 1.0 / std::numbers::phi});
+      return SubdivisionPaths(50);
+    case CropGuide::Center:
+      return SubdivisionPaths(2);
+    case CropGuide::Ratio: {
+      CropGuidePaths paths;
+      AppendGridLines(paths, 1.0 - 1.0 / std::numbers::phi);
+      AppendGridLines(paths, 1.0 / std::numbers::phi);
+      return paths;
+    }
     case CropGuide::Spiral:
       return SpiralPath(width, height, orientation);
     case CropGuide::Diagonal: {
@@ -108,13 +120,6 @@ auto BuildCropGuidePaths(CropGuide guide, const QSizeF& crop_pixels, int orienta
               {{1.0, 0.0}, {1.0 - x, y}},
               {{1.0, 1.0}, {1.0 - x, 1.0 - y}},
               {{0.0, 1.0}, {x, 1.0 - y}}};
-    }
-    case CropGuide::Triangle: {
-      const double t = std::pow(width / std::hypot(width, height), 2);
-      if (orientation == 1) {
-        return {{{1.0, 0.0}, {0.0, 1.0}}, {{0.0, 0.0}, {1.0 - t, t}}, {{1.0, 1.0}, {t, 1.0 - t}}};
-      }
-      return {{{0.0, 0.0}, {1.0, 1.0}}, {{1.0, 0.0}, {t, t}}, {{0.0, 1.0}, {1.0 - t, 1.0 - t}}};
     }
   }
   return {};

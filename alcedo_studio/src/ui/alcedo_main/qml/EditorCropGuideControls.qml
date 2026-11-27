@@ -20,20 +20,17 @@ ColumnLayout {
             showResetButton: false
             model: QtObject {
                 readonly property string label: qsTr("Guide")
-                // The indices follow CropGuide in crop_guide_paths.hpp.
-                readonly property var entries: [
-                    { label: qsTr("None") },
-                    { label: qsTr("Thirds") },
-                    { label: qsTr("Grid") },
-                    { label: qsTr("Golden Ratio") },
-                    { label: qsTr("Golden Spiral") },
-                    { label: qsTr("Diagonal") },
-                    { label: qsTr("Triangle") }
-                ]
+                readonly property var entries: root.preferences
+                    ? root.preferences.cropGuideOptions.map(option => ({
+                        value: option.value,
+                        label: qsTranslate("EditorCropGuideControls", option.label)
+                    })) : []
                 readonly property bool enabled: root.valid
-                readonly property int currentIndex: root.valid ? root.preferences.cropGuideIndex : -1
+                readonly property int currentIndex: root.valid
+                    ? entries.findIndex(option => option.value === root.preferences.cropGuideIndex)
+                    : -1
                 function selectIndex(index) {
-                    root.preferences.selectCropGuide(index)
+                    root.preferences.selectCropGuide(entries[index].value)
                 }
             }
         }

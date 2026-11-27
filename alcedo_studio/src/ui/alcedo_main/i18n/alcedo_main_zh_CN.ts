@@ -3520,7 +3520,7 @@ Original source files on disk will be kept.</source>
         <translation>黄金比例</translation>
     </message>
     <message>
-        <source>Golden Spiral</source>
+        <source>Gold Spiral</source>
         <translation>黄金螺旋</translation>
     </message>
     <message>
@@ -3528,8 +3528,12 @@ Original source files on disk will be kept.</source>
         <translation>对角线</translation>
     </message>
     <message>
-        <source>Triangle</source>
-        <translation>三角形</translation>
+        <source>Center</source>
+        <translation>中心线</translation>
+    </message>
+    <message>
+        <source>Fifths</source>
+        <translation>五分线</translation>
     </message>
     <message>
         <source>Change guide orientation</source>

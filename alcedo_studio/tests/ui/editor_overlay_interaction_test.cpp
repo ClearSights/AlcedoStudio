@@ -486,7 +486,9 @@ TEST(EditorOverlayInteractionTest, GuideStrokesAreClippedAndOneLogicalPixelAtEac
 
     const auto grid =
         BuildOverlaySceneGeometry(geometry, true, CropGuideDisplay{.guide = CropGuide::Grid});
-    ASSERT_EQ(grid.grid_triangles.size(), 14u * 6);
+    ASSERT_GT(grid.grid_triangles.size(), 98u * 6);
+    EXPECT_NEAR(grid.grid_triangles[2].y() - grid.grid_triangles[0].y(), 6.0, 1e-6);
+    EXPECT_NEAR(grid.grid_triangles[6].y() - grid.grid_triangles[2].y(), 4.0, 1e-6);
     const auto delta = grid.grid_triangles[0] - grid.grid_triangles[1];
     EXPECT_NEAR(std::hypot(delta.x(), delta.y()), 1.0, 1e-6);
     if (first_grid.empty()) {
@@ -495,7 +497,7 @@ TEST(EditorOverlayInteractionTest, GuideStrokesAreClippedAndOneLogicalPixelAtEac
       EXPECT_EQ(grid.grid_triangles, first_grid);
     }
 
-    for (const auto kind : {CropGuide::Diagonal, CropGuide::Triangle, CropGuide::Spiral}) {
+    for (const auto kind : {CropGuide::Diagonal, CropGuide::Fifths, CropGuide::Spiral}) {
       const auto placed =
           BuildOverlaySceneGeometry(geometry, true, CropGuideDisplay{.guide = kind});
       ASSERT_FALSE(placed.grid_triangles.empty());
@@ -516,7 +518,7 @@ TEST(EditorOverlayInteractionTest, GuideVisibilityUsesPanelInputAndKeepsCropHand
   controller.setCropToolEnabled(true);
   controller.setCropOverlayVisible(true);
   auto             geometry = controller.overlayGeometry();
-  CropGuideDisplay display{.guide      = CropGuide::Triangle,
+  CropGuideDisplay display{.guide      = CropGuide::Fifths,
                            .visibility = CropGuideVisibility::DuringInput};
   EXPECT_TRUE(BuildOverlaySceneGeometry(geometry, true, display).grid_triangles.empty());
   display.panel_input_active = true;
