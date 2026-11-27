@@ -518,9 +518,20 @@ TEST(EditorGeometryPanelQmlTest, InvalidGuidePreferenceRequiresExplicitReset) {
   EXPECT_EQ(selector->property("currentText").toString(), QStringLiteral("Thirds"));
   EXPECT_EQ(visibility->property("currentText").toString(), QStringLiteral("Always"));
   EXPECT_FALSE(orientation->isEnabled());
-  ASSERT_TRUE(QMetaObject::invokeMethod(selector, "activated",
-                                        Q_ARG(int, static_cast<int>(CropGuide::Spiral))));
-  EXPECT_EQ(selector->property("currentText").toString(), QStringLiteral("Golden Spiral"));
+  const QStringList labels{QStringLiteral("None"), QStringLiteral("Thirds"),
+                           QStringLiteral("Fifths"), QStringLiteral("Grid"),
+                           QStringLiteral("Golden Ratio"), QStringLiteral("Center"),
+                           QStringLiteral("Diagonal"), QStringLiteral("Gold Spiral")};
+  ASSERT_EQ(selector->property("count").toInt(), labels.size());
+  for (int row = 0; row < labels.size(); ++row) {
+    QString label;
+    ASSERT_TRUE(QMetaObject::invokeMethod(selector, "textAt", Q_RETURN_ARG(QString, label),
+                                          Q_ARG(int, row)));
+    EXPECT_EQ(label, labels.at(row));
+  }
+  const int spiral_row = static_cast<int>(labels.size() - 1);
+  ASSERT_TRUE(QMetaObject::invokeMethod(selector, "activated", Q_ARG(int, spiral_row)));
+  EXPECT_EQ(selector->property("currentText").toString(), QStringLiteral("Gold Spiral"));
   EXPECT_TRUE(orientation->isEnabled());
   ASSERT_TRUE(QMetaObject::invokeMethod(orientation, "clicked"));
   EXPECT_EQ(preferences.cropGuideOrientation(), 1);

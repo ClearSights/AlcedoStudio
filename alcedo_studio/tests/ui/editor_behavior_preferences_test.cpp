@@ -70,7 +70,7 @@ TEST_F(EditorBehaviorPreferencesTest, UnknownStoredLockedNodeMaskActionReadsAsAs
   EXPECT_EQ(preferences.locked_node_mask_action(), QStringLiteral("ask"));
 }
 
-TEST_F(EditorBehaviorPreferencesTest, GuideSelectionCyclesAndEachOrientationPersists) {
+TEST_F(EditorBehaviorPreferencesTest, GuideSelectionCyclesInMenuOrderAndPreservesSpiralOrientation) {
   const auto                index = [](auto value) { return static_cast<int>(value); };
   EditorBehaviorPreferences preferences;
   EXPECT_EQ(preferences.cropGuideIndex(), index(CropGuide::Thirds));
@@ -81,8 +81,8 @@ TEST_F(EditorBehaviorPreferencesTest, GuideSelectionCyclesAndEachOrientationPers
   EXPECT_EQ(changed.count(), 0);
   ASSERT_TRUE(preferences.selectCropGuideVisibility(index(CropGuideVisibility::DuringInput)));
   for (const auto guide :
-       {CropGuide::Grid, CropGuide::Ratio, CropGuide::Spiral, CropGuide::Diagonal,
-        CropGuide::Triangle, CropGuide::None, CropGuide::Thirds}) {
+       {CropGuide::Fifths, CropGuide::Grid, CropGuide::Ratio, CropGuide::Center,
+        CropGuide::Diagonal, CropGuide::Spiral, CropGuide::None, CropGuide::Thirds}) {
     preferences.cycleCropGuide();
     EXPECT_EQ(preferences.cropGuideIndex(), index(guide));
     EXPECT_EQ(preferences.cropGuideVisibility(), index(CropGuideVisibility::DuringInput));
@@ -92,18 +92,25 @@ TEST_F(EditorBehaviorPreferencesTest, GuideSelectionCyclesAndEachOrientationPers
     preferences.rotateCropGuide();
     EXPECT_EQ(preferences.cropGuideOrientation(), orientation);
   }
-  ASSERT_TRUE(preferences.selectCropGuide(index(CropGuide::Triangle)));
-  preferences.rotateCropGuide();
-  EXPECT_EQ(preferences.cropGuideOrientation(), 1);
+  ASSERT_TRUE(preferences.selectCropGuide(index(CropGuide::Center)));
 
   EditorBehaviorPreferences reopened;
-  EXPECT_EQ(reopened.cropGuideIndex(), index(CropGuide::Triangle));
+  EXPECT_EQ(reopened.cropGuideIndex(), index(CropGuide::Center));
   EXPECT_EQ(reopened.cropGuideVisibility(), index(CropGuideVisibility::DuringInput));
-  EXPECT_EQ(reopened.cropGuideOrientation(), 1);
-  reopened.rotateCropGuide();
-  EXPECT_EQ(reopened.cropGuideOrientation(), 0);
+  EXPECT_EQ(reopened.cropGuideOrientation(), -1);
   ASSERT_TRUE(reopened.selectCropGuide(index(CropGuide::Spiral)));
   EXPECT_EQ(reopened.cropGuideOrientation(), 2);
+}
+
+TEST_F(EditorBehaviorPreferencesTest, RemovedTriangleGuideOpensWithNoGuide) {
+  constexpr int kPreviousTriangleId = 6;
+  QSettings{}.setValue(QLatin1String(EditorBehaviorPreferences::kCropGuideSettingsKey),
+                       QVariantMap{{"guide", kPreviousTriangleId}, {"triangleOrientation", 1}});
+  EditorBehaviorPreferences preferences;
+  EXPECT_EQ(preferences.cropGuideIndex(), static_cast<int>(CropGuide::None));
+  EXPECT_FALSE(preferences.selectCropGuide(kPreviousTriangleId));
+  preferences.cycleCropGuide();
+  EXPECT_EQ(preferences.cropGuideIndex(), static_cast<int>(CropGuide::Thirds));
 }
 
 TEST_F(EditorBehaviorPreferencesTest, InvalidGuidePreferenceRequiresExplicitReset) {
@@ -132,8 +139,6 @@ TEST_F(EditorBehaviorPreferencesTest, InvalidGuidePreferenceRequiresExplicitRese
     EditorBehaviorPreferences reopened;
     EXPECT_EQ(reopened.cropGuideIndex(), static_cast<int>(CropGuide::Thirds));
     EXPECT_EQ(reopened.cropGuideVisibility(), static_cast<int>(CropGuideVisibility::Always));
-    ASSERT_TRUE(reopened.selectCropGuide(static_cast<int>(CropGuide::Triangle)));
-    EXPECT_EQ(reopened.cropGuideOrientation(), 0);
     ASSERT_TRUE(reopened.selectCropGuide(static_cast<int>(CropGuide::Spiral)));
     EXPECT_EQ(reopened.cropGuideOrientation(), 0);
   }

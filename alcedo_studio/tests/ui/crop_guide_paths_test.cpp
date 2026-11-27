@@ -8,9 +8,9 @@
 
 #include <algorithm>
 #include <cmath>
-#include <initializer_list>
 #include <limits>
 #include <numbers>
+#include <vector>
 
 namespace alcedo {
 namespace {
@@ -18,7 +18,7 @@ namespace {
 TEST(CropGuidePathsTest, CompositionGuidesStayInsideCropAtAllOrientations) {
   for (const QSizeF size : {QSizeF(1200, 800), QSizeF(800, 1200), QSizeF(800, 800)}) {
     for (const auto guide : {CropGuide::Thirds, CropGuide::Grid, CropGuide::Ratio,
-                             CropGuide::Spiral, CropGuide::Diagonal, CropGuide::Triangle}) {
+                             CropGuide::Spiral, CropGuide::Diagonal, CropGuide::Fifths, CropGuide::Center}) {
       for (int orientation = 0; orientation < CropGuideOrientationCount(guide); ++orientation) {
         SCOPED_TRACE(static_cast<int>(guide));
         SCOPED_TRACE(orientation);
@@ -39,7 +39,7 @@ TEST(CropGuidePathsTest, CompositionGuidesStayInsideCropAtAllOrientations) {
 }
 
 TEST(CropGuidePathsTest, AxisGuidesDivideBothAxesAtSpecifiedFractions) {
-  const auto check_grid = [](CropGuide guide, std::initializer_list<double> positions) {
+  const auto check_grid = [](CropGuide guide, const std::vector<double>& positions) {
     const auto paths = BuildCropGuidePaths(guide, QSizeF(600, 400));
     ASSERT_EQ(paths.size(), positions.size() * 2);
     size_t i = 0;
@@ -57,12 +57,18 @@ TEST(CropGuidePathsTest, AxisGuidesDivideBothAxesAtSpecifiedFractions) {
     }
   };
   check_grid(CropGuide::Thirds, {1.0 / 3.0, 2.0 / 3.0});
-  check_grid(CropGuide::Grid, {0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875});
+  check_grid(CropGuide::Fifths, {0.2, 0.4, 0.6, 0.8});
+  check_grid(CropGuide::Center, {0.5});
+  std::vector<double> grid_positions;
+  for (int i = 1; i < 50; ++i) {
+    grid_positions.push_back(i / 50.0);
+  }
+  check_grid(CropGuide::Grid, grid_positions);
   check_grid(CropGuide::Ratio,
              {1.0 / (std::numbers::phi * std::numbers::phi), 1.0 / std::numbers::phi});
 }
 
-TEST(CropGuidePathsTest, DiagonalAnglesAndTrianglePerpendicularsMatchCropPixels) {
+TEST(CropGuidePathsTest, DiagonalLinesAreAt45DegreesInCropPixels) {
   for (const QSizeF size : {QSizeF(1200, 500), QSizeF(500, 1200), QSizeF(800, 800)}) {
     const auto pixels = [&size](const QPointF& uv) {
       return QPointF(uv.x() * size.width(), uv.y() * size.height());
@@ -74,22 +80,6 @@ TEST(CropGuidePathsTest, DiagonalAnglesAndTrianglePerpendicularsMatchCropPixels)
       EXPECT_NEAR(std::atan2(std::abs(delta.y()), std::abs(delta.x())), std::numbers::pi / 4.0,
                   1e-4);
       EXPECT_NEAR(std::abs(delta.x()), std::min(size.width(), size.height()), 1e-6);
-    }
-    for (int orientation = 0; orientation < 2; ++orientation) {
-      const auto triangle = BuildCropGuidePaths(CropGuide::Triangle, size, orientation);
-      ASSERT_EQ(triangle.size(), 3u);
-      EXPECT_EQ(triangle[0][0], QPointF(orientation, 0.0));
-      EXPECT_EQ(triangle[0][1], QPointF(1 - orientation, 1.0));
-      const auto main = pixels(triangle[0][1] - triangle[0][0]);
-      for (size_t i = 1; i < triangle.size(); ++i) {
-        const auto   perpendicular = pixels(triangle[i][1] - triangle[i][0]);
-        const double cosine =
-            QPointF::dotProduct(main, perpendicular) /
-            (std::hypot(main.x(), main.y()) * std::hypot(perpendicular.x(), perpendicular.y()));
-        EXPECT_NEAR(std::acos(cosine), std::numbers::pi / 2.0, 1e-4);
-        const double t = triangle[i][1].y();
-        EXPECT_NEAR(triangle[i][1].x(), orientation == 0 ? t : 1.0 - t, 1e-6);
-      }
     }
   }
 }
@@ -127,7 +117,7 @@ TEST(CropGuidePathsTest, InvalidDimensionsOrOrientationProduceNoPaths) {
   EXPECT_TRUE(
       BuildCropGuidePaths(CropGuide::Diagonal, QSizeF(200, std::numeric_limits<double>::infinity()))
           .empty());
-  EXPECT_TRUE(BuildCropGuidePaths(CropGuide::Triangle, QSizeF(300, 200), 2).empty());
+  EXPECT_TRUE(BuildCropGuidePaths(CropGuide::Spiral, QSizeF(300, 200), 4).empty());
   EXPECT_TRUE(BuildCropGuidePaths(CropGuide::None, QSizeF(300, 200)).empty());
 }
 

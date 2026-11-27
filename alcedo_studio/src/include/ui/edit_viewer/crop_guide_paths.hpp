@@ -10,7 +10,7 @@
 
 namespace alcedo {
 
-// These values are saved in the guide preference and index the Crop panel selectors.
+// These values identify guides in saved preferences. Value 6 was used by Triangle.
 enum class CropGuide {
   None     = 0,
   Thirds   = 1,
@@ -18,7 +18,8 @@ enum class CropGuide {
   Ratio    = 3,
   Spiral   = 4,
   Diagonal = 5,
-  Triangle = 6,
+  Fifths   = 7,
+  Center   = 8,
 };
 
 enum class CropGuideVisibility { Always = 0, DuringInput = 1, Never = 2 };
@@ -27,10 +28,7 @@ using CropGuidePaths = std::vector<std::vector<QPointF>>;
 
 /// Number of distinct orientations, including the default orientation.
 [[nodiscard]] constexpr auto CropGuideOrientationCount(CropGuide guide) -> int {
-  if (guide == CropGuide::Spiral) {
-    return 4;
-  }
-  return guide == CropGuide::Triangle ? 2 : 1;
+  return guide == CropGuide::Spiral ? 4 : 1;
 }
 
 /// Build polylines in [0, 1] crop coordinates. Crop pixel dimensions determine angles and fit.
