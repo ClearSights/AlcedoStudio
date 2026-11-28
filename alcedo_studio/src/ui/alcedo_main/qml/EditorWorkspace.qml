@@ -13,6 +13,7 @@ Item {
     property var host: null
     property var workspaceRouter: appModules.workspaceRouter
     property var editorSession: appModules.editorSession
+    property var editorBehavior: appModules ? appModules.editorBehavior : null
     property var aiDenoise: appModules.editorAiDenoise
     // The image of the viewport before the first frame of a photo (AI Denoise plan, DN14).
     property var viewportPlaceholder: appModules.editorPlaceholder
@@ -206,6 +207,7 @@ Item {
                         id: editorInteraction
                         objectName: "editorInteractionController"
                         interactionEnabled: root.viewportInputEnabled
+                        cropFitMargin: appTheme.spaceXl
                     }
 
                     EditorViewportItem {
@@ -272,6 +274,12 @@ Item {
                         scale: viewportSlot.stageScale
                         visible: root.hasImage
                         interaction: editorInteraction
+                        cropGuideIndex: root.editorBehavior ? root.editorBehavior.cropGuideIndex : 0
+                        cropGuideVisibility: root.editorBehavior
+                                             ? root.editorBehavior.cropGuideVisibility : 0
+                        cropGuideOrientation: root.editorBehavior
+                                              ? Math.max(0, root.editorBehavior.cropGuideOrientation) : 0
+                        cropPanelInputActive: adjustmentStack.cropPanelInputActive
                         maskOverlayControlColor: appTheme.maskOverlayControlColor
                         maskOverlayControlOutlineColor: appTheme.maskOverlayControlOutlineColor
                         maskOverlayInactiveColor: appTheme.maskOverlayInactiveColor
@@ -764,7 +772,7 @@ Item {
                         }
                     }
 
-                    // Phase 5D: TapHandler.gesturePolicy uses DragThreshold so a left-button drag
+                    // The tap handler uses a drag threshold so a left-button drag
                     // (now owned by viewportPanDrag above) cancels the tap instead
                     // of being held as a would-be double-tap. A clean double-click
                     // (two clicks without a drag) still fires onDoubleTapped and
@@ -778,6 +786,10 @@ Item {
                         enabled: root.viewportInputEnabled && !root.maskOwnsLeftButton
                         acceptedButtons: Qt.LeftButton
                         gesturePolicy: TapHandler.DragThreshold
+                        onPressedChanged: {
+                            if (pressed && editorInteraction.cropToolEnabled)
+                                viewportInteractionLayer.forceActiveFocus(Qt.MouseFocusReason)
+                        }
                         onDoubleTapped: function (eventPoint) {
                             editorInteraction.handleDoubleTap(
                                         eventPoint.position.x, eventPoint.position.y)
@@ -865,7 +877,8 @@ Item {
                                 // 1:1 (actual pixels). Pro-editor convention.
                                 editorInteraction.zoomToActualPixels()
                                 event.accepted = true
-                            } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                            } else if (root.cropEditShortcutScope.length > 0
+                                       && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
                                 // Geometry: Enter leaves the panel for Tone.
                                 if (typeof adjustmentStack.returnFromGeometryToTone === "function"
                                         && adjustmentStack.returnFromGeometryToTone()) {
@@ -1091,6 +1104,7 @@ Item {
                 Layout.fillHeight: true
                 theme: root.theme
                 editorSession: root.editorSession
+                editorBehavior: root.editorBehavior
                 interaction: editorInteraction
                 nodeController: historyVersionsRail.nodeController
                 comparison: root.comparison
@@ -1115,6 +1129,25 @@ Item {
     // transient Mask mode finishes.
     readonly property bool maskEditScopeActive: !!(root.maskCreation
                                                  && root.maskCreation.maskControlsActive)
+    readonly property string cropEditShortcutScope: ShortcutRegistry.activeCropEditScope(
+        root.visible && root.enabled && root.editorEditControlsEnabled
+        && editorInteraction.cropToolEnabled,
+        root.maskEditScopeActive || root.aiMaskToolActive || root.comparisonActive,
+        root, root.Window.activeFocusItem)
+
+    RegisteredShortcut {
+        commandId: "crop.cycleGuide"
+        activeScope: root.cropEditShortcutScope
+        commandEnabled: !!root.editorBehavior && root.editorBehavior.cropGuideIndex >= 0
+        onActivated: root.editorBehavior.cycleCropGuide()
+    }
+
+    RegisteredShortcut {
+        commandId: "crop.rotateGuide"
+        activeScope: root.cropEditShortcutScope
+        commandEnabled: !!root.editorBehavior && root.editorBehavior.cropGuideOrientation >= 0
+        onActivated: root.editorBehavior.rotateCropGuide()
+    }
 
     RegisteredShortcut {
         objectName: "maskFinishEditShortcut"
@@ -1152,13 +1185,19 @@ Item {
         onActivated: root.comparison.close()
     }
 
+    RegisteredShortcut {
+        objectName: "geometrySwapAspectShortcut"
+        commandId: "geometry.swap_aspect"
+        activeScope: root.cropEditShortcutScope
+        commandEnabled: adjustmentStack.canSwapCropAspect
+        onActivated: adjustmentStack.swapCropAspect()
+    }
+
     // Geometry: Enter / numpad Enter leaves the panel for Tone. Lives on the
     // workspace so it still works when focus is on the right panel.
     Shortcut {
         sequences: [ "Return", "Enter" ]
-        enabled: root.editorEditControlsEnabled
-                 && root.editorSession
-                 && String(root.editorSession.activeAdjustmentPanel || "") === "geometry"
+        enabled: root.cropEditShortcutScope.length > 0
         onActivated: {
             if (typeof adjustmentStack.returnFromGeometryToTone === "function")
                 adjustmentStack.returnFromGeometryToTone()

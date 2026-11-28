@@ -7,18 +7,25 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <exception>
 #include <span>
 #include <sstream>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "app/editor_adjustment_context.hpp"
+#include "app/editor_crop_aspect.hpp"
 #include "app/editor_panel_projection.hpp"
 #include "edit/geometry/crop_frame.hpp"
+#include "edit/geometry/frame_orientation.hpp"
+#include "edit/geometry/render_request.hpp"
 #include "edit/geometry/types.hpp"
 #include "edit/graph/develop_raster_input.hpp"
 #include "edit/graph/film_format.hpp"
 #include "edit/graph/film_print_model.hpp"
+#include "edit/graph/image_geometry_model.hpp"
+#include "edit/history/pipeline_history_format.hpp"
 #include "edit/operators/models/cat02_white_balance_model.hpp"
 #include "edit/operators/models/color_wheel_tone.hpp"
 #include "edit/operators/models/curve_model.hpp"
@@ -329,9 +336,6 @@ auto LensConstrain(const json& merged_ui, const json& ui_change, const json& cur
 // crop_rotate: crop frame in source-normalized coordinates, rotation, and aspect lock.
 
 constexpr double kCropPositionLimit  = 1.0;
-constexpr double kCropAspectSizeMax  = 100.0;
-constexpr double kCropRotationLimit  = 180.0;
-constexpr double kCropOrientationEps = 1e-4;
 constexpr double kCropRectStep       = 0.001;
 constexpr int    kCropRectDecimals   = 3;
 // The geometry module minimum (float) as the exact panel value 0.0001.
@@ -339,12 +343,13 @@ constexpr double kCropSizeMin        = 1e-4;
 static_assert(static_cast<float>(kCropSizeMin) == ui::geometry::kCropRectMinSize &&
               static_cast<float>(kCropSizeMin) == ui::geometry::kCropAspectMinValue);
 
-auto CropAspectOptions() -> const std::array<EditorParameterOption, 12>& {
+auto CropAspectOptions() -> std::span<const EditorParameterOption> {
   static const auto options = [] {
-    std::array<EditorParameterOption, 12> result{};
-    const auto&                           presets = ui::geometry::CropAspectPresetOptions();
-    for (std::size_t i = 0; i < presets.size(); ++i) {
-      result[i] = EditorParameterOption{presets[i].id_, presets[i].label_};
+    const auto                         presets = ui::geometry::CropAspectPresetOptions();
+    std::vector<EditorParameterOption> result;
+    result.reserve(presets.size());
+    for (const auto& preset : presets) {
+      result.push_back({preset.id_, preset.label_});
     }
     return result;
   }();
@@ -363,13 +368,14 @@ auto CropProperties() -> const std::array<EditorParameterProperty, 8>& {
                               1.0, kCropRectStep, kCropRectDecimals},
       EditorParameterProperty{"height", PropertyType::Number, {}, kCropSizeMin,
                               1.0, kCropRectStep, kCropRectDecimals},
-      EditorParameterProperty{"angle_degrees", PropertyType::Number, {}, -kCropRotationLimit,
-                              kCropRotationLimit, 0.1, 1},
+      EditorParameterProperty{"angle_degrees", PropertyType::Number, {},
+                              -kCropStraighteningLimitDegrees, kCropStraighteningLimitDegrees,
+                              0.1, 1},
       EditorParameterProperty{"aspect_preset", PropertyType::Option, CropAspectOptions()},
       EditorParameterProperty{"aspect_width", PropertyType::Number, {},
-                              kCropSizeMin, kCropAspectSizeMax, 0.01, 2},
+                              kCropSizeMin, kCropAspectDimensionMax, 0.01, 2},
       EditorParameterProperty{"aspect_height", PropertyType::Number, {},
-                              kCropSizeMin, kCropAspectSizeMax, 0.01, 2},
+                              kCropSizeMin, kCropAspectDimensionMax, 0.01, 2},
   };
   return properties;
 }
@@ -423,7 +429,8 @@ auto CropModelToUi(const json& model_json, std::string* error) -> std::optional<
 
 auto CropUiToModel(const json& ui_value) -> json {
   return {{"crop_rotate",
-           {{"crop_rect",
+           {{"document_format_version", kPipelineDocumentFormatVersion},
+            {"crop_rect",
              {{"x", ui_value.at("x")},
               {"y", ui_value.at("y")},
               {"w", ui_value.at("width")},
@@ -434,8 +441,51 @@ auto CropUiToModel(const json& ui_value) -> json {
              {{"width", ui_value.at("aspect_width")}, {"height", ui_value.at("aspect_height")}}}}}};
 }
 
+constexpr auto ManualTransformProperty(std::string_view key) -> EditorParameterProperty {
+  return {key, PropertyType::Number, {}, kManualTransformMinimum, kManualTransformMaximum, 0.1, 1};
+}
+
+constexpr std::array kGeometryTransformProperties{
+    ManualTransformProperty("horizontal"),
+    ManualTransformProperty("vertical"),
+    ManualTransformProperty("aspect"),
+    EditorParameterProperty{"scale",
+                            PropertyType::Number,
+                            {},
+                            kManualTransformScaleMinimum,
+                            kManualTransformScaleMaximum,
+                            0.1,
+                            1},
+    ManualTransformProperty("offset_x"),
+    ManualTransformProperty("offset_y"),
+    EditorParameterProperty{"constrain_crop", PropertyType::Boolean},
+};
+
+auto GeometryTransformUiDefault() -> json {
+  return {{"horizontal", 0.0}, {"vertical", 0.0}, {"aspect", 0.0},         {"scale", 100.0},
+          {"offset_x", 0.0},   {"offset_y", 0.0}, {"constrain_crop", true}};
+}
+
+/// Read only the manual fields from either a geometry document or a panel projection.
+auto GeometryTransformModelToUi(const json& model, std::string* error) -> std::optional<json> {
+  const auto& value = UnwrapObject(model, "geometry_transform");
+  if (!RequireObject(value, "geometry_transform", error)) {
+    return std::nullopt;
+  }
+  auto ui = GeometryTransformUiDefault();
+  for (auto& [key, field] : ui.items()) {
+    if (const auto found = value.find(key); found != value.end()) {
+      field = *found;
+    }
+  }
+  return ui;
+}
+
+auto GeometryTransformUiToModel(const json& ui) -> json { return {{"geometry_transform", ui}}; }
+
 auto IsFixedAspectPreset(std::string_view preset) -> bool {
-  return preset != "custom";
+  return preset != "custom" && preset != "free" &&
+         preset != ImageGeometryModel::kOriginalAspectPreset;
 }
 
 /// The control that a partial crop write changed, in the priority of the panel: an aspect
@@ -475,13 +525,29 @@ auto CropConstrain(const json& merged_ui, const json& ui_change, const json& cur
   }
   // A fixed preset sets the aspect size to its own ratio, so a write that gives a fixed preset
   // and changes the aspect size disagrees. An aspect size change alone selects custom.
-  if (ui_change.contains("aspect_preset") &&
-      IsFixedAspectPreset(ui_change.at("aspect_preset").get_ref<const std::string&>()) &&
+  if (ui_change.contains("aspect_preset") && ui_change.at("aspect_preset") != "custom" &&
       (changed.contains("aspect_width") || changed.contains("aspect_height"))) {
     SetError(error, "crop_rotate.aspect_width and aspect_height need aspect_preset custom");
     return std::nullopt;
   }
-  return EditorParameterCatalog::ConstrainCrop(merged_ui, CropDriverFromChange(changed), source);
+  const bool original = merged_ui.at("aspect_preset") == ImageGeometryModel::kOriginalAspectPreset;
+  const bool original_reactivation =
+      original && ui_change.size() == 1 && ui_change.contains("aspect_preset");
+  const auto driver =
+      original_reactivation ? EditorCropDriver::AspectPreset : CropDriverFromChange(changed);
+  if (driver != EditorCropDriver::None && (source.width == 0 || source.height == 0) &&
+      (changed.contains("aspect_preset") || changed.contains("aspect_width") ||
+       changed.contains("aspect_height") || original ||
+       IsFixedAspectPreset(merged_ui.at("aspect_preset").get_ref<const std::string&>()))) {
+    SetError(error, "Crop aspect requires source dimensions");
+    return std::nullopt;
+  }
+  try {
+    return EditorParameterCatalog::ConstrainCrop(merged_ui, driver, source);
+  } catch (const std::exception& exception) {
+    SetError(error, exception.what());
+    return std::nullopt;
+  }
 }
 
 /// Source width / height, or 1 when no frame is presented.
@@ -1569,16 +1635,16 @@ auto ModelEntry(std::string_view field, std::string_view alias, EditorAdjustment
 // Values of the Tone, Look, LUT, Post Processing, RAW Decode, Geometry, and Display Transform
 // panels. The exposure default is the neutral reset value; the product Default document starts
 // at +1.5 EV.
-auto Table() -> const std::array<EditorParameterCatalogEntry, 25>& {
-  static const std::array<EditorParameterCatalogEntry, 25> entries = {
+auto Table() -> const std::array<EditorParameterCatalogEntry, 26>& {
+  static const std::array<EditorParameterCatalogEntry, 26> entries = {
       Scalar("exposure", {}, EditorAdjustmentField::Exposure, "tone", "exposure_ev",
              Conversion::Identity, kExposureRange),
       Scalar("contrast", {}, EditorAdjustmentField::Contrast, "tone", "contrast",
              Conversion::Identity, kSignedPercentRange),
       Scalar("highlights", {}, EditorAdjustmentField::Highlights, "tone", "highlights",
              Conversion::Identity, kHighlightsRange),
-      Scalar("shadows", {}, EditorAdjustmentField::Shadows, "tone", "shadows",
-             Conversion::Identity, kShadowsRange),
+      Scalar("shadows", {}, EditorAdjustmentField::Shadows, "tone", "shadows", Conversion::Identity,
+             kShadowsRange),
       Scalar("white", "whites", EditorAdjustmentField::Whites, "tone", "white",
              Conversion::Identity, kSignedPercentRange),
       Scalar("black", "blacks", EditorAdjustmentField::Blacks, "tone", "black",
@@ -1589,10 +1655,10 @@ auto Table() -> const std::array<EditorParameterCatalogEntry, 25>& {
              Conversion::Identity, kSignedPercentRange),
       Scalar("diffusion", {}, EditorAdjustmentField::Diffusion, "post", "strength",
              Conversion::Percent, kPercentRange),
-      Scalar("clarity", {}, EditorAdjustmentField::Clarity, "post", "clarity",
-             Conversion::Identity, kSignedPercentRange),
-      Scalar("sharpen", {}, EditorAdjustmentField::Sharpen, "post", "offset",
-             Conversion::Identity, kPercentRange),
+      Scalar("clarity", {}, EditorAdjustmentField::Clarity, "post", "clarity", Conversion::Identity,
+             kSignedPercentRange),
+      Scalar("sharpen", {}, EditorAdjustmentField::Sharpen, "post", "offset", Conversion::Identity,
+             kPercentRange),
       Scalar("film_grain", {}, EditorAdjustmentField::FilmGrain, "post", "strength",
              Conversion::Percent, kFilmGrainRange),
       ObjectEntry("film_format", EditorAdjustmentField::FilmFormat, "post", kFilmFormatProperties,
@@ -1608,17 +1674,19 @@ auto Table() -> const std::array<EditorParameterCatalogEntry, 25>& {
                   &LensUiDefault, &LensModelToUi, &LensUiToModel, &LensConstrain),
       ObjectEntry("crop_rotate", EditorAdjustmentField::CropRotate, "geometry", CropProperties(),
                   &CropUiDefault, &CropModelToUi, &CropUiToModel, &CropConstrain),
+      ObjectEntry("geometry_transform", EditorAdjustmentField::GeometryTransform, "geometry",
+                  kGeometryTransformProperties, &GeometryTransformUiDefault,
+                  &GeometryTransformModelToUi, &GeometryTransformUiToModel, nullptr),
       ObjectEntry("odt", EditorAdjustmentField::Drt, "display", kOdtProperties, &OdtUiDefault,
                   &OdtModelToUi, &OdtUiToModel, &OdtConstrain),
-      ObjectEntry("color_temp", EditorAdjustmentField::ColorTemperature, "raw", kColorTempProperties,
-                  &ColorTempUiDefault, &ColorTempModelToUi, &ColorTempUiToModel,
-                  &ColorTempConstrain),
+      ObjectEntry("color_temp", EditorAdjustmentField::ColorTemperature, "raw",
+                  kColorTempProperties, &ColorTempUiDefault, &ColorTempModelToUi,
+                  &ColorTempUiToModel, &ColorTempConstrain),
       ObjectEntry("grade_white_balance", EditorAdjustmentField::GradeWhiteBalance, "look",
                   kGradeWhiteBalanceProperties, &GradeWhiteBalanceUiDefault,
                   &GradeWhiteBalanceModelToUi, &GradeWhiteBalanceUiToModel, nullptr),
-      WithValidate(WithAlias(ObjectEntry("hls", EditorAdjustmentField::Hls, "look",
-                                         kHlsProperties, &HlsUiDefault, &HlsModelToUi,
-                                         &HlsUiToModel, nullptr),
+      WithValidate(WithAlias(ObjectEntry("hls", EditorAdjustmentField::Hls, "look", kHlsProperties,
+                                         &HlsUiDefault, &HlsModelToUi, &HlsUiToModel, nullptr),
                              "HLS"),
                    &HlsValidate),
       WithValidate(ObjectEntry("color_wheel", EditorAdjustmentField::ColorWheel, "look",
@@ -1896,15 +1964,18 @@ auto EditorParameterCatalog::ToModelJson(std::string_view field_key, const json&
     if (!ValidateObjectUiValue(*entry, ui_value, error)) {
       return std::nullopt;
     }
+    if (entry->adjustment == EditorAdjustmentField::GeometryTransform) {
+      return entry->ui_to_model(ui_value);
+    }
     json current_ui;
     if (current_model_json.is_null()) {
       current_ui = entry->ui_default();
     } else {
-      auto current = entry->model_to_ui(current_model_json, error);
+      auto current = ToUiValue(field_key, current_model_json, error, source);
       if (!current.has_value()) {
         return std::nullopt;
       }
-      current_ui = CompleteObject(*entry, *current);
+      current_ui = std::move(*current);
     }
     json merged = current_ui;
     for (const auto& [key, value] : ui_value.items()) {
@@ -1942,7 +2013,8 @@ auto EditorParameterCatalog::UiStateToModelJson(std::string_view field_key, cons
     SetError(error, "Unknown editor parameter field: " + std::string{field_key});
     return std::nullopt;
   }
-  if (entry->kind == EditorParameterValueKind::Model) {
+  if (entry->kind == EditorParameterValueKind::Model ||
+      entry->adjustment == EditorAdjustmentField::GeometryTransform) {
     return ToModelJson(field_key, ui_value, json{}, error);
   }
   if (entry->kind != EditorParameterValueKind::Object) {
@@ -1960,7 +2032,8 @@ auto EditorParameterCatalog::UiStateToModelJson(std::string_view field_key, cons
 }
 
 auto EditorParameterCatalog::ToUiValue(std::string_view field_key, const json& model_json,
-                                       std::string* error) -> std::optional<json> {
+                                       std::string* error, const EditorParameterSource& source)
+    -> std::optional<json> {
   const auto* entry = Find(field_key);
   if (entry == nullptr) {
     SetError(error, "Unknown editor parameter field: " + std::string{field_key});
@@ -1973,6 +2046,12 @@ auto EditorParameterCatalog::ToUiValue(std::string_view field_key, const json& m
     auto ui = entry->model_to_ui(model_json, error);
     if (!ui.has_value()) {
       return std::nullopt;
+    }
+    if (field_key == "crop_rotate" &&
+        UnwrapObject(model_json, "crop_rotate")
+                .value("document_format_version", kOrientationDocumentFormatVersion) <
+            kEffectiveCropAspectDocumentFormatVersion) {
+      ResolveLegacyCropAspect(*ui, source);
     }
     return CompleteObject(*entry, *ui);
   }
@@ -1992,34 +2071,77 @@ auto EditorParameterCatalog::UiDefault(const EditorParameterCatalogEntry& entry)
   return json(entry.range.default_value);
 }
 
-auto EditorParameterCatalog::CropLockedAspectRatio(const json&                  crop_ui,
-                                                   const EditorParameterSource& source)
-    -> std::optional<double> {
-  const auto preset =
-      ui::geometry::ParseCropAspectPreset(crop_ui.at("aspect_preset").get<std::string>());
-  const float aspect_w = CropNumber(crop_ui, "aspect_width");
-  const float aspect_h = CropNumber(crop_ui, "aspect_height");
-  if (!preset.has_value() || !ui::geometry::HasLockedAspect(*preset, aspect_w, aspect_h)) {
+auto EditorParameterCatalog::ProjectCropUi(json crop_ui, FrameOrientation orientation) -> json {
+  using enum FrameOrientation;
+  if (orientation == Identity) {
+    return crop_ui;
+  }
+  const double x          = crop_ui.at("x").get<double>();
+  const double y          = crop_ui.at("y").get<double>();
+  const double opposite_x = 1.0 - x - crop_ui.at("width").get<double>();
+  const double opposite_y = 1.0 - y - crop_ui.at("height").get<double>();
+  switch (orientation) {
+    case Identity:
+      break;
+    case Rotate90Clockwise:
+      crop_ui["x"] = opposite_y;
+      crop_ui["y"] = x;
+      break;
+    case Rotate180:
+      crop_ui["x"] = opposite_x;
+      crop_ui["y"] = opposite_y;
+      break;
+    case Rotate90Counterclockwise:
+      crop_ui["x"] = y;
+      crop_ui["y"] = opposite_x;
+      break;
+    case FlipHorizontal:
+      crop_ui["x"] = opposite_x;
+      break;
+    case FlipVertical:
+      crop_ui["y"] = opposite_y;
+      break;
+    case Transpose:
+      crop_ui["x"] = y;
+      crop_ui["y"] = x;
+      break;
+    case Transverse:
+      crop_ui["x"] = opposite_y;
+      crop_ui["y"] = opposite_x;
+      break;
+  }
+  if (FrameOrientationSwapsAxes(orientation)) {
+    std::swap(crop_ui["width"], crop_ui["height"]);
+    std::swap(crop_ui["aspect_width"], crop_ui["aspect_height"]);
+  }
+  if (FrameOrientationReflects(orientation)) {
+    crop_ui["angle_degrees"] = -crop_ui.at("angle_degrees").get<double>();
+  }
+  return crop_ui;
+}
+
+auto EditorParameterCatalog::CropLockedAspectRatio(const json& crop_ui) -> std::optional<double> {
+  const auto preset = ui::geometry::ParseCropAspectPreset(
+      crop_ui.at("aspect_preset").get_ref<const std::string&>());
+  if (!preset || *preset == ui::geometry::CropAspectPreset::Free) {
     return std::nullopt;
   }
-  if (*preset == ui::geometry::CropAspectPreset::Custom) {
-    const auto ratio = ui::geometry::AspectRatioFromSize(aspect_w, aspect_h);
-    return ratio.has_value() ? static_cast<double>(*ratio) : 1.0;
+  return ui::geometry::AspectRatioFromSize(CropNumber(crop_ui, "aspect_width"),
+                                           CropNumber(crop_ui, "aspect_height"));
+}
+
+void EditorParameterCatalog::ResolveLegacyCropAspect(json&                        crop_ui,
+                                                     const EditorParameterSource& source) {
+  if (source.width == 0 || source.height == 0) {
+    return;
   }
-  const auto ratio = ui::geometry::CropAspectPresetRatio(*preset);
-  if (!ratio.has_value()) {
-    return 1.0;
+  const auto ratio =
+      SourceOrientedCropAspectPreset(crop_ui.at("aspect_preset").get_ref<const std::string&>(),
+                                    {source.width, source.height});
+  if (ratio) {
+    crop_ui["aspect_width"]  = ratio->width;
+    crop_ui["aspect_height"] = ratio->height;
   }
-  double value = static_cast<double>(ratio->at(0)) /
-                 std::max(static_cast<double>(ratio->at(1)), kCropOrientationEps);
-  // Fixed presets describe an unoriented frame shape. Match that shape to the source so 16:9
-  // becomes 9:16 for a portrait photograph.
-  const bool source_portrait = SourceAspect(source) < 1.0;
-  const bool preset_portrait = value < 1.0;
-  if (std::abs(value - 1.0) > kCropOrientationEps && source_portrait != preset_portrait) {
-    value = 1.0 / std::max(value, kCropOrientationEps);
-  }
-  return value;
 }
 
 auto EditorParameterCatalog::ConstrainCrop(const json& crop_ui, EditorCropDriver driver,
@@ -2028,12 +2150,23 @@ auto EditorParameterCatalog::ConstrainCrop(const json& crop_ui, EditorCropDriver
   json        ui    = CompleteObject(*entry, crop_ui);
   if (driver == EditorCropDriver::AspectPreset) {
     const auto& preset_id = ui.at("aspect_preset").get_ref<const std::string&>();
-    if (IsFixedAspectPreset(preset_id)) {
-      const auto preset = ui::geometry::ParseCropAspectPreset(preset_id);
-      const auto ratio  = preset.has_value() ? ui::geometry::CropAspectPresetRatio(*preset)
-                                             : std::optional<std::array<float, 2>>{};
-      ui["aspect_width"]  = ratio.has_value() ? static_cast<double>(ratio->at(0)) : 1.0;
-      ui["aspect_height"] = ratio.has_value() ? static_cast<double>(ratio->at(1)) : 1.0;
+    if (preset_id == ImageGeometryModel::kOriginalAspectPreset) {
+      const auto reset =
+          ResetOriginalCrop(CropNumber(ui, "angle_degrees"), {source.width, source.height});
+      ui["x"]             = reset.crop_rect->x;
+      ui["y"]             = reset.crop_rect->y;
+      ui["width"]         = reset.crop_rect->w;
+      ui["height"]        = reset.crop_rect->h;
+      ui["aspect_width"]  = reset.aspect_ratio->width;
+      ui["aspect_height"] = reset.aspect_ratio->height;
+      return ui;
+    }
+    if (const auto ratio = SourceOrientedCropAspectPreset(preset_id, {source.width, source.height})) {
+      ui["aspect_width"]  = ratio->width;
+      ui["aspect_height"] = ratio->height;
+    } else if (preset_id == "free") {
+      ui["aspect_width"]  = 1.0;
+      ui["aspect_height"] = 1.0;
     }
   } else if (driver == EditorCropDriver::AspectSize) {
     ui["aspect_preset"] = "custom";
@@ -2044,7 +2177,7 @@ auto EditorParameterCatalog::ConstrainCrop(const json& crop_ui, EditorCropDriver
   std::array<float, 4> rect = {CropNumber(ui, "x"), CropNumber(ui, "y"), CropNumber(ui, "width"),
                                CropNumber(ui, "height")};
   bool                 constrained = false;
-  if (const auto aspect = CropLockedAspectRatio(ui, source); aspect.has_value()) {
+  if (const auto aspect = CropLockedAspectRatio(ui); aspect.has_value()) {
     const float image_aspect = static_cast<float>(SourceAspect(source));
     const float crop_aspect  = static_cast<float>(*aspect);
     if (driver == EditorCropDriver::AspectPreset || driver == EditorCropDriver::AspectSize) {
@@ -2057,7 +2190,7 @@ auto EditorParameterCatalog::ConstrainCrop(const json& crop_ui, EditorCropDriver
       constrained = true;
     }
   }
-  if (source.width != 0 && source.height != 0) {
+  if (source.width != 0 && source.height != 0 && !source.use_projective_crop) {
     const auto clamped =
         ClampCropToRotatedSource(NormalizedRect{rect[0], rect[1], rect[2], rect[3]},
                                  CropNumber(ui, "angle_degrees"),

@@ -5,6 +5,8 @@
 #include "ui/edit_viewer/edit_viewer_overlay_geometry.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 
 #include "ui/edit_viewer/crop_interaction_controller.hpp"
 
@@ -12,13 +14,31 @@ namespace alcedo {
 namespace {
 
 auto ResolveZoomPan(const EditViewerOverlaySnapshot& snapshot) -> std::pair<float, QVector2D> {
-  float     zoom = snapshot.viewer_state.view_transform.zoom;
+  float     zoom = snapshot.mapping.zoom;
   QVector2D pan  = snapshot.viewer_state.view_transform.pan;
   if (snapshot.presentation_mode == FramePresentationMode::RoiFrame) {
     zoom = 1.0f;
     pan  = QVector2D(0.0f, 0.0f);
   }
   return {zoom, pan};
+}
+
+/// Order the mapped crop corners from the displayed top left for the angle badge.
+/// Resize hit tests retain the stored corner indices.
+auto DisplayedCropCorners(const std::array<QPointF, 4>& corners, FrameOrientation orientation)
+    -> std::array<QPointF, 4> {
+  constexpr std::array<std::array<std::size_t, 4>, 8> kStoredCornerAtDisplayedCorner{{
+      {0, 1, 2, 3},  // Identity
+      {3, 0, 1, 2},  // Rotate90Clockwise
+      {2, 3, 0, 1},  // Rotate180
+      {1, 2, 3, 0},  // Rotate90Counterclockwise
+      {1, 0, 3, 2},  // FlipHorizontal
+      {3, 2, 1, 0},  // FlipVertical
+      {0, 3, 2, 1},  // Transpose
+      {2, 1, 0, 3},  // Transverse
+  }};
+  const auto& order = kStoredCornerAtDisplayedCorner.at(static_cast<std::size_t>(orientation));
+  return {corners[order[0]], corners[order[1]], corners[order[2]], corners[order[3]]};
 }
 
 }  // namespace
@@ -69,14 +89,20 @@ auto EditViewerOverlayGeometry::Build(const EditViewerOverlaySnapshot& snapshot)
   }
 
   const auto crop_corners =
-      CropInteractionController::CropCornersWidget(crop_state, snapshot.mapping);
+      CropInteractionController::MapCropToWidget(crop_state, snapshot.mapping);
   if (!crop_corners.has_value()) {
     return geometry;
   }
-  geometry.crop_corners_widget  = *crop_corners;
+  geometry.crop_corners_widget  = crop_corners->corners;
+  geometry.crop_uv_to_widget    = crop_corners->uv_to_widget;
   geometry.crop_corners_valid   = true;
-  geometry.angle_badge_widget   = CropGeometry::CropAngleBadgeWidgetPoint(*crop_corners);
+  geometry.angle_badge_widget   = CropGeometry::CropAngleBadgeWidgetPoint(
+      DisplayedCropCorners(crop_corners->corners, snapshot.mapping.geometry.orientation));
   geometry.crop_rotation_active = snapshot.crop_rotation_active;
+  geometry.crop_drag_active     = snapshot.crop_drag_active;
+  const auto extent             = snapshot.mapping.geometry.full_reference_extent;
+  geometry.crop_size_pixels     = {crop_state.rect.width() * extent.width,
+                                   crop_state.rect.height() * extent.height};
   return geometry;
 }
 
@@ -91,7 +117,7 @@ auto EditViewerOverlayGeometry::ComputeHover(const EditViewerOverlaySnapshot& sn
   const auto [zoom, pan] = ResolveZoomPan(snapshot);
   hover.image_uv = ViewportMapper::WidgetPointToImageUv(event_pos, snapshot.widget_info,
                                                         snapshot.image_info, zoom, pan);
-  hover.inside_image     = hover.image_uv.has_value();
+  hover.inside_image     = geometry.image_rect_valid && geometry.image_rect.contains(event_pos);
 
   const auto& crop_state = snapshot.viewer_state.crop_overlay;
   const bool  crop_tool  = crop_state.tool_enabled && crop_state.overlay_visible;
@@ -129,7 +155,7 @@ auto EditViewerOverlayGeometry::ComputeHover(const EditViewerOverlaySnapshot& sn
     hover.kind = EditViewerOverlayHitKind::OutsideImage;
     return hover;
   }
-  if (!crop_tool) {
+  if (!crop_tool || !geometry.crop_corners_valid) {
     hover.kind = EditViewerOverlayHitKind::BlankInImage;
     return hover;
   }

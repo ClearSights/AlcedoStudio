@@ -923,6 +923,12 @@ The History/Versions rail width (60 px) and rail-button hit (46 px) stay under
 Icon and action geometry; the rail width is not tokenized because it is locked to
 the rail-button optical balance.
 
+### Geometry viewport
+
+When the crop tool is active, fit the editing image with `spaceXl` logical pixels around
+the photograph so a full-frame crop leaves room for the outside corner controls.
+Use the same image placement for the photograph, crop overlay, and pointer input.
+
 ### Scope plot colors
 
 Scope plot colors are semantic AppTheme tokens so the scene-graph item does not
@@ -1529,6 +1535,13 @@ button uses `panel_icons/versions.svg` (Tabler `versions`). A custom-drawn
 icon requires a documented reason that no suitable Tabler symbol exists.
 Non-Tabler assets are preserved for established Alcedo-specific actions
 (adjustments, aperture, etc.) and for the history operation set.
+
+  In Geometry > Crop and Rotate, use compact `IconActionButton`s for Rotate Left,
+  Rotate Right, Flip Horizontal, Flip Vertical, and Swap Aspect in that order. The buttons use
+  Tabler `rotate-2`, `rotate-clockwise-2`, `flip-horizontal`, and `flip-vertical`
+  and Tabler `aspect-ratio` for Swap Aspect (user-approved 2026-11-22). Use white strokes at
+  1.5 px. Keep the actions in a wrapping row and give each button its own accessible name.
+  Use `ThemeCheckBox` for Lock aspect ratio below the Aspect menu.
 
 ---
 

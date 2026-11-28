@@ -367,8 +367,58 @@ constexpr const char* kMountTableCountSql =
 constexpr const char* kMountedElementCountSql =
     "SELECT COUNT(*) FROM Element WHERE mount_id IS NOT NULL;";
 
+TEST(ProjectCompatibilityTest, AcceptedProjectKeepsCanonicalRootBytesAndCommitHash) {
+  const test::TestTempDirectory temp_dir;
+  TimeProvider::Refresh();
+  const auto    fixture_dir = CompatDir();
+  std::ifstream expected_input(fixture_dir / "raw_project_abdb000c8.json", std::ios::binary);
+  ASSERT_TRUE(expected_input.is_open());
+  const auto            expected   = nlohmann::json::parse(expected_input);
+  const auto            element_id = expected.at("element_id").get<sl_element_id_t>();
+
+  std::filesystem::path db_path;
+  std::filesystem::path meta_path;
+  QString               error;
+  ASSERT_TRUE(project_pack::UnpackProjectToWorkspace(
+      fixture_dir / "raw_project_abdb000c8.alcd", temp_dir.Path() / "workspace",
+      QStringLiteral("Compat"), &db_path, &meta_path, &error))
+      << error.toStdString();
+
+  constexpr const char* kRootBytesSql =
+      "SELECT serialized_pipeline_state::VARCHAR FROM PipelineRoot";
+  constexpr const char* kCommitHashesSql =
+      "SELECT string_agg(commit_hash, ',' ORDER BY commit_hash) FROM EditCommit";
+  ASSERT_EQ(QueryDatabaseFileInt64(db_path, "SELECT count(*) FROM PipelineRoot"), 1);
+  const auto root_ids      = QueryDatabaseFileText(db_path, kRootIdsSql);
+  const auto root_bytes    = QueryDatabaseFileText(db_path, kRootBytesSql);
+  const auto commit_hashes = QueryDatabaseFileText(db_path, kCommitHashesSql);
+  ASSERT_FALSE(root_ids.empty());
+  ASSERT_FALSE(root_bytes.empty());
+  ASSERT_FALSE(commit_hashes.empty());
+  ASSERT_EQ(nlohmann::json::parse(root_bytes).dump(), root_bytes);
+
+  {
+    ProjectService      project(db_path, meta_path);
+    PipelineMgmtService pipelines(project.GetStorage());
+    const auto          committed = pipelines.AcquireCommittedSnapshot(element_id);
+    ASSERT_NE(committed, nullptr);
+    EXPECT_EQ(committed->Document().ToJson(), expected.at("committed_document"));
+    project.SaveProject(meta_path);
+  }
+  {
+    ProjectService      reopened(db_path, meta_path);
+    PipelineMgmtService pipelines(reopened.GetStorage());
+    const auto          committed = pipelines.AcquireCommittedSnapshot(element_id);
+    ASSERT_NE(committed, nullptr);
+    EXPECT_EQ(committed->Document().ToJson(), expected.at("committed_document"));
+  }
+  EXPECT_EQ(QueryDatabaseFileText(db_path, kRootIdsSql), root_ids);
+  EXPECT_EQ(QueryDatabaseFileText(db_path, kRootBytesSql), root_bytes);
+  EXPECT_EQ(QueryDatabaseFileText(db_path, kCommitHashesSql), commit_hashes);
+}
+
 // #769: a 0.10.0 project opens, gains the library mark columns with empty marks, keeps its root
-// ids, stores marks, and saves as the current project metadata version.
+// ids, stores marks, and saves with the current project metadata revision.
 TEST(ProjectCompatibilityTest, Version010ProjectGainsLibraryMarksAndKeepsRootIds) {
   const test::TestTempDirectory temp_dir;
   TimeProvider::Refresh();
@@ -398,6 +448,7 @@ TEST(ProjectCompatibilityTest, Version010ProjectGainsLibraryMarksAndKeepsRootIds
   const auto image_id = expected.at("image_id").get<image_id_t>();
   {
     ProjectService project(db_path, meta_path);
+    EXPECT_EQ(ReadProjectFileVersion(meta_path), "0.13.0");
     auto           image_pool = project.GetImagePoolService();
     EXPECT_EQ(image_pool->Read<int>(image_id,
                                     [](const std::shared_ptr<Image>& image) {
@@ -416,7 +467,7 @@ TEST(ProjectCompatibilityTest, Version010ProjectGainsLibraryMarksAndKeepsRootIds
     project.SaveProject(meta_path);
   }
 
-  EXPECT_EQ(ReadProjectFileVersion(meta_path), "0.16.0");
+  EXPECT_EQ(ReadProjectFileVersion(meta_path), kProjectFileVersion);
   EXPECT_EQ(QueryDatabaseFileInt64(db_path, "SELECT COUNT(*) FROM PhotoStack"), 0);
   EXPECT_EQ(QueryDatabaseFileInt64(db_path, "SELECT COUNT(*) FROM PhotoStackMember"), 0);
   EXPECT_EQ(QueryDatabaseFileInt64(db_path, kImageMarkColumnCountSql), 2);
@@ -451,7 +502,7 @@ TEST(ProjectCompatibilityTest, StackMetadataIsRejectedByTheVersion012Reader) {
   EXPECT_TRUE(test::version_012::ProjectVersionIsSupported("0.11.0"));
   EXPECT_TRUE(test::version_012::ProjectVersionIsSupported("0.12.0"));
   EXPECT_FALSE(test::version_012::ProjectVersionIsSupported("0.13.0"));
-  EXPECT_EQ(kProjectFileVersion, "0.16.0");
+  EXPECT_EQ(kProjectFileVersion, "0.17.0");
   EXPECT_FALSE(test::version_012::ProjectVersionIsSupported(kProjectFileVersion));
   EXPECT_EQ(kPackedProjectFormatVersion, 7);
   EXPECT_EQ(kPipelineDocumentFormatVersion, 7);
@@ -481,9 +532,9 @@ constexpr const char* kElementIdsSql =
 
 // #983 (Mounted Folder Plan, MF1): a 0.11.0 project opens, gains Element.mount_id with NULL for
 // each element and the empty mount tables, keeps the edit history root id of its image and its
-// library marks, and saves as 0.16.0. tests/resources/compat/raw_project_016c3535b.alcd was
-// written by build 016c3535b (project file 0.11.0): it opened raw_project_abdb000c8.alcd, set the
-// Green label on image 1, saved, and packed the project.
+// library marks, and saves with the current metadata version. Build 016c3535b wrote the fixture
+// raw_project_016c3535b.alcd after opening raw_project_abdb000c8.alcd and setting the Green label
+// on image 1.
 TEST(ProjectCompatibilityTest, Version011ProjectGainsMountColumnAndKeepsRootIds) {
   const test::TestTempDirectory temp_dir;
   TimeProvider::Refresh();
@@ -550,7 +601,7 @@ TEST(ProjectCompatibilityTest, Version011ProjectGainsMountColumnAndKeepsRootIds)
     project.SaveProject(meta_path);
   }
 
-  EXPECT_EQ(ReadProjectFileVersion(meta_path), "0.16.0");
+  EXPECT_EQ(ReadProjectFileVersion(meta_path), kProjectFileVersion);
   EXPECT_EQ(QueryDatabaseFileInt64(db_path, kMountColumnCountSql), 1);
   EXPECT_EQ(QueryDatabaseFileInt64(db_path, kMountTableCountSql), 2);
   EXPECT_EQ(QueryDatabaseFileInt64(db_path, kMountedElementCountSql), 0);

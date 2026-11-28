@@ -1020,6 +1020,38 @@ alcedo_ui_gtest_discover_tests(EditorWorkspaceSwitchQmlTest
 alcedo_register_test_target(EditorWorkspaceSwitchQmlTest ui)
 alcedo_link_quickqanava_qml(EditorWorkspaceSwitchQmlTest)
 
+add_executable(EditorWorkspaceCropShortcutQmlTest
+    ${ALCEDO_TEST_ROOT}/ui/editor_workspace_crop_shortcut_qml_test.cpp
+    ${ALCEDO_TEST_ROOT}/ui/main_qml_test_fixture.cpp
+    ${ALCEDO_TEST_ROOT}/ui/widget_test_main.cpp
+    ${ALCEDO_SRC_DIR}/ui/alcedo_main/application_module_qml_types.cpp
+)
+target_include_directories(EditorWorkspaceCropShortcutQmlTest
+    PUBLIC ${ALCEDO_INCLUDE_DIR}
+    PRIVATE ${ALCEDO_TEST_DIR}
+)
+target_link_libraries(EditorWorkspaceCropShortcutQmlTest
+    PRIVATE
+        AlbumBackendLib
+        AlcedoMainQml
+        AlcedoMainQmlplugin
+        GTest::gtest
+        Qt6::Core
+        Qt6::Test
+        Qt6::Qml
+        Qt6::Quick
+        Qt6::QuickControls2
+        Qt6::Widgets
+)
+target_compile_definitions(EditorWorkspaceCropShortcutQmlTest
+    PRIVATE ALCEDO_TEST_SRC_DIR="${ALCEDO_SRC_DIR}"
+)
+alcedo_ui_gtest_discover_tests(EditorWorkspaceCropShortcutQmlTest
+    TEST_PREFIX "EditorWorkspaceCropShortcutQmlTest."
+    PROPERTIES LABELS "workspace_qml;keyboard_shortcuts")
+alcedo_register_test_target(EditorWorkspaceCropShortcutQmlTest ui)
+alcedo_link_quickqanava_qml(EditorWorkspaceCropShortcutQmlTest)
+
 # WorkspaceShellTest is retired: its monolithic workspace coverage accumulated
 # offscreen pointer/focus cases that cannot run reliably, so the suite is no
 # longer built or registered. Focused replacement coverage lives in the
@@ -2340,6 +2372,11 @@ target_link_libraries(EditorGeometryMathTest
 alcedo_ui_gtest_discover_tests(EditorGeometryMathTest TEST_PREFIX "EditorGeometryMathTest.")
 alcedo_register_test_target(EditorGeometryMathTest ui)
 
+add_executable(CropGuidePathsTest ${ALCEDO_TEST_ROOT}/ui/crop_guide_paths_test.cpp)
+target_link_libraries(CropGuidePathsTest PRIVATE EditorViewerLogic GTest::gtest_main)
+alcedo_ui_gtest_discover_tests(CropGuidePathsTest TEST_PREFIX "CropGuidePathsTest.")
+alcedo_register_test_target(CropGuidePathsTest ui)
+
 # Phase 6F: Geometry panel snapshot, overlay synchronization, and patch shape.
 add_executable(EditorGeometryPanelQmlTest
     ${ALCEDO_TEST_ROOT}/ui/editor_geometry_panel_qml_test.cpp
@@ -2665,7 +2702,8 @@ if(WIN32)
 endif()
 if(ALCEDO_CUDA_ENABLED)
     target_link_libraries(MaskCoveragePresentationTest PRIVATE EditRuntimeCuda)
-    alcedo_ui_gtest_discover_tests(MaskCoveragePresentationTest
+    gtest_discover_tests(MaskCoveragePresentationTest
+        DISCOVERY_TIMEOUT 120
         TEST_PREFIX "MaskCoveragePresentationTest.Cuda."
         TEST_LIST MaskCoveragePresentationCudaTests
         PROPERTIES LABELS "editor_rhi;presentation;mask;gpu"
@@ -2674,7 +2712,8 @@ endif()
 if(ALCEDO_OPENCL_ENABLED)
     target_link_libraries(MaskCoveragePresentationTest PRIVATE EditRuntimeOpenCl)
     if(NOT APPLE)
-        alcedo_ui_gtest_discover_tests(MaskCoveragePresentationTest
+        gtest_discover_tests(MaskCoveragePresentationTest
+            DISCOVERY_TIMEOUT 120
             TEST_PREFIX "MaskCoveragePresentationTest.OpenCl."
             TEST_LIST MaskCoveragePresentationOpenClTests
             PROPERTIES LABELS "editor_rhi;presentation;mask;gpu"
@@ -2683,7 +2722,8 @@ if(ALCEDO_OPENCL_ENABLED)
 endif()
 if(ALCEDO_METAL_ENABLED)
     target_link_libraries(MaskCoveragePresentationTest PRIVATE EditRuntimeMetal)
-    alcedo_ui_gtest_discover_tests(MaskCoveragePresentationTest
+    gtest_discover_tests(MaskCoveragePresentationTest
+        DISCOVERY_TIMEOUT 120
         TEST_PREFIX "MaskCoveragePresentationTest.Metal."
         TEST_LIST MaskCoveragePresentationMetalTests
         PROPERTIES LABELS "editor_rhi;presentation;mask;gpu;metal")
@@ -2799,7 +2839,8 @@ if(WIN32)
 endif()
 if(ALCEDO_CUDA_ENABLED)
     target_link_libraries(ViewportCoverageCompositeTest PRIVATE EditRuntimeCuda)
-    alcedo_ui_gtest_discover_tests(ViewportCoverageCompositeTest
+    gtest_discover_tests(ViewportCoverageCompositeTest
+        DISCOVERY_TIMEOUT 120
         TEST_PREFIX "ViewportCoverageCompositeTest.Cuda."
         TEST_LIST ViewportCoverageCompositeCudaTests
         PROPERTIES LABELS "editor_rhi;presentation;mask;gpu"
@@ -2808,7 +2849,8 @@ endif()
 if(ALCEDO_OPENCL_ENABLED)
     target_link_libraries(ViewportCoverageCompositeTest PRIVATE EditRuntimeOpenCl)
     if(NOT APPLE)
-        alcedo_ui_gtest_discover_tests(ViewportCoverageCompositeTest
+        gtest_discover_tests(ViewportCoverageCompositeTest
+            DISCOVERY_TIMEOUT 120
             TEST_PREFIX "ViewportCoverageCompositeTest.OpenCl."
             TEST_LIST ViewportCoverageCompositeOpenClTests
             PROPERTIES LABELS "editor_rhi;presentation;mask;gpu"
@@ -2817,7 +2859,8 @@ if(ALCEDO_OPENCL_ENABLED)
 endif()
 if(ALCEDO_METAL_ENABLED)
     target_link_libraries(ViewportCoverageCompositeTest PRIVATE EditRuntimeMetal)
-    alcedo_ui_gtest_discover_tests(ViewportCoverageCompositeTest
+    gtest_discover_tests(ViewportCoverageCompositeTest
+        DISCOVERY_TIMEOUT 120
         TEST_PREFIX "ViewportCoverageCompositeTest.Metal."
         TEST_LIST ViewportCoverageCompositeMetalTests
         PROPERTIES LABELS "editor_rhi;presentation;mask;gpu;metal")

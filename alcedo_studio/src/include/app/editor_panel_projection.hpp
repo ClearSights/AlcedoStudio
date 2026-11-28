@@ -152,10 +152,13 @@ struct EditorPanelFilmFormatValue {
 };
 
 struct EditorPanelGeometryValue {
+  std::uint32_t    document_format_version = 0;
   NormalizedRect  crop_rect{};
   float           rotation_degrees = 0.0f;
   std::string     aspect_preset;
   CropAspectRatio aspect_ratio{};
+  FrameOrientation orientation = FrameOrientation::Identity;
+  bool            use_projective_crop = false;
 };
 
 using EditorPanelFieldValue =
@@ -164,7 +167,7 @@ using EditorPanelFieldValue =
                  EditorPanelColorTempValue, EditorPanelRawDecodeValue, EditorPanelOdtValue,
                  EditorPanelLensValue, EditorPanelGeometryValue, EditorPanelGradeWhiteBalanceValue,
                  EditorPanelInputProfileValue, EditorPanelFilmFormatValue,
-                 EditorPanelCameraProfileFileValue>;
+                 EditorPanelCameraProfileFileValue, ImageGeometryParams>;
 
 /**
  * @brief One panel field copied from a Graph Node Model.

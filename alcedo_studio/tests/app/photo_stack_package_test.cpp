@@ -74,7 +74,7 @@ TEST_F(PhotoStackPackageTest, Version011ProjectGainsEmptyStackTablesAndKeepsRoot
   project->SaveProject(meta_path);
   EXPECT_EQ(
       nlohmann::json::parse(std::ifstream(meta_path, std::ios::binary)).at("project_file_version"),
-      "0.16.0");
+      project_pack::kProjectFileVersion);
   Reopen();
   EXPECT_TRUE(StackRows().empty());
   test::ExpectStorageInvariants(*project->GetStorage());
@@ -127,7 +127,7 @@ TEST_F(PhotoStackPackageTest, Version013ProjectKeepsStackMembershipOnSave) {
   project->SaveProject(meta_path);
   EXPECT_EQ(
       nlohmann::json::parse(std::ifstream(meta_path, std::ios::binary)).at("project_file_version"),
-      "0.16.0");
+      project_pack::kProjectFileVersion);
 }
 
 TEST_F(PhotoStackPackageTest, Version015ProjectKeepsDuplicateFileNamesAndGainsStackTables) {

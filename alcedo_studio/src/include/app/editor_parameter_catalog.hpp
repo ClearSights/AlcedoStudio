@@ -12,6 +12,7 @@
 #include <string_view>
 
 #include "app/editor_adjustment_pipeline.hpp"
+#include "edit/geometry/types.hpp"
 
 namespace alcedo {
 
@@ -101,6 +102,8 @@ struct EditorParameterProperty {
 struct EditorParameterSource {
   std::uint32_t width  = 0;
   std::uint32_t height = 0;
+  /// The document owner applies coverage after the crop aspect and dimensions are resolved.
+  bool          use_projective_crop = false;
 };
 
 /// Input change that the crop constraint follows (the control that the user changed).
@@ -210,6 +213,7 @@ class EditorParameterCatalog {
    * they replace the matching properties of @p current_model_json (the field default when it is
    * null), the entry constraint runs, and the result is one complete write. The crop constraint
    * can move or resize the frame (aspect lock, rotated source); the written value is the result.
+   * The manual transform field emits only the supplied properties for the geometry owner.
    * A Model field value is the complete Model JSON; ParseEditorParameterWrite checks its shape.
    *
    * @param ui_value Number for a scalar field, object for an object or Model field.
@@ -231,7 +235,7 @@ class EditorParameterCatalog {
    * @brief Convert a complete object UI value to Model JSON without a merge or a constraint.
    *
    * The panels use it after they applied the constraint to their own values. Missing
-   * properties take the field default.
+   * properties take the field default. Manual geometry writes keep their omitted fields.
    */
   [[nodiscard]] static auto UiStateToModelJson(std::string_view      field_key,
                                                const nlohmann::json& ui_value, std::string* error)
@@ -247,7 +251,8 @@ class EditorParameterCatalog {
    * @return The UI value, or nullopt with @p error set.
    */
   [[nodiscard]] static auto ToUiValue(std::string_view field_key, const nlohmann::json& model_json,
-                                      std::string* error) -> std::optional<nlohmann::json>;
+                                      std::string* error, const EditorParameterSource& source = {})
+      -> std::optional<nlohmann::json>;
 
   /// UI value of the field default: the scalar default or the default object.
   [[nodiscard]] static auto UiDefault(const EditorParameterCatalogEntry& entry) -> nlohmann::json;
@@ -262,11 +267,16 @@ class EditorParameterCatalog {
   [[nodiscard]] static auto ConstrainCrop(const nlohmann::json& crop_ui, EditorCropDriver driver,
                                           const EditorParameterSource& source) -> nlohmann::json;
 
-  /// Width / height of the crop frame for a locked aspect, oriented to the source (a 16:9
-  /// preset is 9:16 for a portrait source). nullopt when the aspect is not locked.
-  [[nodiscard]] static auto CropLockedAspectRatio(const nlohmann::json&        crop_ui,
-                                                  const EditorParameterSource& source)
+  /// Map a complete crop value through @p orientation. Use its inverse for display-to-storage.
+  [[nodiscard]] static auto ProjectCropUi(nlohmann::json crop_ui, FrameOrientation orientation)
+      -> nlohmann::json;
+
+  /// Effective pixel width / height in the crop value's axes, or nullopt for Free.
+  [[nodiscard]] static auto CropLockedAspectRatio(const nlohmann::json& crop_ui)
       -> std::optional<double>;
+
+  /// Resolve a prior fixed preset's source-based ratio without changing the frame.
+  static void ResolveLegacyCropAspect(nlohmann::json& crop_ui, const EditorParameterSource& source);
 
   /// The EOTF choices of the display transform for @p encoding_space, in menu order. Empty for
   /// a space that is not an `odt.encoding_space` option.
