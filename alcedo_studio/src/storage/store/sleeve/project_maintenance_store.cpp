@@ -19,6 +19,7 @@
 #include "storage/store/image/image_store.hpp"
 #include "storage/store/mask_asset/mask_asset_store.hpp"
 #include "storage/store/semantic/semantic_embedding_store.hpp"
+#include "storage/store/sleeve/photo_stack_store.hpp"
 #include "utils/file/source_file.hpp"
 #include "utils/file/source_image_status.hpp"
 #include "utils/string/convert.hpp"
@@ -236,6 +237,8 @@ auto ProjectMaintenanceStore::RemovePristineProjectEntries(
   }
   // Inspect uses scoped connections under the same recursive database lock. No statements
   // have mutated the database yet, and no other owner can change the evidence between reads.
+  std::vector<sl_element_id_t> removed;
+  removed.reserve(removals.size());
   for (const auto& removal : removals) {
     const auto evidence = Inspect(removal.entry_id);
     if (!evidence.protection_reasons.empty()) {
@@ -256,11 +259,13 @@ auto ProjectMaintenanceStore::RemovePristineProjectEntries(
         throw std::invalid_argument("Duplicate pair lacks a verified common source");
       }
     }
+    removed.push_back(removal.entry_id);
   }
-  duckorm::Transaction         transaction(guard.conn_);
-  std::vector<sl_element_id_t> removed;
-  std::vector<image_id_t>      images;
+  duckorm::Transaction    transaction(guard.conn_);
+  std::vector<image_id_t> images;
+  size_t                  completed = 0;
   if (progress) progress(0, removals.size());
+  PhotoStackStore::RemoveFileMemberships(guard.conn_, removed);
   for (const auto& removal : removals) {
     const auto id = removal.entry_id;
     images.push_back(static_cast<image_id_t>(
@@ -288,8 +293,7 @@ auto ProjectMaintenanceStore::RemovePristineProjectEntries(
                                                     "WHERE id={0}",
                                                     *removal.retained_id)));
     }
-    removed.push_back(id);
-    if (progress) progress(removed.size(), removals.size());
+    if (progress) progress(++completed, removals.size());
   }
   DeleteSemanticRowsForFiles(guard.conn_, removed);
   // The annotation owner rebuilds its full-text index. Rebuild once for the batch: dropping

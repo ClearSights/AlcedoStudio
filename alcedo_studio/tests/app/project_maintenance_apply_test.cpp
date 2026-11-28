@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <QTemporaryDir>
+#include <array>
 #include <chrono>
 #include <format>
 #include <fstream>
@@ -15,6 +16,7 @@
 #endif
 
 #include "app/import_service.hpp"
+#include "app/photo_stack_service.hpp"
 #include "app/pipeline_service.hpp"
 #include "app/project_maintenance_package.hpp"
 #include "app/project_maintenance_service.hpp"
@@ -124,6 +126,32 @@ TEST_F(ProjectMaintenanceApplyTest, SuccessfulMaintenancePreservesCompleteHistor
   ProjectMaintenanceService repeat;
   ASSERT_TRUE(repeat.Scan(reopened.GetProjectMaintenanceStore()));
   EXPECT_TRUE(repeat.Findings().empty());
+  operation.Finish();
+}
+TEST_F(ProjectMaintenanceApplyTest, RemovingStackedDuplicateKeepsTheProjectReopenable) {
+  ASSERT_TRUE(removals_.front().retained_id.has_value());
+  const auto retained = *removals_.front().retained_id;
+  const auto removed = removals_.front().entry_id;
+  const std::array files{removed, retained};
+  ASSERT_FALSE(project_->GetPhotoStackService()->CreateStack(files, removed).stack_id.empty());
+
+  ProjectMaintenancePackage operation;
+  operation.Apply(project_, original_, removals_);
+  ASSERT_TRUE(operation.Installed());
+  ASSERT_EQ(operation.RemovedIds(), ids_);
+
+  const auto reopen_dir = root_ / "reopen_stacked_project";
+  std::filesystem::create_directory(reopen_dir);
+  image_path_t db, meta;
+  QString error;
+  ASSERT_TRUE(packages_.UnpackProjectToWorkspace(original_, reopen_dir,
+                                                 QStringLiteral("result"), &db, &meta, &error))
+      << error.toStdString();
+  ProjectService reopened(db, meta, ProjectOpenMode::kLoadExisting);
+  auto& database = StorageTestAccess::GetDatabase(*reopened.GetStorage());
+  EXPECT_EQ(Count(database, "PhotoStack"), 0);
+  EXPECT_EQ(Count(database, "PhotoStackMember"), 0);
+  EXPECT_EQ(Count(database, std::format("FileImage WHERE file_id={}", retained)), 1);
   operation.Finish();
 }
 TEST_F(ProjectMaintenanceApplyTest, BackupFailurePerformsNoRemoval) {
