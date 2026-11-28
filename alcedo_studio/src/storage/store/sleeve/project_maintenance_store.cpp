@@ -342,6 +342,12 @@ auto ProjectMaintenanceStore::RetainedRowDigests(std::span<const MaintenanceRemo
             *item.retained_id, item.entry_id);
       }
   }
+  // Project the allowed stack changes while keeping all other persisted stack rows exact.
+  const auto surviving_stack_members =
+      "SELECT * FROM PhotoStackMember WHERE file_id NOT IN (" + ids + ")";
+  const auto surviving_stacks =
+      "SELECT stack_id, first(file_id ORDER BY member_order) AS first_member FROM (" +
+      surviving_stack_members + ") GROUP BY stack_id HAVING count(*) >= 2";
   std::map<std::string, std::string> result;
   for (const auto& row : ReadRows(guard.conn_,
                                   "SELECT table_name FROM information_schema.tables WHERE "
@@ -352,7 +358,15 @@ auto ProjectMaintenanceStore::RetainedRowDigests(std::span<const MaintenanceRemo
     std::string query = "SELECT * FROM \"" + table + "\"";
     if (table == "FolderContent")
       query = memberships;
-    else if (table == "Element") {
+    else if (before_removal && table == "PhotoStackMember") {
+      query = surviving_stack_members + " AND stack_id IN (SELECT stack_id FROM (" +
+              surviving_stacks + "))";
+    } else if (before_removal && table == "PhotoStack") {
+      query = "SELECT s.* REPLACE(CASE WHEN s.cover_file_id IN (" + ids +
+              ") THEN kept.first_member ELSE s.cover_file_id END AS cover_file_id) "
+              "FROM PhotoStack s JOIN (" +
+              surviving_stacks + ") kept ON s.stack_id = kept.stack_id";
+    } else if (table == "Element") {
       query = std::format(
           "SELECT * REPLACE(CASE WHEN id IN ({}) THEN "
           "(SELECT count(*) FROM ({}) memberships WHERE element_id=Element.id) "

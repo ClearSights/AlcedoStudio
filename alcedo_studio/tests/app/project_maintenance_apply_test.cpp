@@ -3,11 +3,13 @@
 #include <gtest/gtest.h>
 
 #include <QTemporaryDir>
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <format>
 #include <fstream>
 #include <future>
+#include <vector>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -20,6 +22,8 @@
 #include "app/pipeline_service.hpp"
 #include "app/project_maintenance_package.hpp"
 #include "app/project_maintenance_service.hpp"
+#include "app/sleeve_service.hpp"
+#include "sleeve/sleeve_filesystem.hpp"
 #include "storage/mapper/duckorm/duckdb_orm.hpp"
 #include "support/storage_test_access.hpp"
 
@@ -42,18 +46,7 @@ class ProjectMaintenanceApplyTest : public ::testing::Test {
     std::filesystem::copy_file(
         std::filesystem::path(ALCEDO_RASTER_FIXTURE_DIR) / "adobe_rgb_exif_r03_no_icc.jpg",
         source_);
-    ImportServiceImpl importer(project_->GetSleeveService(), project_->GetImagePoolService(),
-                               std::make_shared<PipelineMgmtService>(project_->GetStorage()));
-    auto              job = std::make_shared<ImportJob>();
-    std::promise<ImportResult> completion;
-    auto                       future = completion.get_future();
-    job->on_finished_ = [&completion](const auto& result) { completion.set_value(result); };
-    ImportOptions options;
-    options.skip_duplicates = false;
-    importer.ImportToFolder({source_, source_}, {}, options, job);
-    ASSERT_EQ(future.wait_for(std::chrono::seconds(90)), std::future_status::ready);
-    ASSERT_EQ(future.get().imported_, 2);
-    importer.SyncImports(job->import_log_->Snapshot(), L"");
+    ASSERT_NO_FATAL_FAILURE(ImportFiles({source_, source_}));
     ASSERT_TRUE(service_.Scan(project_->GetStorage()->GetProjectMaintenanceStore()));
     for (const auto& finding : service_.Findings())
       if (finding.removable) ids_.push_back(finding.evidence.entry_id);
@@ -67,6 +60,20 @@ class ProjectMaintenanceApplyTest : public ::testing::Test {
     ASSERT_TRUE(packages_.WritePackedProject(original_, root_ / "project.json",
                                              root_ / "baseline.db", &error))
         << error.toStdString();
+  }
+  void ImportFiles(const std::vector<image_path_t>& paths) {
+    ImportServiceImpl importer(project_->GetSleeveService(), project_->GetImagePoolService(),
+                               std::make_shared<PipelineMgmtService>(project_->GetStorage()));
+    auto job = std::make_shared<ImportJob>();
+    std::promise<ImportResult> completion;
+    auto future = completion.get_future();
+    job->on_finished_ = [&completion](const auto& result) { completion.set_value(result); };
+    ImportOptions options;
+    options.skip_duplicates = false;
+    importer.ImportToFolder(paths, {}, options, job);
+    ASSERT_EQ(future.wait_for(std::chrono::seconds(90)), std::future_status::ready);
+    ASSERT_EQ(future.get().imported_, paths.size());
+    importer.SyncImports(job->import_log_->Snapshot(), L"");
   }
   auto Count(Database& database, const std::string& table) -> int64_t {
     auto guard = database.GetConnectionGuard();
@@ -152,6 +159,39 @@ TEST_F(ProjectMaintenanceApplyTest, RemovingStackedDuplicateKeepsTheProjectReope
   EXPECT_EQ(Count(database, "PhotoStack"), 0);
   EXPECT_EQ(Count(database, "PhotoStackMember"), 0);
   EXPECT_EQ(Count(database, std::format("FileImage WHERE file_id={}", retained)), 1);
+  operation.Finish();
+}
+TEST_F(ProjectMaintenanceApplyTest, RemovingStackCoverKeepsRemainingMembersInSavedOrder) {
+  const auto other_source = root_ / "other.jpg";
+  std::filesystem::copy_file(source_, other_source);
+  ASSERT_NO_FATAL_FAILURE(ImportFiles({other_source}));
+
+  ASSERT_TRUE(removals_.front().retained_id.has_value());
+  const auto retained = *removals_.front().retained_id;
+  const auto removed = removals_.front().entry_id;
+  const auto files = project_->GetSleeveService()->Read<std::vector<sl_element_id_t>>(
+      [](FileSystem& fs) { return fs.ListFileIds(kLibraryRootFolderId); });
+  const auto other = std::find_if(files.begin(), files.end(), [=](sl_element_id_t id) {
+    return id != retained && id != removed;
+  });
+  ASSERT_NE(other, files.end());
+  const std::array members{removed, *other, retained};
+  const auto stack_id = project_->GetPhotoStackService()->CreateStack(members, removed).stack_id;
+  ASSERT_FALSE(stack_id.empty());
+
+  ProjectMaintenancePackage operation;
+  operation.Apply(project_, original_, removals_);
+  ASSERT_TRUE(operation.Installed());
+  const auto reopen_dir = root_ / "reopen_stacked_project";
+  std::filesystem::create_directory(reopen_dir);
+  image_path_t db, meta;
+  QString error;
+  ASSERT_TRUE(packages_.UnpackProjectToWorkspace(original_, reopen_dir,
+                                                 QStringLiteral("result"), &db, &meta, &error))
+      << error.toStdString();
+  ProjectService reopened(db, meta, ProjectOpenMode::kLoadExisting);
+  EXPECT_EQ(reopened.GetPhotoStackService()->ReadMemberIds(stack_id),
+            (std::vector<sl_element_id_t>{*other, retained}));
   operation.Finish();
 }
 TEST_F(ProjectMaintenanceApplyTest, BackupFailurePerformsNoRemoval) {
