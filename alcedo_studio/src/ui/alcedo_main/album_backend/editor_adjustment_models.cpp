@@ -196,6 +196,12 @@ EditorAdjustmentValueModel::EditorAdjustmentValueModel(QObject* parent)
 
 void EditorAdjustmentValueModel::setValue(double v) { applyValue(v); }
 
+void EditorAdjustmentValueModel::restoreValue(double value) {
+  if (std::isfinite(value)) {
+    storeValue(value);
+  }
+}
+
 void EditorAdjustmentValueModel::setDefaultValue(double v) {
   if (defaultValue_ == v) {
     return;
@@ -210,6 +216,7 @@ void EditorAdjustmentValueModel::setMinimum(double v) {
   }
   minimum_ = v;
   emit minimumChanged();
+  emit railRangeChanged();
   applyCompleteRange();
 }
 
@@ -219,7 +226,32 @@ void EditorAdjustmentValueModel::setMaximum(double v) {
   }
   maximum_ = v;
   emit maximumChanged();
+  emit railRangeChanged();
   applyCompleteRange();
+}
+
+double EditorAdjustmentValueModel::railMinimum() const {
+  return std::clamp(railMinimum_.value_or(minimum_), minimum_, std::max(minimum_, maximum_));
+}
+
+void EditorAdjustmentValueModel::setRailMinimum(double v) {
+  if (railMinimum_ == v) {
+    return;
+  }
+  railMinimum_ = v;
+  emit railRangeChanged();
+}
+
+double EditorAdjustmentValueModel::railMaximum() const {
+  return std::clamp(railMaximum_.value_or(maximum_), minimum_, std::max(minimum_, maximum_));
+}
+
+void EditorAdjustmentValueModel::setRailMaximum(double v) {
+  if (railMaximum_ == v) {
+    return;
+  }
+  railMaximum_ = v;
+  emit railRangeChanged();
 }
 
 void EditorAdjustmentValueModel::setStep(double v) {
@@ -251,10 +283,14 @@ void EditorAdjustmentValueModel::beginDrag() {
     return;
   }
   // A drag supersedes any pending keyboard/wheel settled commit.
+  const bool had_pending = hasPendingSettled();
   debounceTimer_->stop();
   dragActive_ = true;
   dragMoved_  = false;
   emit dragActiveChanged();
+  if (had_pending) {
+    emit pendingSettledChanged();
+  }
 }
 
 void EditorAdjustmentValueModel::updateDrag(double v) {
@@ -288,7 +324,11 @@ void EditorAdjustmentValueModel::editValue(double v) {
     return;
   }
   submitInteractive(value_);
+  const bool had_pending = hasPendingSettled();
   debounceTimer_->start();
+  if (!had_pending) {
+    emit pendingSettledChanged();
+  }
 }
 
 void EditorAdjustmentValueModel::commitImmediately() {
@@ -298,9 +338,11 @@ void EditorAdjustmentValueModel::commitImmediately() {
   debounceTimer_->stop();
   submitSettled(value_);
   emit settledCommitted();
+  emit pendingSettledChanged();
 }
 
 void EditorAdjustmentValueModel::reset() {
+  const bool had_pending = hasPendingSettled();
   debounceTimer_->stop();
   if (dragActive_) {
     dragActive_ = false;
@@ -308,11 +350,13 @@ void EditorAdjustmentValueModel::reset() {
     emit dragActiveChanged();
   }
   const bool changed = applyValue(defaultValue_);
-  if (!changed) {
-    return;
+  if (changed) {
+    submitSettled(value_);
+    emit settledCommitted();
   }
-  submitSettled(value_);
-  emit settledCommitted();
+  if (had_pending) {
+    emit pendingSettledChanged();
+  }
 }
 
 void EditorAdjustmentValueModel::setInvalid(const QString& message) {
@@ -366,6 +410,8 @@ void EditorAdjustmentValueModel::applyCatalogEntry() {
     setMinimum(entry->range.minimum);
     setMaximum(entry->range.maximum);
   }
+  setRailMinimum(entry->range.rail_minimum);
+  setRailMaximum(entry->range.rail_maximum);
   setDefaultValue(entry->range.default_value);
   setStep(entry->range.step);
   setPrecision(entry->range.decimals);
@@ -387,12 +433,15 @@ void EditorAdjustmentValueModel::applyCompleteRange() {
 }
 
 auto EditorAdjustmentValueModel::applyValue(double v) -> bool {
-  const double clamped = clamp(v);
-  if (clamped == value_ && valid_) {
+  return storeValue(clamp(v));
+}
+
+auto EditorAdjustmentValueModel::storeValue(double v) -> bool {
+  if (v == value_ && valid_) {
     return false;
   }
   const bool wasValid = valid_;
-  value_              = clamped;
+  value_              = v;
   valid_              = true;
   errorMessage_.clear();
   emit valueChanged();
@@ -431,6 +480,7 @@ void EditorAdjustmentValueModel::submitSettled(double v) {
 void EditorAdjustmentValueModel::onDebounceTimeout() {
   submitSettled(value_);
   emit settledCommitted();
+  emit pendingSettledChanged();
 }
 
 // ── EditorAdjustmentEnumModel ───────────────────────────────────────────────

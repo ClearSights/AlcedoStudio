@@ -213,6 +213,8 @@ auto DisplayName(std::optional<EditorAdjustmentField> field) -> QString {
       return QStringLiteral("Halation");
     case EditorAdjustmentField::CropRotate:
       return QStringLiteral("Crop / Rotate");
+    case EditorAdjustmentField::GeometryTransform:
+      return QStringLiteral("Transform");
     case EditorAdjustmentField::RawDecode:
       return QStringLiteral("RAW Decode");
     case EditorAdjustmentField::LensCalibration:
@@ -271,6 +273,7 @@ auto IconResource(std::optional<EditorAdjustmentField> field) -> QString {
     case EditorAdjustmentField::Drt:
       return QStringLiteral(":/history_icons/monitor.svg");
     case EditorAdjustmentField::CropRotate:
+    case EditorAdjustmentField::GeometryTransform:
       return QStringLiteral(":/history_icons/crop.svg");
     case EditorAdjustmentField::RawDecode:
       return QStringLiteral(":/history_icons/scan-search.svg");
@@ -798,6 +801,8 @@ auto BuildSummary(std::optional<EditorAdjustmentField> field, const nlohmann::js
       return SummarizeOdt(after, before);
     case EditorAdjustmentField::CropRotate:
       return SummarizeCropRotate(after, before);
+    case EditorAdjustmentField::GeometryTransform:
+      return {};
     case EditorAdjustmentField::GradeWhiteBalance:
       break;
   }
@@ -832,12 +837,29 @@ auto PresentGraphOperation(const alcedo::EditorHistoryCommit& commit)
       alcedo::PresentationKeyForOperation(alcedo::PipelineEditOperationKind::RemoveColorGrade);
   const auto topology_key =
       alcedo::PresentationKeyForOperation(alcedo::PipelineEditOperationKind::EditNodeGraph);
+  const auto enabled_key =
+      alcedo::PresentationKeyForOperation(alcedo::PipelineEditOperationKind::SetNodeEnabled);
   if (commit.presentation_key != add_key && commit.presentation_key != rename_key &&
-      commit.presentation_key != remove_key && commit.presentation_key != topology_key) {
+      commit.presentation_key != remove_key && commit.presentation_key != topology_key &&
+      commit.presentation_key != enabled_key) {
     return std::nullopt;
   }
 
   EditorHistoryCommitPresentation out;
+  if (commit.presentation_key == enabled_key) {
+    bool shown = true;
+    try {
+      const auto parsed = nlohmann::json::parse(commit.after_value_json);
+      if (parsed.is_boolean()) shown = parsed.get<bool>();
+    } catch (...) {
+    }
+    out.display_name = shown ? QStringLiteral("Show Color Grade")
+                             : QStringLiteral("Hide Color Grade");
+    out.after_text   = QString::fromStdString(commit.node_display_name);
+    out.delta_text   = out.after_text;
+    out.icon_key     = QStringLiteral(":/history_icons/workflow.svg");
+    return out;
+  }
   const QString name = DisplayTextFromStoredJson(commit.after_value_json, commit.node_display_name);
   if (commit.presentation_key == add_key) {
     out.display_name = QStringLiteral("Add Color Grade");

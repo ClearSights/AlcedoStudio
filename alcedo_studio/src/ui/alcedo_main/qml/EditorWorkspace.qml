@@ -13,6 +13,10 @@ Item {
     property var host: null
     property var workspaceRouter: appModules.workspaceRouter
     property var editorSession: appModules.editorSession
+    property var editorBehavior: appModules ? appModules.editorBehavior : null
+    property var aiDenoise: appModules.editorAiDenoise
+    // The image of the viewport before the first frame of a photo (AI Denoise plan, DN14).
+    property var viewportPlaceholder: appModules.editorPlaceholder
     property var interactionPolicy: appModules.interactionPolicy
     property Item blurSource: null
     // True while the workspace width follows the collections sidebar fold (WorkspaceHost). The
@@ -79,10 +83,14 @@ Item {
     onMaskCreationChanged: bindMaskOverlay()
     readonly property var renderDiagnostics: editorSession ? editorSession.renderDiagnostics : ({})
     readonly property string inflightRenderReason: renderDiagnostics.inflightReason || ""
+    // Edits of the shown photo use the small corner indicator; Mask edits and the Mask range
+    // coverage are edits of the shown photo too (#944).
     readonly property bool adjustmentRenderBusy: editorSession
                                                  && editorSession.renderBusy
                                                  && (inflightRenderReason === "InteractiveAdjustment"
-                                                     || inflightRenderReason === "SettledAdjustment")
+                                                     || inflightRenderReason === "SettledAdjustment"
+                                                     || inflightRenderReason === "SettledMaskEdit"
+                                                     || inflightRenderReason === "MaskCoverageProbeChanged")
     readonly property int focusedElementId: workspaceRouter ? Number(workspaceRouter.elementId) : 0
     readonly property int focusedImageId: workspaceRouter ? Number(workspaceRouter.imageId) : 0
 
@@ -199,6 +207,7 @@ Item {
                         id: editorInteraction
                         objectName: "editorInteractionController"
                         interactionEnabled: root.viewportInputEnabled
+                        cropFitMargin: appTheme.spaceXl
                     }
 
                     EditorViewportItem {
@@ -265,6 +274,12 @@ Item {
                         scale: viewportSlot.stageScale
                         visible: root.hasImage
                         interaction: editorInteraction
+                        cropGuideIndex: root.editorBehavior ? root.editorBehavior.cropGuideIndex : 0
+                        cropGuideVisibility: root.editorBehavior
+                                             ? root.editorBehavior.cropGuideVisibility : 0
+                        cropGuideOrientation: root.editorBehavior
+                                              ? Math.max(0, root.editorBehavior.cropGuideOrientation) : 0
+                        cropPanelInputActive: adjustmentStack.cropPanelInputActive
                         maskOverlayControlColor: appTheme.maskOverlayControlColor
                         maskOverlayControlOutlineColor: appTheme.maskOverlayControlOutlineColor
                         maskOverlayInactiveColor: appTheme.maskOverlayInactiveColor
@@ -282,11 +297,47 @@ Item {
                         Component.onCompleted: root.bindMaskOverlay()
                     }
 
+                    // Before the first frame: the library thumbnail of the photo, or its camera
+                    // preview (DN14). It covers the viewport (an earlier photo or an empty
+                    // target), fitted like the frame at the fit zoom, until the viewport has
+                    // composed a frame after it showed. `presentationAvailable` only says that
+                    // the viewport has a render target, which it has before any frame.
+                    Image {
+                        id: viewportPlaceholderImage
+                        objectName: "editorViewportPlaceholder"
+                        anchors.centerIn: parent
+                        width: viewportSlot.stageWidth
+                        height: viewportSlot.stageHeight
+                        scale: viewportSlot.stageScale
+                        visible: root.hasImage && source.toString().length > 0
+                                 && status === Image.Ready
+                        source: root.hasImage && root.viewportPlaceholder
+                                ? root.viewportPlaceholder.source : ""
+                        fillMode: Image.PreserveAspectFit
+                        cache: false
+                        smooth: true
+                        mipmap: true
+                        // Above the viewport item, under the overlays and the status chrome.
+                        z: 2.5
+
+                        // The composed frames of the viewport when this image showed.
+                        property real composedAtShow: 0
+                        readonly property bool frameComposedSinceShow:
+                            visible && editorViewportItem.presentedFrameCount > composedAtShow
+                        onSourceChanged: composedAtShow = editorViewportItem.presentedFrameCount
+                        onFrameComposedSinceShowChanged: {
+                            if (frameComposedSinceShow && root.viewportPlaceholder)
+                                root.viewportPlaceholder.release()
+                        }
+                    }
+
                     // Spinner / status remain ordinary QML (not baked into the RHI pass).
                     Label {
                         objectName: "editorViewportStatus"
                         anchors.centerIn: parent
                         visible: root.hasImage && !editorViewportItem.presentationAvailable
+                                 && !aiDenoiseErrorCard.visible
+                                 && !viewportPlaceholderImage.visible
                         text: qsTr("Preparing image viewport")
                         color: root.colMuted
                         font.pixelSize: appTheme.fontSizeSection
@@ -299,7 +350,9 @@ Item {
                     // pass, or detail patch). Bound to EditorSessionController.
                     // renderBusy, which reflects coordinator diagnostics — never
                     // a pipeline task object (D6).
-                    BusyIndicator {
+                    // LoadingSpinner, not BusyIndicator: a render-thread animator halves the
+                    // GUI frame rate while it runs (every slider drag shows these marks).
+                    LoadingSpinner {
                         objectName: "editorRenderBusyIndicator"
                         anchors.centerIn: parent
                         visible: root.hasImage
@@ -307,11 +360,22 @@ Item {
                                 && root.editorSession
                                 && root.editorSession.renderBusy
                                 && !root.adjustmentRenderBusy
+                                && !renderProgress.showing
                         running: visible
                         z: 3
                     }
 
-                    BusyIndicator {
+                    // The steps of a render that reads the RAW file or runs the AI Denoise model
+                    // (DN14): a pill and a bar at the bottom of the viewport.
+                    EditorRenderProgress {
+                        id: renderProgress
+                        anchors.fill: parent
+                        progress: root.hasImage && root.editorSession
+                                  ? root.editorSession.renderProgress : ({})
+                        z: 3
+                    }
+
+                    LoadingSpinner {
                         objectName: "editorAdjustmentRenderBusyIndicator"
                         anchors.top: parent.top
                         anchors.right: parent.right
@@ -325,6 +389,26 @@ Item {
                         z: 3
                     }
 
+                    // The AI Denoise error of the open photo (AI Denoise plan, DN7). It blurs the
+                    // viewport and stays until a frame of the photo is ready.
+                    EditorAiDenoiseErrorCard {
+                        id: aiDenoiseErrorCard
+                        anchors.fill: parent
+                        blurSource: editorViewportItem
+                        error: root.hasImage && root.editorSession
+                               ? root.editorSession.aiDenoiseError : ({})
+                        controlsEnabled: root.editorEditControlsEnabled
+                        z: 4
+                        onManageRequested: {
+                            if (root.host && root.host.openAiModelSettings)
+                                root.host.openAiModelSettings()
+                        }
+                        onTurnOffRequested: {
+                            if (root.aiDenoise)
+                                root.aiDenoise.turnOff()
+                        }
+                    }
+
                     // Crop rotation label (text overlay, not QSG).
                     Rectangle {
                         id: cropAngleBadge
@@ -332,9 +416,9 @@ Item {
                         visible: root.hasImage
                                  && editorInteraction.cropOverlayVisible
                                  && editorInteraction.overlayGeometryValid
-                        x: Math.min(Math.max(0, editorInteraction.rotateHandleItemPos.x + 10),
+                        x: Math.min(Math.max(0, editorInteraction.angleBadgeItemPos.x + 10),
                                     Math.max(0, parent.width - width - 4))
-                        y: Math.min(Math.max(0, editorInteraction.rotateHandleItemPos.y - height * 0.5),
+                        y: Math.min(Math.max(0, editorInteraction.angleBadgeItemPos.y - height * 0.5),
                                     Math.max(0, parent.height - height - 4))
                         width: cropAngleLabel.implicitWidth + 14
                         height: cropAngleLabel.implicitHeight + 10
@@ -409,7 +493,7 @@ Item {
                         enabled: root.viewportInputEnabled
                         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad | PointerDevice.Stylus
                         // HoverHandler owns the platform cursor (Item has no cursorShape).
-                        // BitmapCursor marks the Crop rotate handle: EditorOverlayItem
+                        // BitmapCursor marks the Crop rotate zones: EditorOverlayItem
                         // shows that bitmap cursor, so it is not applied here.
                         // The AI Mask tool draws its own cursor in aiMaskInputOverlay.
                         cursorShape: root.aiMaskOwnsLeftButton
@@ -688,7 +772,7 @@ Item {
                         }
                     }
 
-                    // Phase 5D: TapHandler.gesturePolicy uses DragThreshold so a left-button drag
+                    // The tap handler uses a drag threshold so a left-button drag
                     // (now owned by viewportPanDrag above) cancels the tap instead
                     // of being held as a would-be double-tap. A clean double-click
                     // (two clicks without a drag) still fires onDoubleTapped and
@@ -702,6 +786,10 @@ Item {
                         enabled: root.viewportInputEnabled && !root.maskOwnsLeftButton
                         acceptedButtons: Qt.LeftButton
                         gesturePolicy: TapHandler.DragThreshold
+                        onPressedChanged: {
+                            if (pressed && editorInteraction.cropToolEnabled)
+                                viewportInteractionLayer.forceActiveFocus(Qt.MouseFocusReason)
+                        }
                         onDoubleTapped: function (eventPoint) {
                             editorInteraction.handleDoubleTap(
                                         eventPoint.position.x, eventPoint.position.y)
@@ -789,7 +877,8 @@ Item {
                                 // 1:1 (actual pixels). Pro-editor convention.
                                 editorInteraction.zoomToActualPixels()
                                 event.accepted = true
-                            } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                            } else if (root.cropEditShortcutScope.length > 0
+                                       && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
                                 // Geometry: Enter leaves the panel for Tone.
                                 if (typeof adjustmentStack.returnFromGeometryToTone === "function"
                                         && adjustmentStack.returnFromGeometryToTone()) {
@@ -1015,10 +1104,12 @@ Item {
                 Layout.fillHeight: true
                 theme: root.theme
                 editorSession: root.editorSession
+                editorBehavior: root.editorBehavior
                 interaction: editorInteraction
                 nodeController: historyVersionsRail.nodeController
                 comparison: root.comparison
                 host: root.host
+                aiDenoise: root.aiDenoise
                 controlsEnabled: root.editorEditControlsEnabled
                 expanded: !root.host || root.host.editorAdjustmentStackExpanded !== false
             }
@@ -1038,6 +1129,25 @@ Item {
     // transient Mask mode finishes.
     readonly property bool maskEditScopeActive: !!(root.maskCreation
                                                  && root.maskCreation.maskControlsActive)
+    readonly property string cropEditShortcutScope: ShortcutRegistry.activeCropEditScope(
+        root.visible && root.enabled && root.editorEditControlsEnabled
+        && editorInteraction.cropToolEnabled,
+        root.maskEditScopeActive || root.aiMaskToolActive || root.comparisonActive,
+        root, root.Window.activeFocusItem)
+
+    RegisteredShortcut {
+        commandId: "crop.cycleGuide"
+        activeScope: root.cropEditShortcutScope
+        commandEnabled: !!root.editorBehavior && root.editorBehavior.cropGuideIndex >= 0
+        onActivated: root.editorBehavior.cycleCropGuide()
+    }
+
+    RegisteredShortcut {
+        commandId: "crop.rotateGuide"
+        activeScope: root.cropEditShortcutScope
+        commandEnabled: !!root.editorBehavior && root.editorBehavior.cropGuideOrientation >= 0
+        onActivated: root.editorBehavior.rotateCropGuide()
+    }
 
     RegisteredShortcut {
         objectName: "maskFinishEditShortcut"
@@ -1075,13 +1185,19 @@ Item {
         onActivated: root.comparison.close()
     }
 
+    RegisteredShortcut {
+        objectName: "geometrySwapAspectShortcut"
+        commandId: "geometry.swap_aspect"
+        activeScope: root.cropEditShortcutScope
+        commandEnabled: adjustmentStack.canSwapCropAspect
+        onActivated: adjustmentStack.swapCropAspect()
+    }
+
     // Geometry: Enter / numpad Enter leaves the panel for Tone. Lives on the
     // workspace so it still works when focus is on the right panel.
     Shortcut {
         sequences: [ "Return", "Enter" ]
-        enabled: root.editorEditControlsEnabled
-                 && root.editorSession
-                 && String(root.editorSession.activeAdjustmentPanel || "") === "geometry"
+        enabled: root.cropEditShortcutScope.length > 0
         onActivated: {
             if (typeof adjustmentStack.returnFromGeometryToTone === "function")
                 adjustmentStack.returnFromGeometryToTone()

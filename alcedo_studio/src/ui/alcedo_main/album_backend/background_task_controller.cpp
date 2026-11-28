@@ -326,6 +326,10 @@ auto BackgroundTaskController::KindToString(BackgroundTaskKind kind) -> QString 
       return QStringLiteral("maintenanceApply");
     case BackgroundTaskKind::AgentControl:
       return QStringLiteral("agentControl");
+    case BackgroundTaskKind::MountScan:
+      return QStringLiteral("mountScan");
+    case BackgroundTaskKind::AiDenoiseSwitch:
+      return QStringLiteral("aiDenoiseSwitch");
   }
   return QStringLiteral("unknown");
 }

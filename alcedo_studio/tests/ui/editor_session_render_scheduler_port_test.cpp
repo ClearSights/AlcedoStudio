@@ -21,11 +21,13 @@
 #include <mutex>
 #include <opencv2/core.hpp>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "../support/editor_lease_test_support.hpp"
+#include "../support/test_temp_directory.hpp"
 #include "app/editor_comparison_inputs.hpp"
 #include "app/editor_comparison_types.hpp"
 #include "app/editor_image_render_port.hpp"
@@ -59,6 +61,7 @@
 #include "image/image.hpp"
 #include "image/image_buffer.hpp"
 #include "image/metadata_extractor.hpp"
+#include "image/raster_color_description.hpp"
 #include "renderer/pipeline_scheduler.hpp"
 #include "renderer/pipeline_task.hpp"
 #include "ui/alcedo_main/album_backend/editor_session_mask_asset_port.hpp"
@@ -324,18 +327,28 @@ auto ScheduleImagesAndWait(EditorSessionRenderSchedulerPort& scheduler,
   return result.get();
 }
 
-/// Release the GPU resources of @p scheduler for an export and wait for the release result.
-auto ReleaseForExportAndWait(EditorSessionRenderSchedulerPort& scheduler)
+/// Release the GPU resources of @p scheduler for @p holder and wait for the release result.
+auto ReleaseForHolderAndWait(EditorSessionRenderSchedulerPort& scheduler,
+                             EditorGpuReleaseHolder holder, bool* first = nullptr)
     -> std::optional<EditorGpuResourceRelease> {
-  auto done   = std::make_shared<std::promise<EditorGpuResourceRelease>>();
-  auto result = done->get_future();
-  scheduler.ReleaseGpuResourcesForExport(
-      [done](EditorGpuResourceRelease release) { done->set_value(std::move(release)); });
+  auto       done     = std::make_shared<std::promise<EditorGpuResourceRelease>>();
+  auto       result   = done->get_future();
+  const bool acquired = scheduler.AcquireGpuResourceRelease(
+      holder, [done](EditorGpuResourceRelease release) { done->set_value(std::move(release)); });
+  if (first != nullptr) {
+    *first = acquired;
+  }
   if (result.wait_for(kFrameTimeout) != std::future_status::ready) {
     ADD_FAILURE() << "The GPU resource release did not complete";
     return std::nullopt;
   }
   return result.get();
+}
+
+/// Release the GPU resources of @p scheduler for an export and wait for the release result.
+auto ReleaseForExportAndWait(EditorSessionRenderSchedulerPort& scheduler)
+    -> std::optional<EditorGpuResourceRelease> {
+  return ReleaseForHolderAndWait(scheduler, EditorGpuReleaseHolder::Export);
 }
 
 /// Image job of the bound fixture image 22 / 11 for @p snapshots.
@@ -807,7 +820,7 @@ TEST(EditorSessionRenderSchedulerPortTest, ExportReleaseRefusesFramesAndImageJob
   // No frame created the executor, so it held no GPU memory.
   EXPECT_EQ(release->device_bytes_before, 0u);
   EXPECT_EQ(release->device_bytes_after, 0u);
-  EXPECT_TRUE(scheduler->gpu_resources_released_for_export());
+  EXPECT_TRUE(scheduler->gpu_resources_released());
 
   const auto refused = ScheduleAndWait(*scheduler, MakeRequest(92, 52));
   ASSERT_TRUE(refused.has_value());
@@ -827,9 +840,58 @@ TEST(EditorSessionRenderSchedulerPortTest, ExportReleaseRefusesFramesAndImageJob
   ASSERT_TRUE(scheduler->session_context().has_value());
   EXPECT_EQ(scheduler->session_context()->element_id, 22u);
 
-  scheduler->ResumeGpuResourcesAfterExport();
-  EXPECT_FALSE(scheduler->gpu_resources_released_for_export());
+  EXPECT_TRUE(scheduler->EndGpuResourceRelease(EditorGpuReleaseHolder::Export));
+  EXPECT_FALSE(scheduler->gpu_resources_released());
   const auto resumed = ScheduleAndWait(*scheduler, MakeRequest(93, 52));
+  ASSERT_TRUE(resumed.has_value());
+  // The fixture has no image bytes, so the render fails, but the port no longer refuses it.
+  EXPECT_FALSE(alcedo::IsPresentationSuspendedMessage(resumed->message)) << resumed->message;
+  EXPECT_EQ(executor->GetFrameSink(), &sink);
+}
+
+// An export and semantic generation hold the release together: the editor renders again only
+// after both ended, in either order. Ending a holder that holds nothing changes nothing.
+TEST(EditorSessionRenderSchedulerPortTest, TwoReleaseHoldersKeepFramesRefusedUntilBothEnd) {
+  HeldImage held;
+  auto      scheduler = MakeSchedulerHoldingImage(held);
+  ASSERT_TRUE(held.lease.has_value()) << held.error;
+  RecordingFrameSink sink;
+  scheduler->SetSinkResolver([&sink] { return static_cast<alcedo::IFrameSink*>(&sink); });
+  scheduler->InstallSessionContext(MakeReadyContext(53, 22, 11));
+
+  bool       first = false;
+  const auto release =
+      ReleaseForHolderAndWait(*scheduler, EditorGpuReleaseHolder::SemanticGeneration, &first);
+  ASSERT_TRUE(release.has_value());
+  EXPECT_TRUE(release->success) << release->error;
+  EXPECT_TRUE(first);
+  const auto second = ReleaseForHolderAndWait(*scheduler, EditorGpuReleaseHolder::Export, &first);
+  ASSERT_TRUE(second.has_value());
+  EXPECT_TRUE(second->success) << second->error;
+  // The editor was already released for semantic generation.
+  EXPECT_FALSE(first);
+
+  const auto both = ScheduleAndWait(*scheduler, MakeRequest(94, 53));
+  ASSERT_TRUE(both.has_value());
+  EXPECT_TRUE(alcedo::IsPresentationSuspendedMessage(both->message)) << both->message;
+  EXPECT_NE(both->message.find("export and semantic generation"), std::string::npos)
+      << both->message;
+
+  // The export ends first: semantic generation still holds the GPU.
+  EXPECT_FALSE(scheduler->EndGpuResourceRelease(EditorGpuReleaseHolder::Export));
+  EXPECT_FALSE(scheduler->EndGpuResourceRelease(EditorGpuReleaseHolder::Export));
+  EXPECT_TRUE(scheduler->gpu_resources_released());
+  const auto one = ScheduleAndWait(*scheduler, MakeRequest(95, 53));
+  ASSERT_TRUE(one.has_value());
+  EXPECT_TRUE(alcedo::IsPresentationSuspendedMessage(one->message)) << one->message;
+  EXPECT_EQ(one->message.find("export"), std::string::npos) << one->message;
+  const auto executor = scheduler->interactive_executor();
+  ASSERT_NE(executor, nullptr);
+  EXPECT_EQ(executor->GetFrameSink(), nullptr);
+
+  EXPECT_TRUE(scheduler->EndGpuResourceRelease(EditorGpuReleaseHolder::SemanticGeneration));
+  EXPECT_FALSE(scheduler->gpu_resources_released());
+  const auto resumed = ScheduleAndWait(*scheduler, MakeRequest(96, 53));
   ASSERT_TRUE(resumed.has_value());
   // The fixture has no image bytes, so the render fails, but the port no longer refuses it.
   EXPECT_FALSE(alcedo::IsPresentationSuspendedMessage(resumed->message)) << resumed->message;
@@ -1182,11 +1244,11 @@ TEST(EditorSessionRenderSchedulerPortTest, ShutdownCancelsAndWaitsForTheInFlight
 }
 
 TEST(EditorSessionRenderSchedulerPortTest,
-     GeometryOverlayIntentSetsRotatedUncroppedSourceOnlyForEditorRequests) {
+     GeometryOverlayIntentSetsGeometryEditingSourceOnlyForEditorRequests) {
   auto overlay                         = MakeRequest(91, 5);
   overlay.intent.geometry_overlay_only = true;
   const auto overlay_desc              = MakeEditorRenderDesc(overlay);
-  EXPECT_EQ(overlay_desc.document_geometry_, alcedo::DocumentGeometryUse::RotatedUncroppedSource);
+  EXPECT_EQ(overlay_desc.document_geometry_, alcedo::DocumentGeometryUse::GeometryEditingSource);
   EXPECT_EQ(overlay_desc.frame_metadata_.presentation_request_id, 91u);
 
   const auto closed_desc = MakeEditorRenderDesc(MakeRequest(92, 5));
@@ -1198,7 +1260,7 @@ TEST(EditorSessionRenderSchedulerPortTest,
       std::make_shared<alcedo::PipelineExecutor>(alcedo::ExecutorRole::Interactive);
   editor_task.options_.render_desc_ = overlay_desc;
   EXPECT_EQ(editor_task.MakeApplyRequest().geometry.document_geometry,
-            alcedo::DocumentGeometryUse::RotatedUncroppedSource);
+            alcedo::DocumentGeometryUse::GeometryEditingSource);
 
   // Thumbnail and export descriptions are built by their services from a default RenderDesc.
   for (const auto type : {alcedo::RenderType::THUMBNAIL, alcedo::RenderType::FULL_RES_EXPORT}) {
@@ -1329,7 +1391,7 @@ TEST_F(EditorSessionRenderSchedulerPortGpuTest,
   EXPECT_EQ(export_bytes, release->device_bytes_after);
   EXPECT_EQ(InteractiveCudaBinding(*executor), std::nullopt);
 
-  scheduler_->ResumeGpuResourcesAfterExport();
+  EXPECT_TRUE(scheduler_->EndGpuResourceRelease(EditorGpuReleaseHolder::Export));
   const cv::Mat resumed_pixels = RenderFrame(722);
   ASSERT_EQ(resumed_pixels.size(), retained_pixels.size());
   EXPECT_LT(cv::norm(resumed_pixels, retained_pixels, cv::NORM_INF), 2e-5);
@@ -1342,6 +1404,94 @@ TEST_F(EditorSessionRenderSchedulerPortGpuTest,
   std::printf(
       "editor executor GPU bytes: retained=%zu released=%zu during-export=%zu resumed=%zu\n",
       retained_bytes, release->device_bytes_after, export_bytes, resumed_bytes);
+#endif
+}
+
+TEST(EditorSessionRenderSchedulerPortTest, GeometryPresentationResumesAfterLastGpuReleaseHolder) {
+#ifdef HAVE_CUDA
+  try {
+    (void)alcedo::ResolveAcceleratorBackend(alcedo::AcceleratorBackendPreference::CUDA);
+  } catch (const std::exception& ex) {
+    GTEST_SKIP() << "No CUDA device available: " << ex.what();
+  }
+  const auto png = std::filesystem::path(TEST_IMG_PATH).parent_path() / "raster" / "srgb_chunk.png";
+  std::ifstream stream(png, std::ios::binary);
+  ASSERT_TRUE(stream.is_open());
+  std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>(stream),
+                                  std::istreambuf_iterator<char>()};
+  ASSERT_FALSE(bytes.empty());
+  const auto source_color =
+      alcedo::ResolveRasterColorDescription(std::as_bytes(std::span(bytes)),
+                                            alcedo::RasterFileKind::Png);
+
+  alcedo::test::TestTempDirectory temp_dir;
+  alcedo::ProjectService project(temp_dir / "project.db", temp_dir / "project.json");
+  auto service = std::make_shared<alcedo::PipelineMgmtService>(
+      project.GetStorage(), alcedo::AcceleratorBackendPreference::CUDA);
+  auto held = HoldImage(
+      22, EditorSessionPipelineMappers{
+              [service] { return service; },
+              [&source_color](sl_element_id_t id) {
+                return alcedo::test::MakeInMemoryEditorLease(
+                    id, alcedo::CreateDefaultRasterPipelineDocument(source_color));
+              }});
+  ASSERT_TRUE(held.lease.has_value()) << held.error;
+  auto& working  = *held.lease->document_;
+  auto& geometry = working.Document().Geometry();
+  geometry.ApplyUpdate({.rotation_degrees = 6.0f, .vertical = 35.0, .scale = 85.0});
+  (void)working.PublishPreview();
+  HostPixelFrameSink sink;
+  auto               scheduler = std::make_shared<EditorSessionRenderSchedulerPort>();
+  scheduler->SetPipelinePort(held.pipeline_port);
+  scheduler->SetSinkResolver([&sink] { return static_cast<alcedo::IFrameSink*>(&sink); });
+  constexpr std::uint64_t epoch   = 54;
+  auto                    context = MakeReadyContext(epoch, 22, 11);
+  context.image->image_path_ = png;
+  context.image->image_type_ = alcedo::ImageType::PNG;
+  context.input = std::make_shared<alcedo::ImageBuffer>(std::move(bytes));
+  scheduler->InstallSessionContext(std::move(context));
+  auto request                         = MakeRequest(723, epoch);
+  request.intent.geometry_overlay_only = true;
+  const auto initial                   = ScheduleAndWait(*scheduler, request);
+  ASSERT_TRUE(initial && initial->success) << (initial ? initial->message : "rejected");
+  const auto initial_pixels = sink.pixels.clone();
+  ASSERT_FALSE(initial_pixels.empty());
+  const auto executor = scheduler->interactive_executor();
+  ASSERT_NE(executor, nullptr);
+  auto* renderer = executor->DebugCudaRenderer();
+  ASSERT_NE(renderer, nullptr);
+  ASSERT_TRUE(renderer->PresentedFrameGeometry().has_value());
+  const auto initial_map = renderer->PresentedFrameGeometry()->ReferenceToRenderMap();
+  EXPECT_NE(initial_map.m[7], 0.0);
+  const auto device    = renderer->DebugDeviceIdentity();
+  const auto presented = sink.ready_count();
+
+  const auto exported  = ReleaseForExportAndWait(*scheduler);
+  ASSERT_TRUE(exported && exported->success);
+  const auto semantic =
+      ReleaseForHolderAndWait(*scheduler, EditorGpuReleaseHolder::SemanticGeneration);
+  ASSERT_TRUE(semantic && semantic->success);
+  EXPECT_FALSE(scheduler->EndGpuResourceRelease(EditorGpuReleaseHolder::Export));
+  ++request.request_id;
+  const auto blocked = ScheduleAndWait(*scheduler, request);
+  ASSERT_TRUE(blocked.has_value());
+  EXPECT_FALSE(blocked->success);
+  EXPECT_TRUE(alcedo::IsPresentationSuspendedMessage(blocked->message)) << blocked->message;
+  EXPECT_EQ(sink.ready_count(), presented);
+
+  EXPECT_TRUE(scheduler->EndGpuResourceRelease(EditorGpuReleaseHolder::SemanticGeneration));
+  ++request.request_id;
+  const auto resumed = ScheduleAndWait(*scheduler, request);
+  ASSERT_TRUE(resumed && resumed->success) << (resumed ? resumed->message : "rejected");
+  EXPECT_EQ(sink.ready_count(), presented + 1);
+  ASSERT_EQ(sink.pixels.size(), initial_pixels.size());
+  EXPECT_LT(cv::norm(sink.pixels, initial_pixels, cv::NORM_INF), 2e-5);
+  ASSERT_EQ(executor->DebugCudaRenderer(), renderer);
+  EXPECT_EQ(renderer->DebugDeviceIdentity(), device);
+  ASSERT_TRUE(renderer->PresentedFrameGeometry().has_value());
+  EXPECT_EQ(renderer->PresentedFrameGeometry()->ReferenceToRenderMap().m, initial_map.m);
+#else
+  GTEST_SKIP() << "CUDA backend is not compiled";
 #endif
 }
 
@@ -2113,7 +2263,7 @@ TEST_F(EditorSessionRenderSchedulerPortGpuTest,
                    .has_value());
   EXPECT_TRUE(alcedo::IsPresentationSuspendedMessage(error)) << error;
 
-  scheduler_->ResumeGpuResourcesAfterExport();
+  EXPECT_TRUE(scheduler_->EndGpuResourceRelease(EditorGpuReleaseHolder::Export));
   const auto failed = ScheduleMaskCoverageAndWait(*scheduler_, UniformCandidateRequest(922, 50));
   ASSERT_TRUE(failed.has_value());
   EXPECT_EQ(failed->status, alcedo::EditorMaskCoverageJobStatus::Failed);

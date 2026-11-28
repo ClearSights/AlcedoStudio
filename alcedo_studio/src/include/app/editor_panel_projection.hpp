@@ -89,6 +89,8 @@ struct EditorPanelGradeWhiteBalanceValue {
 struct EditorPanelRawDecodeValue {
   std::string method                  = "default";
   bool        highlights_reconstruct  = true;
+  /// The AI Denoise switch (integration plan, DN7). `method` keeps the stored demosaic method.
+  bool        ai_denoise              = false;
 };
 
 struct EditorPanelOdtValue {
@@ -131,8 +133,8 @@ struct EditorPanelInputProfileValue {
 /// has no camera profile. `embedded_default` is true when the import profile is the embedded
 /// profile of a DNG file (the default entry reads "Embedded", else "Built-in"). `has_tone_curve`
 /// is true when the bound profile has a `ProfileToneCurve`, and `profile_tone` is the stored
-/// switch of the profile tone stage (dcp_profile_tone_curve_study.md, section 6.4); both are
-/// false without a reference.
+/// Tone Curve switch (dcp_profile_tone_curve_study.md, section 11); both are false without a
+/// reference.
 struct EditorPanelCameraProfileFileValue {
   bool        raster           = false;
   bool        embedded_default = false;
@@ -150,10 +152,13 @@ struct EditorPanelFilmFormatValue {
 };
 
 struct EditorPanelGeometryValue {
+  std::uint32_t    document_format_version = 0;
   NormalizedRect  crop_rect{};
   float           rotation_degrees = 0.0f;
   std::string     aspect_preset;
   CropAspectRatio aspect_ratio{};
+  FrameOrientation orientation = FrameOrientation::Identity;
+  bool            use_projective_crop = false;
 };
 
 using EditorPanelFieldValue =
@@ -162,7 +167,7 @@ using EditorPanelFieldValue =
                  EditorPanelColorTempValue, EditorPanelRawDecodeValue, EditorPanelOdtValue,
                  EditorPanelLensValue, EditorPanelGeometryValue, EditorPanelGradeWhiteBalanceValue,
                  EditorPanelInputProfileValue, EditorPanelFilmFormatValue,
-                 EditorPanelCameraProfileFileValue>;
+                 EditorPanelCameraProfileFileValue, ImageGeometryParams>;
 
 /**
  * @brief One panel field copied from a Graph Node Model.

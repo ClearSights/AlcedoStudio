@@ -122,14 +122,17 @@ class EditorSessionController final : public QObject, public IEditorAdjustmentSu
   Q_PROPERTY(QString exifIsoText READ exif_iso_text NOTIFY ImageExifChanged)
   Q_PROPERTY(QString exifApertureText READ exif_aperture_text NOTIFY ImageExifChanged)
   Q_PROPERTY(QString exifFocalText READ exif_focal_text NOTIFY ImageExifChanged)
-  /// RAW lens identity for the Lens Calibration auto-detect control. Empty when
-  /// the image EXIF carries no lens maker/model. Same lifetime as exifLineText.
-  Q_PROPERTY(QString exifLensMake READ exif_lens_make NOTIFY ImageExifChanged)
-  Q_PROPERTY(QString exifLensModel READ exif_lens_model NOTIFY ImageExifChanged)
+  /// Lensfun profile that Lens Calibration Auto uses for the image, for the auto-detect control.
+  /// Empty when no profile matches the image lens. Same lifetime as exifLineText.
+  Q_PROPERTY(QString autoLensMake READ auto_lens_make NOTIFY ImageExifChanged)
+  Q_PROPERTY(QString autoLensModel READ auto_lens_model NOTIFY ImageExifChanged)
   /// Camera identity of the image RAW color context, for the DCP match of the Camera Profile
   /// section. Empty for an image without one (a raster image). Same lifetime as exifLineText.
   Q_PROPERTY(QString cameraMake READ camera_make NOTIFY ImageExifChanged)
   Q_PROPERTY(QString cameraModel READ camera_model NOTIFY ImageExifChanged)
+  /// File name of the open image, the name that the Library rows show. Empty without an image.
+  /// Same lifetime as exifLineText.
+  Q_PROPERTY(QString imageFileName READ image_file_name NOTIFY ImageExifChanged)
   // Left tool rail page: empty string = collapsed; "history", "versions", "nodes",
   // "maskgroups", or "luts" (LUT browser) = expanded. Survives workspace round-trips within the
   // process (not persisted across application restart).
@@ -154,6 +157,14 @@ class EditorSessionController final : public QObject, public IEditorAdjustmentSu
   // Aggregate coordinator diagnostics (reason, replace/cancel counts, last
   // rejection, last submitted role). Never includes pipeline task pointers.
   Q_PROPERTY(QVariantMap renderDiagnostics READ render_diagnostics NOTIFY RenderDiagnosticsChanged)
+  // AI Denoise integration plan, DN7: the model error of the last frame of the open photo,
+  // {kind, text} with kind model_not_installed, device_too_slow, run_failed, or
+  // sensor_not_supported; empty after a ready frame. The viewport error card reads it.
+  Q_PROPERTY(QVariantMap aiDenoiseError READ ai_denoise_error NOTIFY AiDenoiseErrorChanged)
+  // AI Denoise integration plan, DN14: the step of the render of the open photo that reads the
+  // RAW file or runs the model (RenderProgressToVariant); empty when no such render runs. The
+  // viewport pill and bar read it.
+  Q_PROPERTY(QVariantMap renderProgress READ render_progress NOTIFY RenderProgressChanged)
   /// Phase 6C-7: read-only field-value snapshot for panel loading. Keys are
   /// stable field identifiers (e.g. "exposure", "contrast"); values are the
   /// parsed JSON params. Published after open, checkout, undo, redo, recovery,
@@ -218,10 +229,11 @@ class EditorSessionController final : public QObject, public IEditorAdjustmentSu
   [[nodiscard]] QString    exif_iso_text() const { return exif_iso_text_; }
   [[nodiscard]] QString    exif_aperture_text() const { return exif_aperture_text_; }
   [[nodiscard]] QString    exif_focal_text() const { return exif_focal_text_; }
-  [[nodiscard]] QString    exif_lens_make() const { return exif_lens_make_; }
-  [[nodiscard]] QString    exif_lens_model() const { return exif_lens_model_; }
+  [[nodiscard]] QString    auto_lens_make() const { return auto_lens_make_; }
+  [[nodiscard]] QString    auto_lens_model() const { return auto_lens_model_; }
   [[nodiscard]] QString    camera_make() const { return camera_make_; }
   [[nodiscard]] QString    camera_model() const { return camera_model_; }
+  [[nodiscard]] QString    image_file_name() const { return image_file_name_; }
   [[nodiscard]] QString    editor_tool_panel_page() const { return editor_tool_panel_page_; }
   [[nodiscard]] qulonglong session_generation() const;
   [[nodiscard]] qulonglong history_revision() const;
@@ -244,6 +256,8 @@ class EditorSessionController final : public QObject, public IEditorAdjustmentSu
   [[nodiscard]] QString     last_error() const;
   [[nodiscard]] double      first_frame_time_ms() const;
   [[nodiscard]] QVariantMap render_diagnostics() const;
+  [[nodiscard]] QVariantMap ai_denoise_error() const { return ai_denoise_error_; }
+  [[nodiscard]] QVariantMap render_progress() const { return render_progress_; }
   // Phase 7A R4: typed result of the last history/Version operation, owned by
   // EditorHistoryOperationPublisher (not ad-hoc controller fields).
   [[nodiscard]] QString     last_history_message() const {
@@ -263,6 +277,8 @@ class EditorSessionController final : public QObject, public IEditorAdjustmentSu
   // parameters or history were updated. These are user writes: they are refused while an
   // automation agent holds control (InteractionPolicyController::canChangeStateAsUser).
   Q_INVOKABLE bool   submitPatch(QString fieldKey, QString paramsJson, bool settled) override;
+  /// Submit a named geometry command as one settled edit. An empty result means it was queued.
+  Q_INVOKABLE QString submitGeometryCommand(const QString& command);
   auto               submitWrite(QString fieldKey, alcedo::EditorParameterWrite write, bool settled)
       -> bool override;
   /**
@@ -361,6 +377,15 @@ class EditorSessionController final : public QObject, public IEditorAdjustmentSu
       -> alcedo::EditorSessionResult;
   /// Route deletion-only metadata through the backend; rejects when no session is available.
   auto SubmitSetColorGradeDeletionProtected(const alcedo::NodeId& node_id, bool deletion_protected)
+      -> alcedo::EditorSessionResult;
+  /// Route one show/hide change through the backend; a change renders. Rejects while an agent
+  /// holds control.
+  auto SubmitSetColorGradeEnabled(const alcedo::NodeId& node_id, bool enabled)
+      -> alcedo::EditorSessionResult;
+  /// The show/hide change of SubmitSetColorGradeEnabled for the agent commands: the same
+  /// backend command, without the agent control refusal of the user adapters. Its operation_id
+  /// identifies the command.
+  auto RequestSetColorGradeEnabled(const alcedo::NodeId& node_id, bool enabled)
       -> alcedo::EditorSessionResult;
   /** Route one net topology delta through the active session backend. */
   auto SubmitNodeGraphTopologyEdit(const alcedo::NodeGraphTopologyChange& change)
@@ -473,6 +498,8 @@ class EditorSessionController final : public QObject, public IEditorAdjustmentSu
   // Returns null when unbound or the object is not an EditorViewportItem.
   // Callers must re-resolve after PresentationBindingChanged / StateChanged.
   [[nodiscard]] auto presentation_frame_sink() const -> alcedo::IFrameSink*;
+  /// Full reference extent from the active viewport or headless presentation sink.
+  [[nodiscard]] auto PresentedSourceExtent() const -> alcedo::Extent2D;
   /// Coverage channel of the bound viewport (SM8.5), or null when unbound or headless. Same
   /// re-resolution rule as @ref presentation_frame_sink.
   [[nodiscard]] auto presentation_mask_coverage_sink() const -> alcedo::IMaskCoverageSink*;
@@ -498,6 +525,8 @@ class EditorSessionController final : public QObject, public IEditorAdjustmentSu
   void HistoryChanged();
   void RenderBusyChanged();
   void RenderDiagnosticsChanged();
+  void AiDenoiseErrorChanged();
+  void RenderProgressChanged();
   // Phase 6C-7: emitted when the backend adjustment snapshot is published.
   void AdjustmentSnapshotChanged();
   void ActionAvailabilityChanged();
@@ -518,6 +547,8 @@ class EditorSessionController final : public QObject, public IEditorAdjustmentSu
   /// Every result the session publishes, on the controller thread, before the change
   /// notification that the same publication queues.
   void SessionResultObserved(const alcedo::EditorSessionResult& result);
+  /// The Geometry panel can reload its accepted fields and display this rejection.
+  void GeometryAdjustmentRejected(const QString& message);
 
  private:
   void                     LoadFilmstripUiPrefs();
@@ -536,6 +567,11 @@ class EditorSessionController final : public QObject, public IEditorAdjustmentSu
   void                     ApplyOpenLocal(uint elementId, uint imageId);
   void                     ApplyCloseLocal();
   void                     SyncViewportIdentity();
+  void                     SetPresentationImageIdentity(qulonglong image_id, qulonglong epoch);
+  /// Publish the AI Denoise error of the backend when it changed (DN7).
+  void                     SyncAiDenoiseError();
+  /// Publish renderProgress from the backend when it changed (DN14).
+  void                     SyncRenderProgress();
   void                     SyncViewportDisplayConfig();
   void                     SyncAlbumHdrFlagFromSnapshot();
   /// Show the open photo's edit state (head commit time and name of the active Version) on
@@ -592,9 +628,10 @@ class EditorSessionController final : public QObject, public IEditorAdjustmentSu
   // Local mirror when no backend is injected (legacy shell tests).
   bool                            active_                    = false;
   uint                            element_id_                = 0;
-  /// Explicit source refresh requested by import. Minimal target IDs, owned until the current
-  /// navigation completes; no document or image data is captured.
+  /// A source change to apply when the same image becomes interactive.
   std::optional<std::pair<uint, uint>> source_reload_pending_;
+  /// Keep the next presentation identity while the session owner processes the reload.
+  std::uint64_t                   source_reload_operation_id_ = 0;
   uint                            image_id_                  = 0;
   uint                            last_element_id_           = 0;
   uint                            last_image_id_             = 0;
@@ -642,10 +679,14 @@ class EditorSessionController final : public QObject, public IEditorAdjustmentSu
   QString                 exif_iso_text_      = QString::fromUtf8("\xE2\x80\x94");
   QString                 exif_aperture_text_ = QString::fromUtf8("\xE2\x80\x94");
   QString                 exif_focal_text_    = QString::fromUtf8("\xE2\x80\x94");
-  QString                 exif_lens_make_;
-  QString                 exif_lens_model_;
+  QString                 auto_lens_make_;
+  /// The last published AI Denoise error, for the change signal of the property.
+  QVariantMap             ai_denoise_error_;
+  QVariantMap             render_progress_;
+  QString                 auto_lens_model_;
   QString                 camera_make_;
   QString                 camera_model_;
+  QString                 image_file_name_;
   QPointer<QObject>       presentation_viewport_;
   // Set once by BindHeadlessPresentationSink before the first render; read by render workers.
   alcedo::IFrameSink*     headless_presentation_sink_ = nullptr;

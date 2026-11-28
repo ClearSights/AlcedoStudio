@@ -4,13 +4,16 @@
 
 #include "edit/graph/pipeline_document.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <functional>
 #include <limits>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "color/color_encoding_catalog.hpp"
@@ -68,16 +71,69 @@ void ValidateFiniteNumbers(const nlohmann::json& value, const std::string& path)
   }
 }
 
-void ValidateDocumentShape(const nlohmann::json& json) {
+/// Read the stored revision before decoding any fields that depend on it.
+auto ReadDocumentFormatVersion(const nlohmann::json&        json,
+                               std::optional<std::uint32_t> declared_format_version)
+    -> std::uint32_t {
   if (!json.is_object()) {
     throw std::runtime_error("Pipeline document must be an object");
   }
-  if (!json.contains("format_version") || !json["format_version"].is_number_integer() ||
-      json["format_version"].get<std::uint32_t>() != kPipelineDocumentFormatVersion) {
+  const auto version = json.find("format_version");
+  if (version == json.end() || !version->is_number_integer()) {
     throw std::runtime_error("Unsupported pipeline document format_version");
   }
+  const auto format_version = version->get<std::uint64_t>();
+  if (declared_format_version.has_value() && format_version != *declared_format_version) {
+    throw std::runtime_error(
+        "Nested pipeline document format_version does not match the enclosing record");
+  }
+  if (!IsSupportedPipelineDocumentFormatVersion(format_version)) {
+    throw std::runtime_error("Unsupported pipeline document format_version");
+  }
+  return static_cast<std::uint32_t>(format_version);
+}
+
+/// Decode geometry with the field rules of the stored document revision.
+auto ReadDocumentGeometry(const nlohmann::json& json, std::uint32_t format_version)
+    -> ImageGeometryModel {
+  switch (format_version) {
+    case kCropRotateDocumentFormatVersion:
+    case kOrientationDocumentFormatVersion:
+    case kEffectiveCropAspectDocumentFormatVersion:
+    case kOriginalCropDocumentFormatVersion:
+      return ImageGeometryModel::FromJson(json, false);
+    case kManualTransformDocumentFormatVersion:
+      return ImageGeometryModel::FromJson(json);
+    default:
+      throw std::runtime_error("Unsupported pipeline document geometry format_version");
+  }
+}
+
+void ValidateDocumentShape(const nlohmann::json& json, std::uint32_t format_version) {
   if (!json.contains("geometry") || !json["geometry"].is_object()) {
     throw std::runtime_error("Pipeline document is missing an object geometry");
+  }
+  const auto& geometry = json.at("geometry");
+  const auto  preset   = geometry.find("aspect_preset");
+  if (format_version < kOriginalCropDocumentFormatVersion && preset != geometry.end() &&
+      *preset == ImageGeometryModel::kOriginalAspectPreset) {
+    throw std::runtime_error("Original crop requires a newer pipeline document revision");
+  }
+  if (format_version >= kEffectiveCropAspectDocumentFormatVersion) {
+    const auto ratio = geometry.find("aspect_ratio");
+    if (ratio == geometry.end() || !ratio->is_array() || ratio->size() != 2 ||
+        !std::all_of(ratio->begin(), ratio->end(), [](const auto& side) {
+          return side.is_number() && std::isfinite(side.template get<float>()) &&
+                 side.template get<float>() > 0.0f;
+        })) {
+      throw std::runtime_error("Invalid pipeline document crop aspect ratio");
+    }
+  }
+  const auto orientation     = geometry.find("orientation");
+  const bool has_orientation = orientation != json.at("geometry").end();
+  if ((format_version >= kOrientationDocumentFormatVersion) != has_orientation ||
+      (has_orientation && !orientation->is_string())) {
+    throw std::runtime_error("Invalid pipeline document orientation for format_version");
   }
   if (!json.contains("nodes") || !json["nodes"].is_array()) {
     throw std::runtime_error("Pipeline document is missing a nodes array");
@@ -172,18 +228,26 @@ void ValidateDocumentShape(const nlohmann::json& json) {
   ValidateFiniteNumbers(json, "document");
 }
 
-void ApplyDefaultPipelineLook(ColorGradeNodeModel& grade) {
+void ApplyRawImportLook(ColorGradeNodeModel& grade, const RawImportLook& look) {
   auto*       exposure   = grade.FindAdjustmentByType(type_ids::Exposure());
-  auto* saturation = grade.FindAdjustmentByType(type_ids::Saturation());
+  auto*       saturation = grade.FindAdjustmentByType(type_ids::Saturation());
   auto*       curve      = dynamic_cast<CurveModel*>(grade.FindAdjustmentByType(type_ids::Curve()));
-  const auto* preset     = FindToneCurvePreset(kDefaultPipelineToneCurvePresetId);
+  const auto* preset     = FindToneCurvePreset(look.tone_curve_preset_id);
   if (exposure == nullptr || saturation == nullptr || curve == nullptr || preset == nullptr) {
     throw std::logic_error("Default Color Grade is missing exposure, saturation, or curve");
   }
-  exposure->LoadJson({{"exposure_ev", kDefaultPipelineExposureEv}});
-  saturation->LoadJson({{"saturation", kDefaultPipelineSaturation}});
-  // The Film-like curve carries the contrast of the look; the Contrast slider stays at 0.
+  exposure->LoadJson({{"exposure_ev", look.exposure_ev}});
+  saturation->LoadJson({{"saturation", look.saturation}});
+  // The curve carries the contrast of the look; the Contrast slider stays at 0.
   curve->SetPoints(preset->PointList());
+}
+
+constexpr std::array<std::string_view, 7> kRawImportOpenDrtLookPresets = {
+    "standard", "arriba", "sylvan", "colorful", "aery", "dystopic", "umbra",
+};
+
+auto InClosedRange(float value, float min, float max) -> bool {
+  return std::isfinite(value) && value >= min && value <= max;
 }
 
 }  // namespace
@@ -341,21 +405,52 @@ auto PipelineDocument::ToJson() const -> nlohmann::json {
                      {"to", nlohmann::json::array({std::string{edge.to_node.Value()},
                                                    std::string{edge.to_port.Value()}})}});
   }
-  return {{"format_version", format_version_},
-          {"geometry", geometry_.ToJson()},
-          {"next_color_grade_name_number", next_color_grade_name_number_},
-          {"default_grade_id", default_grade_id_.Empty() ? nlohmann::json(nullptr)
-                                                        : nlohmann::json(default_grade_id_.Value())},
-          {"nodes", std::move(nodes)},
-          {"edges", std::move(edges)}};
+  const auto format_version = FormatVersion();
+  return {
+      {"format_version", format_version},
+      {"geometry", geometry_.ToJson(format_version >= kOrientationDocumentFormatVersion,
+                                    format_version >= kManualTransformDocumentFormatVersion)},
+      {"next_color_grade_name_number", next_color_grade_name_number_},
+      {"default_grade_id", default_grade_id_.Empty() ? nlohmann::json(nullptr)
+                                                     : nlohmann::json(default_grade_id_.Value())},
+      {"nodes", std::move(nodes)},
+      {"edges", std::move(edges)}};
 }
 
-auto PipelineDocument::FromJson(const nlohmann::json& json) -> PipelineDocument {
-  ValidateDocumentShape(json);
+void PipelineDocument::ApplyGeometryUpdate(ImageGeometryUpdate update,
+                                           std::optional<Extent2D> source,
+                                           std::optional<NormalizedRect> requested_crop) {
+  const auto revision = update.document_format_version;
+  if (revision &&
+      (!IsSupportedPipelineDocumentFormatVersion(*revision) ||
+       (*revision == kCropRotateDocumentFormatVersion &&
+        update.orientation.value_or(geometry_.Orientation()) != FrameOrientation::Identity))) {
+    throw std::invalid_argument("Invalid document revision for geometry update");
+  }
+  const auto& preset = update.aspect_preset ? *update.aspect_preset : geometry_.AspectPreset();
+  if (preset == ImageGeometryModel::kOriginalAspectPreset &&
+      revision.value_or(FormatVersion()) < kOriginalCropDocumentFormatVersion) {
+    throw std::invalid_argument("Original crop requires a newer pipeline document revision");
+  }
+  if (source) {
+    geometry_.ApplyResolvedUpdate(update, *source, requested_crop);
+  } else {
+    geometry_.ApplyUpdate(update);
+  }
+  if (revision) {
+    format_version_ = *revision;
+  }
+}
+
+auto PipelineDocument::FromJson(const nlohmann::json&        json,
+                                std::optional<std::uint32_t> declared_format_version)
+    -> PipelineDocument {
+  const auto format_version = ReadDocumentFormatVersion(json, declared_format_version);
+  ValidateDocumentShape(json, format_version);
   PipelineDocument document;
-  document.format_version_ = kPipelineDocumentFormatVersion;
+  document.format_version_ = format_version;
   document.SetNextColorGradeNameNumber(json["next_color_grade_name_number"].get<std::uint64_t>());
-  document.geometry_ = ImageGeometryModel::FromJson(json["geometry"]);
+  document.geometry_ = ReadDocumentGeometry(json.at("geometry"), format_version);
   for (const auto& node_json : json["nodes"]) {
     document.graph_.AddNode(NodeFromJson(node_json));
   }
@@ -475,16 +570,56 @@ auto CreateDefaultRasterPipelineDocument(const RasterColorDescription& source_co
   return document;
 }
 
+auto RawImportOpenDrtLookPresets() -> std::span<const std::string_view> {
+  return kRawImportOpenDrtLookPresets;
+}
+
+auto DescribeRawImportLookError(const RawImportLook& look) -> std::string {
+  if (!InClosedRange(look.exposure_ev, kRawImportLookMinExposureEv, kRawImportLookMaxExposureEv)) {
+    return "RAW import look exposure must be in [-10, 10] EV";
+  }
+  if (!InClosedRange(look.saturation, kRawImportLookMinSaturation, kRawImportLookMaxSaturation)) {
+    return "RAW import look saturation must be in [0, 2]";
+  }
+  if (FindToneCurvePreset(look.tone_curve_preset_id) == nullptr) {
+    return "RAW import look names an unknown Tone Curve preset: " + look.tone_curve_preset_id;
+  }
+  if (look.drt_method != DrtMethod::Aces20 && look.drt_method != DrtMethod::OpenDrt) {
+    return "RAW import look DRT method must be ACES 2.0 or OpenDRT";
+  }
+  if (std::ranges::find(kRawImportOpenDrtLookPresets, look.open_drt_look_preset) ==
+      kRawImportOpenDrtLookPresets.end()) {
+    return "RAW import look names an unknown OpenDRT look preset: " + look.open_drt_look_preset;
+  }
+  return {};
+}
+
 auto CreateDefaultPipelineDocument() -> PipelineDocument {
+  return CreateDefaultPipelineDocument(RawImportLook{});
+}
+
+auto CreateDefaultPipelineDocument(const RawImportLook& look) -> PipelineDocument {
+  if (const auto error = DescribeRawImportLookError(look); !error.empty()) {
+    throw std::invalid_argument(error);
+  }
   PipelineDocument document;
-  document.Graph().AddNode(std::make_unique<DevelopNodeModel>(NodeId{"develop"}));
+  auto             develop         = std::make_unique<DevelopNodeModel>(NodeId{"develop"});
+  auto             develop_payload = develop->Params().Params();
+  develop_payload.lens_enabled     = look.lens_correction;
+  develop->Params().ReplaceParams(std::move(develop_payload));
+  document.Graph().AddNode(std::move(develop));
   auto grade = ColorGradeNodeModel::MakeDefault(NodeId{"grade.primary"});
   grade->SetDisplayName(DefaultColorGradeDisplayName(1));
   grade->SetDeletionProtected(true);
-  ApplyDefaultPipelineLook(*grade);
+  ApplyRawImportLook(*grade, look);
   document.Graph().AddNode(std::move(grade));
   document.SetDefaultGradeId(NodeId{"grade.primary"});
-  document.Graph().AddNode(DrtNodeModel::MakeDefault(NodeId{"drt"}));
+  auto drt                = DrtNodeModel::MakeDefault(NodeId{"drt"});
+  auto drt_payload        = drt->Params().Params();
+  drt_payload.method      = look.drt_method;
+  drt_payload.look_preset = look.open_drt_look_preset;
+  drt->Params().ReplaceParams(std::move(drt_payload));
+  document.Graph().AddNode(std::move(drt));
   document.Graph().Connect(NodeId{"develop"}, PortId{"image"}, NodeId{"grade.primary"},
                            PortId{"image"});
   document.Graph().Connect(NodeId{"grade.primary"}, PortId{"image"}, NodeId{"drt"}, PortId{"image"});
@@ -569,6 +704,7 @@ auto DocumentRevisionFingerprint(const PipelineDocument& document) -> std::uint6
 
 auto ClonePipelineDocument(const PipelineDocument& src) -> PipelineDocument {
   auto        clone          = PipelineDocument::FromJson(src.ToJson());
+  clone.UseFormatOfHistoryRoot(src);
   // JSON carries only the DNG profile fingerprint. Keep the profile the source has bound, so a
   // clone renders like its source without another read of the source file.
   const auto* source_develop = src.Develop();

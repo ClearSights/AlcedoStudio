@@ -5,6 +5,7 @@
 #include "ui/alcedo_main/album_backend/editor_session_controller.hpp"
 
 #include <QSettings>
+#include <QStringList>
 #include <QThread>
 #include <QTimer>
 #include <QtGlobal>
@@ -21,6 +22,8 @@
 #include "app/editor_session_service.hpp"
 #include "app/version_name_rules.hpp"
 #include "edit/frame_presentation_types.hpp"
+#include "edit/input/ai_denoise_error.hpp"
+#include "edit/runtime/render_progress.hpp"
 #include "edit/operators/utils/color_utils.hpp"
 #include "type/hash_type.hpp"
 #include "ui/alcedo_main/album_backend/album_catalog.hpp"
@@ -46,6 +49,63 @@ constexpr auto   kActiveAdjustmentPanelKey       = "editor/activeAdjustmentPanel
 constexpr double kFilmstripExpandedHeightMin     = 168.0;
 constexpr double kFilmstripExpandedHeightMax     = 4096.0;
 constexpr double kFilmstripExpandedHeightDefault = 168.0;
+
+auto RenderStepToken(alcedo::RenderStep step) -> QString {
+  switch (step) {
+    case alcedo::RenderStep::ReadRaw:
+      return QStringLiteral("read_raw");
+    case alcedo::RenderStep::AiDenoise:
+      return QStringLiteral("ai_denoise");
+    case alcedo::RenderStep::Develop:
+      return QStringLiteral("develop");
+  }
+  return {};
+}
+
+auto DevelopGroupToken(alcedo::DevelopGroup group) -> QString {
+  switch (group) {
+    case alcedo::DevelopGroup::Sensor:
+      return QStringLiteral("sensor");
+    case alcedo::DevelopGroup::LensAndGeometry:
+      return QStringLiteral("lens_and_geometry");
+    case alcedo::DevelopGroup::Color:
+      return QStringLiteral("color");
+    case alcedo::DevelopGroup::ColorGrade:
+      return QStringLiteral("color_grade");
+    case alcedo::DevelopGroup::Display:
+      return QStringLiteral("display");
+  }
+  return {};
+}
+
+/// The QML form of the render progress (DN14): `steps` (the tokens of the steps of the render, in
+/// order), `step`, `completed`, `total`, and for `develop` `group`, `gradeIndex`, `gradeCount`.
+/// Empty without a progress.
+auto RenderProgressToVariant(const std::optional<alcedo::RenderProgress>& progress)
+    -> QVariantMap {
+  QVariantMap out;
+  if (!progress.has_value()) {
+    return out;
+  }
+  QStringList steps;
+  if (progress->read_raw) {
+    steps.append(RenderStepToken(alcedo::RenderStep::ReadRaw));
+  }
+  if (progress->ai_denoise) {
+    steps.append(RenderStepToken(alcedo::RenderStep::AiDenoise));
+  }
+  steps.append(RenderStepToken(alcedo::RenderStep::Develop));
+  out.insert(QStringLiteral("steps"), steps);
+  out.insert(QStringLiteral("step"), RenderStepToken(progress->step));
+  out.insert(QStringLiteral("completed"), progress->completed);
+  out.insert(QStringLiteral("total"), progress->total);
+  if (progress->step == alcedo::RenderStep::Develop) {
+    out.insert(QStringLiteral("group"), DevelopGroupToken(progress->group));
+    out.insert(QStringLiteral("gradeIndex"), progress->grade_index);
+    out.insert(QStringLiteral("gradeCount"), progress->grade_count);
+  }
+  return out;
+}
 
 }  // namespace
 
@@ -189,6 +249,8 @@ void EditorSessionController::SetSessionBackend(alcedo::IEditorSessionBackend* s
     session_backend_->SetActionAvailabilityObserver({});
   }
   session_backend_ = session_backend;
+  source_reload_pending_.reset();
+  source_reload_operation_id_ = 0;
   if (session_backend_) {
     session_backend_->SetGeometryOverlayActive(active_adjustment_panel_ ==
                                                QLatin1String("geometry"));
@@ -351,6 +413,8 @@ void EditorSessionController::OnBackendChanged() {
   }
   SyncIdentityFromBackend();
   SyncViewportIdentity();
+  SyncAiDenoiseError();
+  SyncRenderProgress();
   ApplyActionAvailability();
 
   const auto state = session_state();
@@ -426,7 +490,34 @@ void EditorSessionController::OnBackendChanged() {
   }
 }
 
+void EditorSessionController::SyncAiDenoiseError() {
+  QVariantMap error;
+  if (const auto current = session_backend_ ? session_backend_->ai_denoise_error() : std::nullopt;
+      current.has_value()) {
+    const auto kind = alcedo::AiDenoiseErrorKindToken(current->kind);
+    error.insert(QStringLiteral("kind"),
+                 QString::fromUtf8(kind.data(), static_cast<qsizetype>(kind.size())));
+    error.insert(QStringLiteral("text"), QString::fromStdString(current->text));
+  }
+  if (error == ai_denoise_error_) {
+    return;
+  }
+  ai_denoise_error_ = std::move(error);
+  emit AiDenoiseErrorChanged();
+}
+
+void EditorSessionController::SyncRenderProgress() {
+  auto progress = RenderProgressToVariant(
+      session_backend_ ? session_backend_->render_progress() : std::nullopt);
+  if (progress == render_progress_) {
+    return;
+  }
+  render_progress_ = std::move(progress);
+  emit RenderProgressChanged();
+}
+
 void EditorSessionController::OnRenderProgressChanged() {
+  SyncRenderProgress();
   PublishRenderProgressIfChanged();
 }
 
@@ -511,17 +602,29 @@ void EditorSessionController::SyncIdentityFromBackend() {
   const auto id = session_backend_->identity();
   element_id_   = id.element_id;
   image_id_     = id.image_id;
-  session_generation_ =
+  const auto load_request =
       static_cast<qulonglong>(session_backend_->active_image_load_request().value);
   session_state_ = session_backend_->state();
+  if (load_request != session_generation_ ||
+      session_state_ == alcedo::EditorSessionState::RetainedImageFailure) {
+    source_reload_operation_id_ = 0;
+  }
+  session_generation_ = load_request;
   if (source_reload_pending_) {
     if (source_reload_pending_->first != element_id_ ||
         source_reload_pending_->second != image_id_) {
       source_reload_pending_.reset();
-    } else if (session_state_ == alcedo::EditorSessionState::Interactive) {
+    } else if (session_state_ == alcedo::EditorSessionState::Interactive &&
+               source_reload_operation_id_ == 0) {
       const auto target = *source_reload_pending_;
       source_reload_pending_.reset();
-      (void)session_backend_->ReloadSource(target.first, target.second);
+      SetPresentationImageIdentity(target.second, session_generation_ + 1);
+      const auto result = session_backend_->ReloadSource(target.first, target.second);
+      if (alcedo::EditorSessionResultIsFailure(result.kind)) {
+        SyncViewportIdentity();
+      } else {
+        source_reload_operation_id_ = result.operation_id;
+      }
     }
   }
   // active_ is workspace membership owned by Open/Close/Finalize, not by
@@ -548,18 +651,21 @@ void EditorSessionController::RefreshImageExifDisplay() {
 }
 
 void EditorSessionController::ApplyImageIdentity(const alcedo::EditorImageExifDisplay& display) {
-  const auto lens_make    = QString::fromStdString(display.lens_make);
-  const auto lens_model   = QString::fromStdString(display.lens_model);
+  const auto lens_make    = QString::fromStdString(display.auto_lens_make);
+  const auto lens_model   = QString::fromStdString(display.auto_lens_model);
   const auto camera_make  = QString::fromStdString(display.camera_make);
   const auto camera_model = QString::fromStdString(display.camera_model);
-  if (exif_lens_make_ == lens_make && exif_lens_model_ == lens_model &&
-      camera_make_ == camera_make && camera_model_ == camera_model) {
+  const auto file_name    = QString::fromStdWString(display.file_name);
+  if (auto_lens_make_ == lens_make && auto_lens_model_ == lens_model &&
+      camera_make_ == camera_make && camera_model_ == camera_model &&
+      image_file_name_ == file_name) {
     return;
   }
-  exif_lens_make_  = lens_make;
-  exif_lens_model_ = lens_model;
+  auto_lens_make_  = lens_make;
+  auto_lens_model_ = lens_model;
   camera_make_     = camera_make;
   camera_model_    = camera_model;
+  image_file_name_ = file_name;
   emit ImageExifChanged();
 }
 
@@ -619,8 +725,12 @@ void EditorSessionController::SyncViewportIdentity() {
     if (const auto pending = session_backend_->pending_presentation_target()) {
       target_image_id   = static_cast<qulonglong>(pending->image_id);
       target_generation = static_cast<qulonglong>(pending->image_load_request.value);
-    } else if (session_state() == alcedo::EditorSessionState::Saving) {
-      // Preserve the Open() pre-stamp until the backend publishes a pending target.
+    } else if (const auto state = session_state();
+               state == alcedo::EditorSessionState::Saving ||
+               (state == alcedo::EditorSessionState::Interactive &&
+                source_reload_operation_id_ != 0)) {
+      // Keep the presentation identity set by Open or source reload while the save is queued
+      // or running. A notice from the previous frame can arrive before the save starts.
       if (auto* item =
               qobject_cast<editor_rhi::EditorViewportItem*>(presentation_viewport_.data())) {
         if (item->sessionEpoch() > target_generation) {
@@ -677,16 +787,7 @@ void EditorSessionController::Open(uint elementId, uint imageId) {
         const qulonglong presentation_image_id   = static_cast<qulonglong>(imageId);
         const qulonglong presentation_generation = static_cast<qulonglong>(
             session_backend_->active_image_load_request().value + (same_image ? 0 : 1));
-        if (scope_controller_) {
-          scope_controller_->SetImageIdentity(presentation_image_id, presentation_generation);
-          curve_histogram_controller_->SetImageIdentity(presentation_image_id,
-                                                        presentation_generation);
-        }
-        if (auto* item =
-                qobject_cast<editor_rhi::EditorViewportItem*>(presentation_viewport_.data())) {
-          item->setImageIdentity(presentation_image_id);
-          item->setSessionEpoch(presentation_generation);
-        }
+        SetPresentationImageIdentity(presentation_image_id, presentation_generation);
       }
     }
     if (elementId == 0 || imageId == 0) {
@@ -715,6 +816,17 @@ void EditorSessionController::Open(uint elementId, uint imageId) {
 
   SyncViewportIdentity();
   emit StateChanged();
+}
+
+void EditorSessionController::SetPresentationImageIdentity(qulonglong image_id, qulonglong epoch) {
+  if (scope_controller_) {
+    scope_controller_->SetImageIdentity(image_id, epoch);
+    curve_histogram_controller_->SetImageIdentity(image_id, epoch);
+  }
+  if (auto* item = qobject_cast<editor_rhi::EditorViewportItem*>(presentation_viewport_.data())) {
+    item->setImageIdentity(image_id);
+    item->setSessionEpoch(epoch);
+  }
 }
 
 void EditorSessionController::CheckoutVersion(const QString& versionId) {
@@ -1009,6 +1121,28 @@ auto EditorSessionController::SubmitSetColorGradeDeletionProtected(
   return session_backend_->SetColorGradeDeletionProtected(node_id, deletion_protected);
 }
 
+auto EditorSessionController::SubmitSetColorGradeEnabled(const alcedo::NodeId& node_id,
+                                                         bool enabled)
+    -> alcedo::EditorSessionResult {
+  if (const QString refusal = UserStateChangeRefusalText(); !refusal.isEmpty()) {
+    return RejectedResult(refusal);
+  }
+  return RequestSetColorGradeEnabled(node_id, enabled);
+}
+
+auto EditorSessionController::RequestSetColorGradeEnabled(const alcedo::NodeId& node_id,
+                                                          bool                  enabled)
+    -> alcedo::EditorSessionResult {
+  if (!session_backend_) {
+    alcedo::EditorSessionResult result;
+    result.kind    = alcedo::EditorSessionResultKind::Rejected;
+    result.state   = session_state();
+    result.message = "Editor session backend is unavailable";
+    return result;
+  }
+  return session_backend_->SetColorGradeEnabled(node_id, enabled);
+}
+
 auto EditorSessionController::SubmitNodeGraphTopologyEdit(
     const alcedo::NodeGraphTopologyChange& change) -> alcedo::EditorSessionResult {
   if (const QString refusal = UserStateChangeRefusalText(); !refusal.isEmpty()) {
@@ -1118,6 +1252,13 @@ void EditorSessionController::PublishHistoryInvokableReturn(
 void EditorSessionController::OnBackendSessionResult(const alcedo::EditorSessionResult& result) {
   const bool failed = result.kind == alcedo::EditorSessionResultKind::Rejected ||
                       result.kind == alcedo::EditorSessionResultKind::Failed;
+  if (source_reload_operation_id_ != 0 && result.operation_id == source_reload_operation_id_ &&
+      alcedo::EditorSessionResultIsTerminal(result.kind)) {
+    source_reload_operation_id_ = 0;
+    if (failed) {
+      SyncViewportIdentity();
+    }
+  }
   if (failed && (close_in_flight_ || persist_in_flight_)) {
     if (!result.message.empty()) {
       if (close_in_flight_) {
@@ -1142,6 +1283,14 @@ void EditorSessionController::OnBackendSessionResult(const alcedo::EditorSession
     emit StateChanged();
   }
   emit SessionResultObserved(result);
+  if (failed && session_backend_ &&
+      (result.adjustment_field == "geometry_transform" ||
+       result.adjustment_field == "crop_rotate") &&
+      result.identity.element_id == session_backend_->identity().element_id &&
+      result.identity.image_id == session_backend_->identity().image_id) {
+    OnBackendChanged();
+    emit GeometryAdjustmentRejected(QString::fromStdString(result.message));
+  }
   auto published = history_ops_.CorrelateObservedResult(result);
   if (!published.has_value()) {
     return;
@@ -1576,6 +1725,17 @@ auto EditorSessionController::presentation_viewport() const -> QObject* {
   return presentation_viewport_.data();
 }
 
+auto EditorSessionController::PresentedSourceExtent() const -> alcedo::Extent2D {
+  if (headless_presentation_sink_) {
+    return headless_presentation_sink_->GetPresentedSourceExtent();
+  }
+  if (const auto* viewport =
+          qobject_cast<const editor_rhi::EditorViewportItem*>(presentation_viewport_.data())) {
+    return viewport->presentedMaskGeometry().full_reference_extent;
+  }
+  return {};
+}
+
 auto EditorSessionController::presentation_frame_sink() const -> alcedo::IFrameSink* {
   if (headless_presentation_sink_ != nullptr) {
     return headless_presentation_sink_;
@@ -1797,12 +1957,17 @@ auto EditorSessionController::can_discard_current_commit() const -> bool {
 
 bool EditorSessionController::submitWrite(QString fieldKey, alcedo::EditorParameterWrite write,
                                           bool settled) {
-  if (const QString refusal = UserStateChangeRefusalText(); !refusal.isEmpty()) {
-    return !alcedo::EditorSessionResultIsFailure(
-        EnqueueAdjustmentPatch(std::nullopt, settled, refusal.toStdString()).kind);
+  const bool geometry =
+      fieldKey == QLatin1String("geometry_transform") || fieldKey == QLatin1String("crop_rotate");
+  const QString refusal = UserStateChangeRefusalText();
+  const auto    result = refusal.isEmpty()
+                             ? EnqueueFieldWrite(std::move(fieldKey), std::move(write), settled)
+                             : EnqueueAdjustmentPatch(std::nullopt, settled, refusal.toStdString());
+  const bool    accepted = !alcedo::EditorSessionResultIsFailure(result.kind);
+  if (!accepted && geometry) {
+    emit GeometryAdjustmentRejected(QString::fromStdString(result.message));
   }
-  return !alcedo::EditorSessionResultIsFailure(
-      EnqueueFieldWrite(std::move(fieldKey), std::move(write), settled).kind);
+  return accepted;
 }
 
 auto EditorSessionController::EnqueueFieldWrite(
@@ -1901,6 +2066,10 @@ auto EditorSessionController::EnqueueAdjustmentPatch(
     }
     return rejected;
   }
+  if (patch->target.owner_kind == alcedo::EditorParameterOwnerKind::Document ||
+      patch->field_key == "geometry_transform" || patch->field_key == "crop_rotate") {
+    patch->source_extent = PresentedSourceExtent();
+  }
   if (viewport) {
     if (settled) {
       viewport->endInteractivePresentLoop();
@@ -1930,9 +2099,58 @@ bool EditorSessionController::submitPatch(QString fieldKey, QString paramsJson, 
   std::string error;
   auto        write = alcedo::ParseEditorParameterWrite(fieldKey.toStdString(), parsed, &error);
   if (!write.has_value()) {
+    if (fieldKey == QLatin1String("geometry_transform") ||
+        fieldKey == QLatin1String("crop_rotate")) {
+      emit GeometryAdjustmentRejected(QString::fromStdString(error));
+    }
     return false;
   }
   return submitWrite(std::move(fieldKey), std::move(*write), settled);
+}
+
+QString EditorSessionController::submitGeometryCommand(const QString& command) {
+  if (const QString refusal = UserStateChangeRefusalText(); !refusal.isEmpty()) {
+    return refusal;
+  }
+  const auto* interaction =
+      qobject_cast<const editor_rhi::EditorInteractionController*>(interaction_controller_.data());
+  if (interaction == nullptr || interaction->sourceImageWidth() <= 0 ||
+      interaction->sourceImageHeight() <= 0) {
+    return tr("Image geometry requires source dimensions.");
+  }
+  const alcedo::Extent2D       source{static_cast<std::uint32_t>(interaction->sourceImageWidth()),
+                                      static_cast<std::uint32_t>(interaction->sourceImageHeight())};
+  alcedo::EditorParameterWrite write = alcedo::EditorResetCropRotateWrite{};
+  if (command == QStringLiteral("geometry.rotate_left") ||
+      command == QStringLiteral("geometry.rotate_right")) {
+    const auto direction = command == QStringLiteral("geometry.rotate_left")
+                               ? alcedo::QuarterTurnDirection::Left
+                               : alcedo::QuarterTurnDirection::Right;
+    write                = alcedo::EditorRotateImageWrite{direction, source};
+  } else if (command == QStringLiteral("geometry.flip_horizontal") ||
+             command == QStringLiteral("geometry.flip_vertical")) {
+    const auto axis = command == QStringLiteral("geometry.flip_horizontal")
+                          ? alcedo::ImageFlipAxis::Horizontal
+                          : alcedo::ImageFlipAxis::Vertical;
+    write           = alcedo::EditorFlipImageWrite{axis, source};
+  } else if (command == QStringLiteral("geometry.swap_aspect")) {
+    write = alcedo::EditorSwapCropAspectWrite{source};
+  } else if (command == QStringLiteral("geometry.lock_aspect") ||
+             command == QStringLiteral("geometry.unlock_aspect")) {
+    write = alcedo::EditorSetCropAspectLockWrite{source,
+                                                 command == QStringLiteral("geometry.lock_aspect")};
+  } else if (command == QStringLiteral("geometry.reset_original_crop")) {
+    write = alcedo::EditorResetOriginalCropWrite{source};
+  } else if (command != QStringLiteral("geometry.reset_crop_rotate")) {
+    return tr("Unknown geometry command.");
+  }
+  alcedo::EditorParameterTarget target;
+  target.owner_kind = alcedo::EditorParameterOwnerKind::Document;
+  target.field_key  = "crop_rotate";
+  const auto result =
+      EnqueueTargetedFieldWrite(std::move(target), std::move(write), true, std::nullopt);
+  return alcedo::EditorSessionResultIsFailure(result.kind) ? QString::fromStdString(result.message)
+                                                           : QString{};
 }
 
 bool EditorSessionController::enqueueNodeSwitchBoundary() {

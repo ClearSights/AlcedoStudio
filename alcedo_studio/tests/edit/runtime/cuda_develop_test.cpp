@@ -19,6 +19,7 @@
 #include "decoded_rgb_test_support.hpp"
 #include "decoders/processor/nn/demosaicnet_cache.hpp"
 #include "decoders/processor/nn/demosaicnet_preprocess_common.hpp"
+#include "denoised_rgb_test_support.hpp"
 #include "dng_profile_test_support.hpp"
 #include "edit/graph/pipeline_document.hpp"
 #include "edit/input/prepared_raw_input.hpp"
@@ -27,6 +28,8 @@
 #include "edit/runtime/cuda/cuda_sensor_demosaic.hpp"
 #include "edit/runtime/graph_compiler.hpp"
 #include "edit/runtime/texture_format.hpp"
+#include "orientation_resample_test_support.hpp"
+#include "projective_resample_test_support.hpp"
 
 namespace alcedo {
 namespace {
@@ -139,12 +142,33 @@ auto AllFiniteNonZero(const std::vector<Rgba>& pixels) -> bool {
 
 }  // namespace
 
+TEST_F(CudaDevelopFixture, ProjectiveResampleMatchesIndependentPixelOracle) {
+  gpu_dag_test::VerifyProjectiveResample<CudaRenderDevice>(ExecuteCudaGeometryResample);
+}
+
+TEST_F(CudaDevelopFixture, BackendFailureReportsErrorWithoutPublishingFrame) {
+  gpu_dag_test::VerifyGeometryAllocationFailure<CudaRenderDevice>();
+}
+
 TEST_F(CudaDevelopFixture, UnpackedRgbLevelsAndAppliedWhiteBalanceProduceEquivalentFullRenders) {
   gpu_dag_test::VerifyRgbWhiteBalanceAndLevels<CudaRenderDevice>();
 }
 
 TEST_F(CudaDevelopFixture, RgbDngWarpProducesFinalSensorImageAndReusesPublishedCache) {
   gpu_dag_test::VerifyRgbWarpPublishes<CudaRenderDevice>();
+}
+
+TEST_F(CudaDevelopFixture, DenoisedPlaneBecomesTheSensorImageWithTheCfaClamp) {
+  gpu_dag_test::VerifyDenoisedPlaneBecomesTheSensorImageWithTheCfaClamp<CudaRenderDevice>();
+}
+
+TEST_F(CudaDevelopFixture, FullSizeRenderWithTheSwitchOnAndACfaInputReportsTheError) {
+  gpu_dag_test::VerifyFullSizeRenderWithTheSwitchOnAndACfaInputReportsTheError<CudaRenderDevice>();
+}
+
+TEST_F(CudaDevelopFixture, DenoisedExpectedCropKeepsTheLevelsAndLowersTheNoiseOfTheCfaRender) {
+  gpu_dag_test::VerifyDenoisedExpectedCropKeepsTheLevelsAndLowersTheNoiseOfTheCfaRender<
+      CudaRenderDevice>();
 }
 
 TEST_F(CudaDevelopFixture, EnabledLensVignettingChangesDevelopSensorPixels) {
@@ -548,6 +572,11 @@ TEST_F(CudaDevelopFixture, SwitchingHighlightReconstructionDoesNotKeepStalePubli
   device.WaitIdle();
   EXPECT_EQ(device.Workspace().Textures().UsedBytes(), used_after_first);
   EXPECT_EQ(device.Workspace().TransientBuffers().capacity_bytes(), 0U);
+}
+
+TEST_F(CudaDevelopFixture, QuarterTurnSwapsCanvasAndPreservesEverySourcePixel) {
+  gpu_dag_test::VerifyExactOrientationPixels<CudaRenderDevice>(ExecuteCudaDevelop,
+                                                               ExecuteCudaGeometryResample);
 }
 
 TEST_F(CudaDevelopFixture, ViewportGeometryResampleAllocatesADistinctDisplaySizedTexture) {

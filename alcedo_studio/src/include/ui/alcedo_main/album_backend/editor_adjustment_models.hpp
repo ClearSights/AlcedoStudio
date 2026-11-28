@@ -9,6 +9,7 @@
 #include <QString>
 #include <QVariantList>
 #include <QVariantMap>
+#include <optional>
 
 #include "ui/alcedo_main/album_backend/editor_adjustment_submitter.hpp"
 
@@ -123,12 +124,18 @@ class EditorAdjustmentValueModel : public EditorAdjustmentModelBase {
                  defaultValueChanged)
   Q_PROPERTY(double minimum READ minimum WRITE setMinimum NOTIFY minimumChanged)
   Q_PROPERTY(double maximum READ maximum WRITE setMaximum NOTIFY maximumChanged)
+  /// Rail range of the slider inside [minimum, maximum]: a rail drag stays in it, typing
+  /// reaches [minimum, maximum]. It follows [minimum, maximum] until set (the catalog entry of
+  /// fieldKey sets it).
+  Q_PROPERTY(double railMinimum READ railMinimum WRITE setRailMinimum NOTIFY railRangeChanged)
+  Q_PROPERTY(double railMaximum READ railMaximum WRITE setRailMaximum NOTIFY railRangeChanged)
   Q_PROPERTY(double step READ step WRITE setStep NOTIFY stepChanged)
   Q_PROPERTY(int precision READ precision WRITE setPrecision NOTIFY precisionChanged)
   Q_PROPERTY(QString suffix READ suffix WRITE setSuffix NOTIFY suffixChanged)
   Q_PROPERTY(bool valid READ valid NOTIFY validChanged)
   Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY validChanged)
   Q_PROPERTY(bool dragActive READ dragActive NOTIFY dragActiveChanged)
+  Q_PROPERTY(bool pendingSettled READ hasPendingSettled NOTIFY pendingSettledChanged)
 
  public:
   explicit EditorAdjustmentValueModel(QObject* parent = nullptr);
@@ -143,6 +150,11 @@ class EditorAdjustmentValueModel : public EditorAdjustmentModelBase {
   void setMinimum(double v);
   [[nodiscard]] double maximum() const { return maximum_; }
   void setMaximum(double v);
+  /// The set rail bound, or minimum / maximum while unset, limited to [minimum, maximum].
+  [[nodiscard]] double railMinimum() const;
+  void setRailMinimum(double v);
+  [[nodiscard]] double railMaximum() const;
+  void setRailMaximum(double v);
   [[nodiscard]] double step() const { return step_; }
   void setStep(double v);
   [[nodiscard]] int precision() const { return precision_; }
@@ -168,6 +180,8 @@ class EditorAdjustmentValueModel : public EditorAdjustmentModelBase {
   // Report an invalid field entry (non-numeric / unparseable). Marks valid=false
   // and does NOT submit. A subsequent setValue/editValue clears it.
   Q_INVOKABLE void setInvalid(const QString& message);
+  /// Restore an accepted value without submitting it or applying today's edit bounds.
+  Q_INVOKABLE void restoreValue(double value);
   [[nodiscard]] Q_INVOKABLE bool hasPendingSettled() const;
   /// Programmatic load of the `fieldKey` entry of an adjustment snapshot map (the panel
   /// projection form). Converts the Model value to UI units with the catalog conversion and
@@ -185,11 +199,13 @@ class EditorAdjustmentValueModel : public EditorAdjustmentModelBase {
   void defaultValueChanged();
   void minimumChanged();
   void maximumChanged();
+  void railRangeChanged();
   void stepChanged();
   void precisionChanged();
   void suffixChanged();
   void validChanged();
   void dragActiveChanged();
+  void pendingSettledChanged();
   /// Emitted when a settled commit lands (drag release, debounce fire, reset,
   /// or commitImmediately). Tests QSignalSpy::wait on this.
   void settledCommitted();
@@ -207,6 +223,7 @@ class EditorAdjustmentValueModel : public EditorAdjustmentModelBase {
   // Clamp + set + clear invalid + emit valueChanged. Returns whether the value
   // (or valid state) actually changed.
   auto applyValue(double v) -> bool;
+  auto storeValue(double v) -> bool;
   // Re-clamp the value after a bound change, once minimum <= maximum.
   void applyCompleteRange();
   void submitInteractive(double v);
@@ -219,6 +236,8 @@ class EditorAdjustmentValueModel : public EditorAdjustmentModelBase {
   double defaultValue_ = 0.0;
   double minimum_ = 0.0;
   double maximum_ = 1.0;
+  std::optional<double> railMinimum_;
+  std::optional<double> railMaximum_;
   double step_ = 0.01;
   int precision_ = 2;
   QString suffix_;

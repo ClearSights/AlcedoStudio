@@ -12,9 +12,7 @@ namespace alcedo {
 /**
  * @brief Published format identities for pipeline-document history.
  *
- * One incompatible project release. Loaders accept only these values. Older
- * project, document, history, root, checkpoint, WAL, and transfer identities
- * are rejected without conversion.
+ * Loaders accept the ranges specified below for each serialized artifact.
  *
  * Project metadata 0.10.0 stores no DNG color profile tables: the Image metadata
  * and the Develop JSON keep only a profile fingerprint, and the pipeline service
@@ -27,15 +25,31 @@ namespace alcedo {
  * Builds that accept only 0.10.0 reject a 0.11.0
  * project, so they never write Image rows without the marks. The other identities are unchanged.
  *
- * Project metadata 0.12.0 adds project-wide PhotoStack and PhotoStackMember tables.
- * Supported 0.10.0 and 0.11.0 projects gain empty tables. The next save writes 0.12.0,
- * which older readers reject before writing project data. Image-edit identities stay unchanged.
+ * Project metadata 0.12.0 adds the mounted folder records: the column `Element.mount_id` and the
+ * tables `MountRoot` and `SourceFile` (Mounted Folder Plan, MF1). A 0.10.0 or 0.11.0 project
+ * gains the column with NULL for each element (an ordinary element) and the two empty tables at
+ * open. Readers through 0.11.0 reject 0.12.0 before writing Element rows. An image root id does
+ * not depend on the Element row and stays unchanged.
+ *
+ * The photo-stacking branch first wrote project metadata 0.13.0 with the PhotoStack and
+ * PhotoStackMember tables. Project metadata 0.15.0 allows files in one folder, including the
+ * library root, to share a name. An older build indexes each file by name and rejects 0.15.0
+ * before loading duplicate names.
+ *
+ * Project metadata 0.16.0 combines both library changes. Supported projects without stack
+ * tables gain empty tables on open. Builds through 0.15.0 reject 0.16.0 before writing project data.
+ *
+ * Document revision 8 adds whole-image orientation, revision 9 stores the effective fixed crop
+ * ratio, revision 10 adds the Original crop preset, and revision 11 adds manual transforms and
+ * the crop constraint. Project metadata 0.17.0 combines these document revisions with the library
+ * changes. Builds through 0.16.0 reject the project before writing project data.
+ * Prior revisions retain their original serialized bytes.
  *
  * | Identity | Constant | Value |
  * | --- | --- | --- |
- * | Project metadata | @ref kProjectFileVersion | 0.12.0 |
+ * | Project metadata | @ref kProjectFileVersion | 0.17.0 |
  * | Packed project header | @ref kPackedProjectFormatVersion | 7 |
- * | Pipeline document JSON | @ref kPipelineDocumentFormatVersion | 7 |
+ * | Pipeline document JSON | @ref kPipelineDocumentFormatVersion | 11 |
  * | Image edit schema | @ref kImageEditSchemaVersion | 5 |
  * | Commit hash input | @ref kCommitFormatVersion | 5 |
  * | Chain-fold hash input | @ref kChainFormatVersion | 5 |
@@ -47,16 +61,40 @@ namespace alcedo {
  */
 
 /// Project metadata version written by SaveProject and required on open.
-inline constexpr std::string_view kProjectFileVersion                   = "0.12.0";
-/// Inclusive lower bound: 0.10.0 opens and gains the mark columns and empty stack tables.
+inline constexpr std::string_view kProjectFileVersion = "0.17.0";
+/// Inclusive lower bound of accepted project metadata: 0.10.0 opens and gains the mark columns
+/// and the mounted folder records and stack tables.
 inline constexpr std::string_view kMinSupportedProjectFileVersion = "0.10.0";
 /// Inclusive upper bound of accepted project metadata. Equals @ref kProjectFileVersion.
-inline constexpr std::string_view kMaxSupportedProjectFileVersion       = "0.12.0";
+inline constexpr std::string_view kMaxSupportedProjectFileVersion = kProjectFileVersion;
 /// Packed `.alcd` header version. Independent of the metadata string.
 inline constexpr std::uint32_t kPackedProjectFormatVersion = 7;
 
-/// `PipelineDocument` JSON `format_version`.
-inline constexpr std::uint32_t kPipelineDocumentFormatVersion = 7;
+/// Document revision with the crop rectangle, straightening angle, and aspect preference.
+inline constexpr std::uint32_t    kCropRotateDocumentFormatVersion = 7;
+
+/// Document revision that stores the exact displayed orientation.
+inline constexpr std::uint32_t    kOrientationDocumentFormatVersion = 8;
+
+/// Document revision that stores the effective ratio for a fixed crop preset.
+inline constexpr std::uint32_t    kEffectiveCropAspectDocumentFormatVersion = 9;
+
+/// Document revision that stores the source-dependent Original crop preset.
+inline constexpr std::uint32_t    kOriginalCropDocumentFormatVersion        = 10;
+
+/// `PipelineDocument` JSON `format_version` for newly created documents.
+inline constexpr std::uint32_t kManualTransformDocumentFormatVersion = 11;
+inline constexpr std::uint32_t kPipelineDocumentFormatVersion = kManualTransformDocumentFormatVersion;
+
+/// True if the document reader supports the stored revision. Compare before narrowing from JSON.
+[[nodiscard]] constexpr auto      IsSupportedPipelineDocumentFormatVersion(std::uint64_t version)
+    -> bool {
+  return version == kCropRotateDocumentFormatVersion ||
+         version == kOrientationDocumentFormatVersion ||
+         version == kEffectiveCropAspectDocumentFormatVersion ||
+         version == kOriginalCropDocumentFormatVersion ||
+         version == kManualTransformDocumentFormatVersion;
+}
 
 /// Per-image history schema stored on `ImageEditState.project_schema_version`.
 inline constexpr std::uint32_t kImageEditSchemaVersion = 5;

@@ -27,6 +27,7 @@
 #include "edit/graph/develop_node_model.hpp"
 #include "edit/graph/graph_ids.hpp"
 #include "edit/runtime/camera_color_gpu_params.hpp"
+#include "edit/runtime/develop_ai_denoise.hpp"
 #include "edit/runtime/develop_demosaic.hpp"
 #include "edit/runtime/dng_profile_gpu_data.hpp"
 #include "edit/runtime/lens/lens_calibration_resolver.hpp"
@@ -55,21 +56,6 @@ OpenClDemosaicNetModelCache* g_opencl_neural_cache_for_test = nullptr;
 
 void                         TraceDevelopStage(const char* stage) { (void)stage; }
 
-struct GeometryResampleParams {
-  float         m00;
-  float         m01;
-  float         m02;
-  float         m10;
-  float         m11;
-  float         m12;
-  std::uint32_t decoded_width;
-  std::uint32_t decoded_height;
-  std::uint32_t render_width;
-  std::uint32_t render_height;
-  float         border[4];
-  std::uint32_t use_bicubic;
-};
-
 struct ImageWarpParams {
   std::uint32_t coefficient_set_count = 0;
   std::uint32_t width                 = 0;
@@ -87,9 +73,9 @@ auto AcquireRgba(OpenClRenderWorkspace& workspace, const GraphValueId& id, std::
 void ExecuteOpenClLensCalibration(OpenClRenderDevice& device, const ExecutionPlan& plan,
                                   const PreparedRawInput& input,
                                   const DevelopPayload&   develop_params) {
-  const auto runtime = LensCalibrationResolver::Resolve(develop_params, input.color_context,
-                                                        plan.source.develop_output_extent,
-                                                        input.dng_warp_rectilinear.has_value());
+  const auto runtime = LensCalibrationResolver::Resolve(
+      develop_params, input.color_context, plan.source.develop_output_extent,
+      dng::CorrectionsOf(input.dng_warp_rectilinear));
   if (!runtime.has_value()) {
     return;
   }
@@ -561,6 +547,7 @@ void ExecuteOpenClDevelop(OpenClRenderDevice& device, const ExecutionPlan& plan,
     CopyRgbaToPacked(stream, linear_view, decoded.Texture().Native(), input, width, height, false);
     ReleaseTransientSlabsAfterGpuLastUse(device, {uploaded, params_ptr, linear_ptr});
   } else if (input.input_kind == RawInputKind::DebayeredRgb ||
+             input.input_kind == RawInputKind::DenoisedRgb ||
              plan.source.kind == DevelopInputKind::DirectRgb) {
     const auto width  = input.host_extent.width;
     const auto height = input.host_extent.height;
@@ -580,7 +567,7 @@ void ExecuteOpenClDevelop(OpenClRenderDevice& device, const ExecutionPlan& plan,
     {
       diag::PreviewSubStageInterval linearize(diag::PreviewSubStageKind::Linearize);
       OpenCL::EncodeLinearizeRgb(stream, source, width, height,
-                                 input.rgb_linearization.value_or(RawRgbLinearizationParams{}));
+                                 DevelopRgbLinearization(input, hlr));
     }
     auto& decoded = AcquireRgba(workspace, demosaic_id, out_w, out_h);
     if (hlr && input.rgb_linearization.has_value()) {
@@ -698,28 +685,14 @@ void ExecuteOpenClGeometryResample(OpenClRenderDevice& device, const ExecutionPl
     throw std::runtime_error("ExecuteOpenClGeometryResample: sensor texture lost during acquire");
   }
 
-  const auto&            gpu = plan.geometry.gpu_data;
-  GeometryResampleParams params{
-      .m00            = gpu.render_to_decoded[0],
-      .m01            = gpu.render_to_decoded[1],
-      .m02            = gpu.render_to_decoded[2],
-      .m10            = gpu.render_to_decoded[3],
-      .m11            = gpu.render_to_decoded[4],
-      .m12            = gpu.render_to_decoded[5],
-      .decoded_width  = gpu.decoded_width,
-      .decoded_height = gpu.decoded_height,
-      .render_width   = gpu.render_width,
-      .render_height  = gpu.render_height,
-      .border = {gpu.border_rgba[0], gpu.border_rgba[1], gpu.border_rgba[2], gpu.border_rgba[3]},
-      .use_bicubic = plan.geometry.filter == TextureFilter::Bicubic ? 1U : 0U,
-  };
+  const auto& gpu     = plan.geometry.gpu_data;
   cl_mem src_mem = sensor->Texture().Native();
   cl_mem dst_mem = dest.Texture().Native();
   auto   kernel  = OpenClKernelCache::Instance().GetKernel(
       OpenCL::GpuDag::kGeometryCameraProgramName, OpenCL::GpuDag::kGeometryResampleKernelName);
   CheckOpenCl(clSetKernelArg(kernel, 0, sizeof(cl_mem), &src_mem), "geometry arg0");
   CheckOpenCl(clSetKernelArg(kernel, 1, sizeof(cl_mem), &dst_mem), "geometry arg1");
-  CheckOpenCl(clSetKernelArg(kernel, 2, sizeof(params), &params), "geometry arg2");
+  CheckOpenCl(clSetKernelArg(kernel, 2, sizeof(gpu), &gpu), "geometry arg2");
   DispatchKernel(device, kernel, gpu.render_width, gpu.render_height);
 }
 

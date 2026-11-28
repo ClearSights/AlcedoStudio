@@ -67,6 +67,11 @@ void RegisterEditorShortcuts(ShortcutRegistry* registry) {
   add(shortcut_id::kEditorRedo, "Redo", {Chord(Qt::Key_R, Qt::ControlModifier)});
   add(shortcut_id::kEditorSaveCurrentImage, "Save current image",
       {Chord(Qt::Key_S, Qt::ControlModifier)});
+  AddSpec(registry, shortcut_id::kCropCycleGuide, "Editor", "Cycle crop guide", {Chord(Qt::Key_O)},
+          shortcut_scope::kEditorCropEdit, ShortcutInputKind::KeyChord, false);
+  AddSpec(registry, shortcut_id::kCropRotateGuide, "Editor", "Change crop guide orientation",
+          {Chord(Qt::Key_O, Qt::ShiftModifier)}, shortcut_scope::kEditorCropEdit,
+          ShortcutInputKind::KeyChord, false);
 }
 
 void RegisterFilmstripShortcuts(ShortcutRegistry* registry) {
@@ -166,6 +171,10 @@ void RegisterNodesPanelShortcuts(ShortcutRegistry* registry) {
 void RegisterBuiltinShortcuts(ShortcutRegistry* registry) {
   RegisterLibraryShortcuts(registry);
   RegisterEditorShortcuts(registry);
+  if (registry != nullptr) {
+    AddSpec(registry, shortcut_id::kGeometrySwapAspect, "Editor", "Swap Aspect", {Chord(Qt::Key_X)},
+            shortcut_scope::kEditorCropEdit, ShortcutInputKind::KeyChord, false);
+  }
   RegisterFilmstripShortcuts(registry);
   RegisterVersionsShortcuts(registry);
   RegisterLutShortcuts(registry);

@@ -19,6 +19,7 @@
 #include <json.hpp>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -27,6 +28,7 @@
 
 #include "app/editor_adjustment_context.hpp"
 #include "app/editor_adjustment_pipeline.hpp"
+#include "app/editor_crop_aspect.hpp"
 #include "app/editor_parameter_write.hpp"
 #include "app/film_stock_presentation.hpp"
 #include "edit/geometry/crop_frame.hpp"
@@ -34,12 +36,15 @@
 #include "edit/graph/drt_node_model.hpp"
 #include "edit/graph/film_format.hpp"
 #include "edit/graph/film_print_model.hpp"
+#include "edit/graph/pipeline_document.hpp"
+#include "edit/history/pipeline_history_format.hpp"
 #include "edit/operators/models/cat02_white_balance_model.hpp"
 #include "edit/operators/models/color_wheel_model.hpp"
 #include "edit/operators/models/color_wheel_tone.hpp"
 #include "edit/operators/models/curve_model.hpp"
 #include "edit/operators/models/hls_model.hpp"
 #include "edit/operators/models/tone_curve_presets.hpp"
+#include "ui/alcedo_main/editor_support/modules/geometry.hpp"
 #include "ui/alcedo_main/editor_support/modules/hls_math.hpp"
 
 namespace alcedo {
@@ -89,7 +94,8 @@ auto KindName(const EditorParameterCatalogEntry& entry) -> std::string {
 auto CropProjection(double x, double y, double w, double h, double angle, const char* preset,
                     double aspect_width, double aspect_height) -> nlohmann::json {
   return {{"crop_rotate",
-           {{"crop_rect", {{"x", x}, {"y", y}, {"w", w}, {"h", h}}},
+           {{"document_format_version", kPipelineDocumentFormatVersion},
+            {"crop_rect", {{"x", x}, {"y", y}, {"w", w}, {"h", h}}},
             {"angle_degrees", angle},
             {"aspect_ratio_preset", preset},
             {"aspect_ratio", {{"width", aspect_width}, {"height", aspect_height}}}}}};
@@ -142,7 +148,7 @@ TEST(EditorParameterCatalogTest, ScalarRangesMatchPreviousPanelSliders) {
   };
   const Case cases[] = {
       {"exposure", "tone", -10.0, 10.0, 0.01, 2},  {"contrast", "tone", -100.0, 100.0, 1.0, 0},
-      {"highlights", "tone", -100.0, 100.0, 1.0, 0}, {"shadows", "tone", -100.0, 100.0, 1.0, 0},
+      {"highlights", "tone", -150.0, 100.0, 1.0, 0}, {"shadows", "tone", -100.0, 150.0, 1.0, 0},
       {"white", "tone", -100.0, 100.0, 1.0, 0},      {"black", "tone", -100.0, 100.0, 1.0, 0},
       {"saturation", "look", -100.0, 100.0, 1.0, 0}, {"vibrance", "look", -100.0, 100.0, 1.0, 0},
       {"diffusion", "post", 0.0, 100.0, 1.0, 0},     {"clarity", "post", -100.0, 100.0, 1.0, 0},
@@ -158,6 +164,40 @@ TEST(EditorParameterCatalogTest, ScalarRangesMatchPreviousPanelSliders) {
     EXPECT_DOUBLE_EQ(entry->range.default_value, 0.0) << test_case.field;
     EXPECT_DOUBLE_EQ(entry->range.step, test_case.step) << test_case.field;
     EXPECT_EQ(entry->range.decimals, test_case.decimals) << test_case.field;
+  }
+}
+
+// #922: Exposure, Highlights, and Shadows have a rail narrower than the accepted range (typing
+// reaches +-10 EV, Highlights -150, Shadows +150). Every other field has its rail on the full
+// range.
+TEST(EditorParameterCatalogTest, ExposureHighlightsAndShadowsHaveANarrowerRail) {
+  struct Case {
+    const char* field;
+    double      rail_minimum;
+    double      rail_maximum;
+  };
+  const Case narrower[] = {
+      {"exposure", -5.0, 5.0}, {"highlights", -100.0, 100.0}, {"shadows", -100.0, 100.0}};
+  for (const auto& entry : EditorParameterCatalog::Entries()) {
+    if (entry.kind != EditorParameterValueKind::Scalar) {
+      continue;
+    }
+    const auto* match = std::find_if(std::begin(narrower), std::end(narrower),
+                                     [&](const Case& c) { return entry.field == c.field; });
+    if (match == std::end(narrower)) {
+      EXPECT_DOUBLE_EQ(entry.range.rail_minimum, entry.range.minimum) << entry.field;
+      EXPECT_DOUBLE_EQ(entry.range.rail_maximum, entry.range.maximum) << entry.field;
+      continue;
+    }
+    EXPECT_DOUBLE_EQ(entry.range.rail_minimum, match->rail_minimum) << entry.field;
+    EXPECT_DOUBLE_EQ(entry.range.rail_maximum, match->rail_maximum) << entry.field;
+    EXPECT_GE(entry.range.rail_minimum, entry.range.minimum) << entry.field;
+    EXPECT_LE(entry.range.rail_maximum, entry.range.maximum) << entry.field;
+    EXPECT_LT(entry.range.rail_maximum - entry.range.rail_minimum,
+              entry.range.maximum - entry.range.minimum)
+        << entry.field;
+    EXPECT_GE(entry.range.default_value, entry.range.rail_minimum) << entry.field;
+    EXPECT_LE(entry.range.default_value, entry.range.rail_maximum) << entry.field;
   }
 }
 
@@ -345,9 +385,13 @@ TEST(EditorParameterCatalogTest, CatalogJsonListsEveryEntryWithUiRange) {
   EXPECT_DOUBLE_EQ(properties.at(2).at("ui_step").get<double>(), 0.001);
   EXPECT_EQ(properties.at(2).at("ui_decimals"), 3);
   EXPECT_EQ(properties.at(5).at("name"), "aspect_preset");
-  EXPECT_EQ(properties.at(5).at("options").size(), 12U);
-  EXPECT_EQ(properties.at(5).at("options").at(4),
-            (nlohmann::json{{"value", "ratio_16_9"}, {"label", "16:9"}}));
+  const auto& options = properties.at(5).at("options");
+  const auto  presets = ui::geometry::CropAspectPresetOptions();
+  ASSERT_EQ(options.size(), presets.size());
+  for (std::size_t i = 0; i < presets.size(); ++i) {
+    EXPECT_EQ(options.at(i).at("value"), presets[i].id_);
+    EXPECT_EQ(options.at(i).at("label"), presets[i].label_);
+  }
 }
 
 TEST(EditorParameterCatalogTest, ObjectFieldsAreKnownFieldKeysWithPanels) {
@@ -356,6 +400,7 @@ TEST(EditorParameterCatalogTest, ObjectFieldsAreKnownFieldKeysWithPanels) {
       {"input_profile", "raw"},
       {"lens_calib", "raw"},
       {"crop_rotate", "geometry"},
+      {"geometry_transform", "geometry"},
       {"odt", "display"},
       {"color_temp", "raw"},
       {"grade_white_balance", "look"},
@@ -378,6 +423,28 @@ TEST(EditorParameterCatalogTest, ObjectFieldsAreKnownFieldKeysWithPanels) {
         << entry.field << ": " << error;
   }
   EXPECT_EQ(listed, expected);
+}
+
+TEST(EditorParameterCatalogTest, GeometryTransformConvertsOnlyRequestedFields) {
+  const auto* entry = EditorParameterCatalog::Find("geometry_transform");
+  ASSERT_NE(entry, nullptr);
+  EXPECT_EQ(entry->properties.size(), 7u);
+  const auto defaults = EditorParameterCatalog::UiDefault(*entry);
+  EXPECT_EQ(defaults.at("scale"), 100.0);
+  EXPECT_EQ(defaults.at("constrain_crop"), true);
+  EXPECT_EQ(defaults.at("horizontal"), 0.0);
+  std::string          error;
+  const nlohmann::json patch{{"offset_y", -28.4}, {"constrain_crop", false}};
+  const auto           model =
+      EditorParameterCatalog::ToModelJson(entry->field, patch, {{"scale", 120.0}}, &error);
+  ASSERT_TRUE(model) << error;
+  EXPECT_EQ(model->at("geometry_transform"), patch);
+  EXPECT_FALSE(
+      EditorParameterCatalog::ToModelJson(entry->field, {{"vertical", 100.001}}, {}, &error));
+  EXPECT_NE(error.find("vertical"), std::string::npos);
+  EXPECT_FALSE(
+      EditorParameterCatalog::ToModelJson(entry->field, {{"constrain_crop", 0}}, {}, &error));
+  EXPECT_NE(error.find("constrain_crop"), std::string::npos);
 }
 
 TEST(EditorParameterCatalogTest, RawDecodeDefaultsMatchPreviousPanelDefaults) {
@@ -413,8 +480,10 @@ TEST(EditorParameterCatalogTest, RawDecodeDefaultsMatchPreviousPanelDefaults) {
   // The panel lists the method options in menu order.
   ASSERT_EQ(entry->properties.size(), 2U);
   ASSERT_EQ(entry->properties[0].options.size(), 3U);
+  EXPECT_EQ(entry->properties[0].options[0].value, "default");
+  EXPECT_EQ(entry->properties[0].options[0].label, "Auto");
   EXPECT_EQ(entry->properties[0].options[2].value, "neural_engine");
-  EXPECT_EQ(entry->properties[0].options[2].label, "Neural Engine");
+  EXPECT_EQ(entry->properties[0].options[2].label, "Neural");
 
   EXPECT_FALSE(EditorParameterCatalog::ToModelJson("raw_decode", {{"method", "ahd"}}, current,
                                                    &error)
@@ -607,6 +676,120 @@ TEST(EditorParameterCatalogTest, PartialCropMergesWithCurrentValue) {
   EXPECT_EQ(error, "crop_rotate.aspect_width and aspect_height need aspect_preset custom");
 }
 
+TEST(EditorParameterCatalogTest, CropProjectionMapsDisplayedAxesAndInvertsReflectionAngle) {
+  const nlohmann::json stored{{"x", 0.125},           {"y", 0.25},
+                              {"width", 0.5},         {"height", 0.125},
+                              {"angle_degrees", 7.0}, {"aspect_width", 4.0},
+                              {"aspect_height", 3.0}, {"aspect_preset", "custom"}};
+  const auto           clockwise =
+      EditorParameterCatalog::ProjectCropUi(stored, FrameOrientation::Rotate90Clockwise);
+  EXPECT_EQ(clockwise.at("x"), 0.625);
+  EXPECT_EQ(clockwise.at("y"), 0.125);
+  EXPECT_EQ(clockwise.at("width"), 0.125);
+  EXPECT_EQ(clockwise.at("height"), 0.5);
+  EXPECT_EQ(clockwise.at("aspect_width"), 3.0);
+  EXPECT_EQ(clockwise.at("aspect_height"), 4.0);
+  EXPECT_EQ(clockwise.at("angle_degrees"), 7.0);
+  EXPECT_EQ(
+      EditorParameterCatalog::ProjectCropUi(clockwise, FrameOrientation::Rotate90Counterclockwise),
+      stored);
+  const auto reflected = EditorParameterCatalog::ProjectCropUi(stored, FrameOrientation::Transpose);
+  EXPECT_EQ(reflected.at("x"), 0.25);
+  EXPECT_EQ(reflected.at("y"), 0.125);
+  EXPECT_EQ(reflected.at("width"), 0.125);
+  EXPECT_EQ(reflected.at("height"), 0.5);
+  EXPECT_EQ(reflected.at("aspect_width"), 3.0);
+  EXPECT_EQ(reflected.at("aspect_height"), 4.0);
+  EXPECT_EQ(reflected.at("angle_degrees"), -7.0);
+  EXPECT_EQ(EditorParameterCatalog::ProjectCropUi(reflected, FrameOrientation::Transpose), stored);
+}
+
+TEST(EditorParameterCatalogTest, CropPresetWriteRequiresIdentifierInsteadOfDisplayLabel) {
+  const auto                  current = CropProjection(0.0, 0.0, 1.0, 1.0, 0.0, "free", 1.0, 1.0);
+  std::string                 error;
+  const EditorParameterSource source{6000, 4500};
+  const auto                  renamed_preset = EditorParameterCatalog::ToModelJson(
+      "crop_rotate", {{"aspect_preset", "ratio_1_5_1_native_vistavision"}}, current, source,
+      &error);
+  ASSERT_TRUE(renamed_preset.has_value()) << error;
+  const auto& crop = renamed_preset->at("crop_rotate");
+  EXPECT_EQ(crop.at("aspect_ratio_preset"), "ratio_1_5_1_native_vistavision");
+  EXPECT_EQ(crop.at("aspect_ratio"), (nlohmann::json{{"width", 1.5}, {"height", 1.0}}));
+  EXPECT_NEAR(FramePixelAspect(*renamed_preset, 6000, 4500), 1.5, kRoundTripTolerance);
+
+  EXPECT_FALSE(EditorParameterCatalog::ToModelJson("crop_rotate", {{"aspect_preset", "3:2"}},
+                                                   current, source, &error)
+                   .has_value());
+  EXPECT_NE(error.find("crop_rotate.aspect_preset must be one of:"), std::string::npos);
+}
+
+TEST(EditorParameterCatalogTest,
+     OriginalFitsLandscapeAndPortraitSourcesWithoutChangingOrientation) {
+  constexpr FrameOrientation orientation = FrameOrientation::Rotate90Clockwise;
+  for (const EditorParameterSource source :
+       {EditorParameterSource{6000, 4000}, {3000, 4000}, {3123, 1759}}) {
+    SCOPED_TRACE(source.width);
+    auto document = CreateDefaultPipelineDocument();
+    document.Geometry().RotateImageQuarterTurn(QuarterTurnDirection::Right,
+                                               {source.width, source.height});
+    const auto current = CropProjection(0.15, 0.15, 0.5, 0.7, 0.0, "free", 1.0, 1.0);
+    const EditorParameterTarget target{.owner_kind = EditorParameterOwnerKind::Document,
+                                       .field_key  = "crop_rotate"};
+    std::string                 error;
+    const auto                  model = EditorParameterCatalog::ToModelJson(
+        "crop_rotate", {{"aspect_preset", "original"}}, current, source, &error);
+    ASSERT_TRUE(model) << error;
+    auto write = ParseEditorParameterWrite("crop_rotate", *model, &error);
+    ASSERT_TRUE(write) << error;
+    ASSERT_TRUE(ApplyEditorParameterWrite(document, target, *write, &error)) << error;
+    const auto& geometry = document.Geometry();
+    EXPECT_EQ(geometry.Orientation(), orientation);
+    EXPECT_EQ(geometry.ToJson().at("crop_rect"), nlohmann::json::array({0, 0, 1, 1}));
+    EXPECT_EQ(geometry.AspectPreset(), "original");
+    EXPECT_EQ(document.FormatVersion(), kOriginalCropDocumentFormatVersion);
+    const auto stored = EditorParameterCatalog::ToUiValue("crop_rotate", *model, &error);
+    ASSERT_TRUE(stored) << error;
+    const auto displayed = EditorParameterCatalog::ProjectCropUi(*stored, orientation);
+    const auto ratio     = EditorParameterCatalog::CropLockedAspectRatio(displayed);
+    ASSERT_TRUE(ratio.has_value());
+    EXPECT_NEAR(*ratio, static_cast<double>(source.height) / source.width, 1e-6);
+  }
+}
+
+TEST(EditorParameterCatalogTest, OriginalFitsSourceRatioWithStraighteningPreserved) {
+  constexpr EditorParameterSource source{6000, 4000};
+  constexpr double                angle     = 30.0;
+  constexpr double                cos_angle = 0.8660254037844386;
+  constexpr double                sin_angle = 0.5;
+  const double                    expected_scale =
+      std::min(source.width / (cos_angle * source.width + sin_angle * source.height),
+               source.height / (sin_angle * source.width + cos_angle * source.height));
+  const auto  current = CropProjection(0.15, 0.15, 0.5, 0.7, angle, "free", 1.0, 1.0);
+  std::string error;
+  const auto  reset = EditorParameterCatalog::ToModelJson(
+      "crop_rotate", {{"aspect_preset", "original"}}, current, source, &error);
+  ASSERT_TRUE(reset) << error;
+  const auto& crop = reset->at("crop_rotate");
+  const auto& rect = crop.at("crop_rect");
+  EXPECT_NEAR(rect.at("w").get<double>(), expected_scale, 1e-6);
+  EXPECT_NEAR(rect.at("h").get<double>(), expected_scale, 1e-6);
+  EXPECT_NEAR(rect.at("x").get<double>(), (1 - expected_scale) * 0.5, 1e-6);
+  EXPECT_NEAR(rect.at("y").get<double>(), (1 - expected_scale) * 0.5, 1e-6);
+  EXPECT_EQ(crop.at("angle_degrees"), angle);
+  EXPECT_NEAR(FramePixelAspect(*reset, source.width, source.height), 1.5, 1e-6);
+
+  const auto resized =
+      EditorParameterCatalog::ToModelJson("crop_rotate", {{"width", 0.2}}, *reset, source, &error);
+  ASSERT_TRUE(resized) << error;
+  EXPECT_EQ(resized->at("crop_rotate").at("aspect_ratio_preset"), "original");
+  EXPECT_NEAR(FramePixelAspect(*resized, source.width, source.height), 1.5, 1e-6);
+
+  const auto reactivated = EditorParameterCatalog::ToModelJson(
+      "crop_rotate", {{"aspect_preset", "original"}}, *resized, source, &error);
+  ASSERT_TRUE(reactivated) << error;
+  EXPECT_EQ(*reactivated, *reset);
+}
+
 TEST(EditorParameterCatalogTest, CompleteCropValueConstrainsForTheChangedValueOnly) {
   // editor.get -> change the angle -> editor.set with the complete value: the locked 16:9 frame
   // keeps its rectangle, because only the rotation changed.
@@ -615,48 +798,45 @@ TEST(EditorParameterCatalogTest, CompleteCropValueConstrainsForTheChangedValueOn
   auto        ui = EditorParameterCatalog::ToUiValue("crop_rotate", current, &error);
   ASSERT_TRUE(ui.has_value()) << error;
   (*ui)["angle_degrees"] = 2.0;
-  const auto model = EditorParameterCatalog::ToModelJson("crop_rotate", *ui, current, &error);
+  const auto model = EditorParameterCatalog::ToModelJson("crop_rotate", *ui, current,
+                                                         EditorParameterSource{4000, 3000}, &error);
   ASSERT_TRUE(model.has_value()) << error;
   const auto& rect = model->at("crop_rotate").at("crop_rect");
-  EXPECT_DOUBLE_EQ(rect.at("x").get<double>(), 0.1);
-  EXPECT_DOUBLE_EQ(rect.at("y").get<double>(), 0.2);
-  EXPECT_DOUBLE_EQ(rect.at("w").get<double>(), 0.5);
-  EXPECT_DOUBLE_EQ(rect.at("h").get<double>(), 0.4);
+  EXPECT_NEAR(rect.at("x").get<double>(), 0.1, kRoundTripTolerance);
+  EXPECT_NEAR(rect.at("y").get<double>(), 0.2, kRoundTripTolerance);
+  EXPECT_NEAR(rect.at("w").get<double>(), 0.5, kRoundTripTolerance);
+  EXPECT_NEAR(rect.at("h").get<double>(), 0.4, kRoundTripTolerance);
   EXPECT_DOUBLE_EQ(model->at("crop_rotate").at("angle_degrees").get<double>(), 2.0);
   // An aspect size change without a preset selects custom.
-  const auto custom =
-      EditorParameterCatalog::ToModelJson("crop_rotate", {{"aspect_width", 3.0}}, current, &error);
+  const auto custom = EditorParameterCatalog::ToModelJson(
+      "crop_rotate", {{"aspect_width", 3.0}}, current, EditorParameterSource{4000, 3000}, &error);
   ASSERT_TRUE(custom.has_value()) << error;
   EXPECT_EQ(custom->at("crop_rotate").at("aspect_ratio_preset"), "custom");
 }
 
-TEST(EditorParameterCatalogTest, PortraitAspectFlipFollowsOrientation) {
+TEST(EditorParameterCatalogTest, LegacyFixedAspectResolvesAgainstBothSourceOrientations) {
   const auto* entry = EditorParameterCatalog::Find("crop_rotate");
   ASSERT_NE(entry, nullptr);
   auto ui             = EditorParameterCatalog::UiDefault(*entry);
   ui["aspect_preset"] = "ratio_16_9";
-  const auto landscape =
-      EditorParameterCatalog::CropLockedAspectRatio(ui, EditorParameterSource{4000, 3000});
-  const auto portrait =
-      EditorParameterCatalog::CropLockedAspectRatio(ui, EditorParameterSource{3000, 4000});
-  const auto unknown = EditorParameterCatalog::CropLockedAspectRatio(ui, EditorParameterSource{});
-  ASSERT_TRUE(landscape.has_value());
-  ASSERT_TRUE(portrait.has_value());
-  ASSERT_TRUE(unknown.has_value());
-  EXPECT_NEAR(*landscape, 16.0 / 9.0, 1e-5);
-  EXPECT_NEAR(*portrait, 9.0 / 16.0, 1e-5);
-  EXPECT_NEAR(*unknown, 16.0 / 9.0, 1e-5);
+  ui["width"]         = 0.75;
 
-  // A square preset does not flip; the free preset is not locked.
+  EditorParameterCatalog::ResolveLegacyCropAspect(ui, {4000, 3000});
+  ASSERT_TRUE(EditorParameterCatalog::CropLockedAspectRatio(ui));
+  EXPECT_NEAR(*EditorParameterCatalog::CropLockedAspectRatio(ui), 16.0 / 9.0, 1e-5);
+  EditorParameterCatalog::ResolveLegacyCropAspect(ui, {3000, 4000});
+  ASSERT_TRUE(EditorParameterCatalog::CropLockedAspectRatio(ui));
+  EXPECT_NEAR(*EditorParameterCatalog::CropLockedAspectRatio(ui), 9.0 / 16.0, 1e-5);
+  EXPECT_EQ(ui.at("width"), 0.75);
+
   ui["aspect_preset"] = "ratio_1_1";
-  EXPECT_NEAR(*EditorParameterCatalog::CropLockedAspectRatio(ui, EditorParameterSource{3000, 4000}),
-              1.0, 1e-6);
+  EditorParameterCatalog::ResolveLegacyCropAspect(ui, {3000, 4000});
+  ASSERT_TRUE(EditorParameterCatalog::CropLockedAspectRatio(ui));
+  EXPECT_NEAR(*EditorParameterCatalog::CropLockedAspectRatio(ui), 1.0, 1e-6);
   ui["aspect_preset"] = "free";
-  EXPECT_FALSE(
-      EditorParameterCatalog::CropLockedAspectRatio(ui, EditorParameterSource{3000, 4000})
-          .has_value());
+  EXPECT_FALSE(EditorParameterCatalog::CropLockedAspectRatio(ui));
 
-  // A preset write on a portrait source fits a 9:16 frame and keeps the unoriented 16:9 size.
+  // A preset write on a portrait source stores its effective orientation.
   std::string error;
   const auto  full  = CropProjection(0.0, 0.0, 1.0, 1.0, 0.0, "free", 1.0, 1.0);
   const auto  model = EditorParameterCatalog::ToModelJson(
@@ -665,14 +845,63 @@ TEST(EditorParameterCatalogTest, PortraitAspectFlipFollowsOrientation) {
   ASSERT_TRUE(model.has_value()) << error;
   EXPECT_NEAR(FramePixelAspect(*model, 3000.0, 4000.0), 9.0 / 16.0, 1e-3);
   EXPECT_EQ(model->at("crop_rotate").at("aspect_ratio_preset"), "ratio_16_9");
-  EXPECT_DOUBLE_EQ(model->at("crop_rotate").at("aspect_ratio").at("width").get<double>(), 16.0);
-  EXPECT_DOUBLE_EQ(model->at("crop_rotate").at("aspect_ratio").at("height").get<double>(), 9.0);
+  EXPECT_DOUBLE_EQ(model->at("crop_rotate").at("aspect_ratio").at("width").get<double>(), 9.0);
+  EXPECT_DOUBLE_EQ(model->at("crop_rotate").at("aspect_ratio").at("height").get<double>(), 16.0);
   // The same write on a landscape source fits a 16:9 frame.
   const auto wide = EditorParameterCatalog::ToModelJson(
       "crop_rotate", {{"aspect_preset", "ratio_16_9"}}, full, EditorParameterSource{4000, 3000},
       &error);
   ASSERT_TRUE(wide.has_value()) << error;
   EXPECT_NEAR(FramePixelAspect(*wide, 4000.0, 3000.0), 16.0 / 9.0, 1e-3);
+}
+
+TEST(EditorParameterCatalogTest, ResizingASwappedFixedCropKeepsItsReciprocalRatio) {
+  const auto current = CropProjection(0.25, 0.25, 0.25, 0.75, 0, "ratio_16_9", 9.0, 16.0);
+  std::string error;
+  const auto resized = EditorParameterCatalog::ToModelJson(
+      "crop_rotate", {{"width", 0.3}}, current, {4000, 3000}, &error);
+  ASSERT_TRUE(resized) << error;
+  EXPECT_NEAR(FramePixelAspect(*resized, 4000.0, 3000.0), 9.0 / 16.0, 1e-6);
+  EXPECT_EQ(resized->at("crop_rotate").at("aspect_ratio_preset"), "ratio_16_9");
+  EXPECT_EQ(resized->at("crop_rotate").at("aspect_ratio"),
+            (nlohmann::json{{"width", 9.0}, {"height", 16.0}}));
+}
+
+TEST(EditorParameterCatalogTest, SwapAspectExchangesFreeAndCustomPixelDimensions) {
+  for (const char* preset : {"free", "custom"}) {
+    ImageGeometryModel  geometry;
+    ImageGeometryUpdate crop;
+    crop.crop_rect     = NormalizedRect{0.25f, 0.25f, 0.5f, 0.5f};
+    crop.aspect_preset = preset;
+    crop.aspect_ratio  = CropAspectRatio{2.0f, 1.0f};
+    geometry.ApplyUpdate(crop);
+    const auto update = SwapCropAspect(
+        geometry, {4000, 2000}, kEffectiveCropAspectDocumentFormatVersion);
+    ASSERT_TRUE(update && update->crop_rect);
+    EXPECT_NEAR(update->crop_rect->x + update->crop_rect->w * 0.5, 0.5, 1e-6);
+    EXPECT_NEAR(update->crop_rect->y + update->crop_rect->h * 0.5, 0.5, 1e-6);
+    EXPECT_FLOAT_EQ(update->crop_rect->w, 0.25f);
+    EXPECT_FLOAT_EQ(update->crop_rect->h, 1.0f);
+    EXPECT_EQ(update->aspect_ratio.has_value(), std::string_view(preset) == "custom");
+    geometry.ApplyUpdate(*update);
+    EXPECT_EQ(geometry.AspectPreset(), preset);
+    if (std::string_view(preset) == "custom") {
+      EXPECT_EQ(geometry.AspectRatio(), (CropAspectRatio{1.0f, 2.0f}));
+    }
+  }
+}
+
+TEST(EditorParameterCatalogTest, SwapAspectRejectsAnImpossibleFrameAndSkipsSquareFrames) {
+  ImageGeometryModel geometry;
+  EXPECT_FALSE(SwapCropAspect(geometry, {100, 100},
+                                                      kEffectiveCropAspectDocumentFormatVersion));
+  EXPECT_THROW((void)SwapCropAspect(
+                   geometry, {}, kEffectiveCropAspectDocumentFormatVersion),
+               std::invalid_argument);
+  EXPECT_THROW((void)SwapCropAspect(
+                   geometry, {1000000, 1}, kEffectiveCropAspectDocumentFormatVersion),
+               std::invalid_argument);
+  EXPECT_EQ(geometry.ToJson(), ImageGeometryModel{}.ToJson());
 }
 
 TEST(EditorParameterCatalogTest, InvalidEotfForSpaceIsRejectedWithValidList) {
@@ -1604,21 +1833,28 @@ TEST(EditorParameterCatalogTest, EachToneCurvePresetPassesTheCurveWrite) {
 TEST(EditorParameterCatalogTest, CurveWriteAppliesAPresetById) {
   std::string error;
   const auto  parsed = ParseEditorParameterWrite(
-      "curve", {{"curve", {{"points", "film_like"}, {"blue", "kodak_2383"}}}}, &error);
+      "curve", {{"curve", {{"points", "cl_digital"}, {"blue", "kodak_2383"}}}}, &error);
   ASSERT_TRUE(parsed.has_value()) << error;
   const auto* write = std::get_if<EditorCurveWrite>(&*parsed);
   ASSERT_NE(write, nullptr);
   ASSERT_TRUE(write->points.has_value());
-  EXPECT_EQ(*write->points, FindToneCurvePreset("film_like")->PointList());
+  EXPECT_EQ(*write->points, FindToneCurvePreset("cl_digital")->PointList());
   EXPECT_FALSE(write->red.has_value());
   ASSERT_TRUE(write->blue.has_value());
   EXPECT_EQ(*write->blue, FindToneCurvePreset("kodak_2383")->PointList());
 
-  EXPECT_FALSE(
-      ParseEditorParameterWrite("curve", {{"curve", {{"green", "velvia"}}}}, &error).has_value());
-  EXPECT_EQ(error, "curve.green names no Tone Curve preset: velvia; curve.presets lists them");
+  // An id that names no preset applies Cl. Digit: film_like, the id before #914, and any other.
+  const auto cl_digital = FindToneCurvePreset(kClDigitalToneCurvePresetId)->PointList();
+  for (const auto* id : {"film_like", "filmic", "velvia"}) {
+    const auto fallback = ParseEditorParameterWrite("curve", {{"curve", {{"green", id}}}}, &error);
+    ASSERT_TRUE(fallback.has_value()) << id << ": " << error;
+    const auto* green = std::get_if<EditorCurveWrite>(&*fallback);
+    ASSERT_NE(green, nullptr);
+    ASSERT_TRUE(green->green.has_value()) << id;
+    EXPECT_EQ(*green->green, cl_digital) << id;
+  }
   // A stored value holds points only.
-  EXPECT_FALSE(ParseEditorParameterValue("curve", {{"points", "film_like"}}, &error).has_value());
+  EXPECT_FALSE(ParseEditorParameterValue("curve", {{"points", "cl_digital"}}, &error).has_value());
 }
 
 TEST(EditorParameterCatalogTest, CurveValueWithoutAChannelKeyReadsThatChannelAsIdentity) {

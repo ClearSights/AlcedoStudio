@@ -202,9 +202,13 @@ auto BuildDevelopEntry(const PipelineDocument& document, const DevelopNodeModel&
       case AdjustmentTransferItemKind::LensCalibration:
         entry.lens_calib = FieldOwnedParameterJson("lens_calib", params);
         break;
-      case AdjustmentTransferItemKind::Geometry:
-        entry.geometry = document.Geometry().ToJson();
+      case AdjustmentTransferItemKind::Geometry: {
+        const auto revision = document.FormatVersion();
+        entry.geometry = document.Geometry().ToJson(
+            revision >= kOrientationDocumentFormatVersion,
+            revision >= kManualTransformDocumentFormatVersion);
         break;
+      }
       case AdjustmentTransferItemKind::NodeEnabled:
       case AdjustmentTransferItemKind::NodeMix:
       case AdjustmentTransferItemKind::Adjustment:
@@ -344,6 +348,19 @@ auto SelectAllTransferableItems(const PipelineDocument& document) -> AdjustmentT
     }
     selection.nodes.push_back(std::move(node));
   }
+  return selection;
+}
+
+auto SelectPresetItems(const PipelineDocument& document) -> AdjustmentTransferSelection {
+  auto selection = SelectAllTransferableItems(document);
+  for (auto& node : selection.nodes) {
+    std::erase_if(node.items, [](const AdjustmentTransferItemSelection& item) {
+      return item.kind == AdjustmentTransferItemKind::Geometry ||
+             item.kind == AdjustmentTransferItemKind::LensCalibration;
+    });
+  }
+  std::erase_if(selection.nodes,
+                [](const AdjustmentTransferNodeSelection& node) { return node.items.empty(); });
   return selection;
 }
 

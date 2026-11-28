@@ -16,6 +16,7 @@
 #include "edit/pipeline/pipeline_executor.hpp"
 #include "edit/runtime/curve_input_histogram.hpp"
 #include "edit/runtime/pipeline_apply_request.hpp"
+#include "edit/runtime/render_progress.hpp"
 #include "image/image.hpp"
 #include "image/image_buffer.hpp"
 #include "type/type.hpp"
@@ -48,9 +49,11 @@ struct RenderDesc {
   uint32_t             max_edge_            = 1024;       // max edge for thumbnail/export resize
   DecodeRes            decode_res_ = DecodeRes::QUARTER;  // RAW decode resolution for thumbnails
   // Copied unchanged into PipelineApplyRequest::geometry. Only the editor viewport port sets
-  // RotatedUncroppedSource (Geometry panel open); thumbnail, export, and the remote image analysis
+  // GeometryEditingSource (Geometry panel open); thumbnail, export, and the remote image analysis
   // rendition keep the default. The AI Mask analysis render does not use a PipelineTask.
   DocumentGeometryUse  document_geometry_ = DocumentGeometryUse::ApplyCropAndRotation;
+  /// Explicit internal final frame for a render whose transform is not stored in the document.
+  std::optional<ImageGeometryParams>        final_frame_geometry_;
   // Editor frames only: the Mask coverage probe of the frame and the coverage channel of its frame
   // role (Mask ranges D9, D10). An interactive render copies both into PipelineApplyRequest.
   std::optional<MaskCoverageProbe> mask_coverage_probe_;
@@ -90,6 +93,9 @@ struct PipelineTask {
   // for every task that renders; a task without one fails.
   std::shared_ptr<const PipelineGraphSnapshot>           snapshot_;
   std::function<bool()>                             cancel_requested_;
+  // Editor frames only: receives the steps of a render that reads the RAW file or runs the AI
+  // Denoise model (AI Denoise plan, DN14). Copied into PipelineApplyRequest::progress.
+  RenderProgressCallback                            render_progress_;
   // Optional control-plane completion (preview + export). Invoked once on every
   // terminal path so callers do not need a dedicated blocking worker thread.
   std::function<void(bool success, std::string message)> on_complete_;

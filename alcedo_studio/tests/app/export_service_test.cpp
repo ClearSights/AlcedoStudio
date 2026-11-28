@@ -7,40 +7,52 @@
 #include <OpenImageIO/imageio.h>
 #include <gtest/gtest.h>
 
+#include <QString>
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
+#include <cstdlib>
 #include <exiv2/exiv2.hpp>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <opencv2/core.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <variant>
 #include <vector>
 #if defined(ALCEDO_HAS_ULTRAHDR)
 #include <ultrahdr_api.h>
 #endif
 
+#include "app/editor_parameter_write.hpp"
+#include "app/editor_pipeline_command_service.hpp"
 #include "app/import_service.hpp"
+#include "app/pipeline_document_history.hpp"
 #include "app/pipeline_service.hpp"
+#include "app/project_package_backend.hpp"
 #include "app/project_service.hpp"
 #include "edit/graph/pipeline_document.hpp"
+#include "edit/history/mini_git_working_history.hpp"
 #include "edit/operators/utils/color_utils.hpp"
 #include "image/image.hpp"
 #include "io/image/export_color_profile_config.hpp"
 #include "io/image/export_icc_profile_resolver.hpp"
 #include "io/image/image_writer.hpp"
+#include "support/storage_invariants.hpp"
+#include "support/test_temp_directory.hpp"
 #include "type/supported_file_type.hpp"
 #include "utils/clock/time_provider.hpp"
 #include "utils/profiler/profiler.hpp"
 #include "utils/string/convert.hpp"
-#include "support/storage_invariants.hpp"
-#include "support/test_temp_directory.hpp"
 
 namespace alcedo {
 namespace {
@@ -155,6 +167,10 @@ auto ReadFileBytes(const std::filesystem::path& path) -> std::vector<uint8_t> {
 
 class ExportServiceTests : public ::testing::Test {
  protected:
+  /// Write one orientation edit, reopen the packed project, and compare full-resolution pixels.
+  void VerifyOrientationRestoresOnReopenAndExport(const EditorParameterWrite& write,
+                                                  FrameOrientation            expected_orientation);
+
   /// The test closed its project after production writes; TearDown checks the stored rows
   /// (#805). A test that writes broken rows on purpose sets it to false.
   bool check_storage_invariants_ = true;
@@ -587,6 +603,105 @@ TEST_F(ExportServiceTests, EnqueueRefusesTasksThatCannotResolveTheirCommittedSta
   EXPECT_TRUE(results->empty());
 }
 
+// #1018: a photo that is no longer in the project and a photo whose source file was deleted fail
+// alone with source_missing_; the other photo of the same run exports.
+TEST_F(ExportServiceTests, MissingPhotosFailAloneAndTheRunExportsTheOtherPhotos) {
+  ProjectService    project(db_path_, meta_path_);
+  auto              sleeve_service   = project.GetSleeveService();
+  auto              image_pool       = project.GetImagePoolService();
+  auto              pipeline_service = std::make_shared<PipelineMgmtService>(project.GetStorage());
+
+  ImportServiceImpl import_service(sleeve_service, image_pool, pipeline_service);
+  const auto        fixtures = CollectSupportedBatchImportImages(/*max_count=*/1);
+  if (fixtures.empty()) {
+    GTEST_SKIP() << "No supported images found under TEST_IMG_PATH";
+  }
+  const std::filesystem::path deleted_source =
+      temp_dir_ / (L"deleted-source" + std::filesystem::path(fixtures[0]).extension().wstring());
+  std::filesystem::copy_file(fixtures[0], deleted_source);
+
+  auto                       import_job = std::make_shared<ImportJob>();
+  std::promise<ImportResult> import_done;
+  auto                       import_done_fut = import_done.get_future();
+  import_job->on_finished_                   = [&import_done](const ImportResult& result) {
+    import_done.set_value(result);
+  };
+  import_job = import_service.ImportToFolder({fixtures[0], deleted_source}, L"", {}, import_job);
+  ASSERT_NE(import_job, nullptr);
+  ASSERT_EQ(import_done_fut.wait_for(120s), std::future_status::ready);
+  ASSERT_EQ(import_done_fut.get().failed_, 0u);
+  ASSERT_NE(import_job->import_log_, nullptr);
+  const auto snapshot = import_job->import_log_->Snapshot();
+  ASSERT_EQ(snapshot.created_.size(), 2u);
+  import_service.SyncImports(snapshot, L"");
+
+  ExportService                  export_service(sleeve_service, image_pool, pipeline_service);
+  std::optional<sl_element_id_t> kept_element_id;
+  std::optional<sl_element_id_t> deleted_element_id;
+  for (const auto& created : snapshot.created_) {
+    const auto source = image_pool->Read<std::filesystem::path>(
+        created.image_id_, [](std::shared_ptr<Image> img) { return img->image_path_; });
+    const bool is_deleted_source                               = source == deleted_source;
+    (is_deleted_source ? deleted_element_id : kept_element_id) = created.element_id_;
+
+    ExportTask task;
+    task.sleeve_id_                = created.element_id_;
+    task.image_id_                 = created.image_id_;
+    task.options_.format_          = ImageFormatType::JPEG;
+    task.options_.resize_enabled_  = true;
+    task.options_.max_length_side_ = 512;
+    task.options_.export_path_ =
+        export_dir_ / (is_deleted_source ? "deleted-source.jpg" : "kept-source.jpg");
+    AttachLegacyRecipe(task);
+    export_service.EnqueueExportTask(task);
+  }
+  ASSERT_TRUE(kept_element_id.has_value());
+  ASSERT_TRUE(deleted_element_id.has_value());
+  std::filesystem::remove(deleted_source);
+  constexpr sl_element_id_t kRemovedElementId = 987654;
+  constexpr image_id_t      kRemovedImageId   = 987654;
+  export_service.EnqueueMissingPhotoTask(kRemovedElementId, kRemovedImageId);
+
+  std::mutex                                               progress_mutex;
+  std::map<sl_element_id_t, ExportProgress>                finished_progress;
+  std::promise<std::shared_ptr<std::vector<ExportResult>>> done;
+  auto                                                     done_fut = done.get_future();
+  export_service.ExportAll(
+      [&progress_mutex, &finished_progress](const ExportProgress& progress) {
+        if (progress.task_finished_) {
+          std::lock_guard lock(progress_mutex);
+          finished_progress[progress.sleeve_id_] = progress;
+        }
+      },
+      [&done](std::shared_ptr<std::vector<ExportResult>> results) { done.set_value(results); });
+  ASSERT_EQ(done_fut.wait_for(600s), std::future_status::ready) << "Export timed out";
+  const auto results = done_fut.get();
+  ASSERT_NE(results, nullptr);
+  ASSERT_EQ(results->size(), 3u);
+
+  std::lock_guard lock(progress_mutex);
+  ASSERT_EQ(finished_progress.size(), 3u);
+  const auto& kept = finished_progress.at(*kept_element_id);
+  EXPECT_TRUE(kept.task_success_);
+  EXPECT_FALSE(kept.task_source_missing_);
+  for (const auto missing_id : {*deleted_element_id, kRemovedElementId}) {
+    const auto& missing = finished_progress.at(missing_id);
+    EXPECT_FALSE(missing.task_success_) << missing_id;
+    EXPECT_TRUE(missing.task_source_missing_) << missing_id;
+  }
+  EXPECT_EQ(std::count_if(results->begin(), results->end(),
+                          [](const ExportResult& result) { return result.success_; }),
+            1);
+  for (const auto& result : *results) {
+    EXPECT_EQ(result.source_missing_, !result.success_) << result.message_;
+    if (result.source_missing_) {
+      EXPECT_EQ(result.failed_stage_, "load-source");
+    }
+  }
+  AssertReadableNonEmptyImageFile(export_dir_ / "kept-source.jpg");
+  EXPECT_FALSE(std::filesystem::exists(export_dir_ / "deleted-source.jpg"));
+}
+
 namespace {
 void WriteFileBytes(const std::filesystem::path& path, const std::string& bytes) {
   std::ofstream out(path, std::ios::binary | std::ios::trunc);
@@ -708,6 +823,157 @@ TEST_F(ExportServiceTests, ReexportedRasterUsesExportProfileNotSourceIcc) {
   EXPECT_NE(exported_icc, source_icc);
   AssertReadableNonEmptyImageFile(export_path);
 }
+
+void ExportServiceTests::VerifyOrientationRestoresOnReopenAndExport(
+    const EditorParameterWrite& write, FrameOrientation expected_orientation) {
+  const auto* flip = std::get_if<EditorFlipImageWrite>(&write);
+  cv::Mat source(21, 35, CV_8UC3);
+  for (int y = 0; y < source.rows; ++y) {
+    for (int x = 0; x < source.cols; ++x) {
+      source.at<cv::Vec3b>(y, x) = {static_cast<std::uint8_t>(5 * x + 3 * y),
+                                    static_cast<std::uint8_t>(3 * x + 6 * y),
+                                    static_cast<std::uint8_t>(7 * x)};
+    }
+  }
+  const auto source_path = temp_dir_ / "source.png";
+  ASSERT_TRUE(cv::imwrite(source_path.string(), source));
+  sl_element_id_t element_id{};
+  image_id_t      image_id{};
+  const auto      export_image = [&](ProjectService&                             project,
+                                     const std::shared_ptr<PipelineMgmtService>& pipelines,
+                                     const std::filesystem::path& path, cv::Mat* result) {
+    ExportService service(project.GetSleeveService(), project.GetImagePoolService(), pipelines);
+    ExportTask    task;
+    task.sleeve_id_            = element_id;
+    task.image_id_             = image_id;
+    task.options_.format_      = ImageFormatType::PNG;
+    task.options_.export_path_ = path;
+    AttachLegacyRecipe(task);
+    service.EnqueueExportTask(task);
+    std::promise<std::shared_ptr<std::vector<ExportResult>>> done;
+    auto                                                     future = done.get_future();
+    service.ExportAll([&done](auto results) { done.set_value(std::move(results)); });
+    ASSERT_EQ(future.wait_for(180s), std::future_status::ready);
+    const auto results = future.get();
+    ASSERT_NE(results, nullptr);
+    ASSERT_EQ(results->size(), 1u);
+    ASSERT_TRUE(results->front().success_) << results->front().message_;
+    *result = ReadExportRgb8(results->front().output_path_);
+    ASSERT_FALSE(result->empty());
+  };
+
+  cv::Mat            baseline;
+  head_commit_hash_t oriented_head;
+  {
+    ProjectService    project(db_path_, meta_path_);
+    auto              pipelines = std::make_shared<PipelineMgmtService>(project.GetStorage());
+    ImportServiceImpl importer(project.GetSleeveService(), project.GetImagePoolService(),
+                               pipelines);
+    auto              job = std::make_shared<ImportJob>();
+    std::promise<ImportResult> done;
+    auto                       future = done.get_future();
+    job->on_finished_ = [&done](const ImportResult& result) { done.set_value(result); };
+    job               = importer.ImportToFolder({source_path}, L"", {}, job);
+    ASSERT_EQ(future.wait_for(120s), std::future_status::ready);
+    ASSERT_EQ(future.get().imported_, 1u);
+    const auto imported = job->import_log_->Snapshot();
+    importer.SyncImports(imported, L"");
+    ASSERT_EQ(imported.created_.size(), 1u);
+    element_id = imported.created_.front().element_id_;
+    image_id   = imported.created_.front().image_id_;
+    const auto commit = [&](const EditorParameterWrite& edit) {
+      const auto            base  = pipelines->LoadHistorySnapshot(element_id);
+      auto                  graph = std::make_shared<CommitGraph>(*base.graph_);
+      MiniGitWorkingHistory history(graph, std::make_shared<MiniGitJournal>());
+      const auto            working = pipelines->AcquireCommittedSnapshot(element_id);
+      ASSERT_NE(working, nullptr);
+      auto        document = ClonePipelineDocument(working->Document());
+      std::string error;
+      const auto  target = CompleteCurrentPanelParameterTarget(document, "crop_rotate", &error);
+      ASSERT_TRUE(target.has_value()) << error;
+      nlohmann::json before;
+      nlohmann::json after;
+      ASSERT_TRUE(ReadEditorParameterJson(document, *target, &before, &error)) << error;
+      ASSERT_TRUE(ApplyEditorParameterWrite(document, *target, edit, &error)) << error;
+      ASSERT_TRUE(ReadEditorParameterJson(document, *target, &after, &error)) << error;
+      const auto prepared =
+          history.PrepareAppendEdit(MakeSetParameterBatch(*target, before, after, true, true, ""));
+      ASSERT_TRUE(prepared.ready) << prepared.error;
+      const auto committed = history.PublishPreparedEdit(prepared);
+      ASSERT_TRUE(committed.committed) << committed.error;
+      const auto saved = pipelines->PersistHistory(base, *graph);
+      ASSERT_NE(saved, nullptr);
+      oriented_head = saved->Head();
+      ASSERT_TRUE(oriented_head.has_value());
+    };
+    if (flip != nullptr) {
+      ASSERT_NO_FATAL_FAILURE(
+          commit(ImageGeometryUpdate{.crop_rect = NormalizedRect{0.2f, 0.25f, 0.6f, 0.5f}}));
+    }
+    ASSERT_NO_FATAL_FAILURE(
+        export_image(project, pipelines, temp_dir_ / "baseline.png", &baseline));
+    EXPECT_EQ(baseline.size(), flip == nullptr ? source.size() : cv::Size(21, 11));
+    ASSERT_NO_FATAL_FAILURE(commit(write));
+    project.SaveProject(meta_path_);
+  }
+
+  const auto packed = temp_dir_ / "oriented.alcd";
+  QString    package_error;
+  ASSERT_TRUE(project_pack::WritePackedProject(packed, meta_path_, db_path_, &package_error))
+      << package_error.toStdString();
+  // Keep a copy only for a caller that will test this file with a previous application build.
+  if (flip == nullptr) {
+    if (const char* output = std::getenv("ALCEDO_TEST_ORIENTED_PROJECT_PATH")) {
+      std::filesystem::copy_file(packed, output, std::filesystem::copy_options::overwrite_existing);
+    }
+  }
+  std::filesystem::path reopened_db;
+  std::filesystem::path reopened_meta;
+  ASSERT_TRUE(project_pack::UnpackProjectToWorkspace(packed, temp_dir_ / "workspace",
+                                                     QStringLiteral("Oriented"), &reopened_db,
+                                                     &reopened_meta, &package_error))
+      << package_error.toStdString();
+  ProjectService reopened(reopened_db, reopened_meta);
+  auto           pipelines = std::make_shared<PipelineMgmtService>(reopened.GetStorage());
+  const auto     snapshot  = pipelines->AcquireCommittedSnapshot(element_id);
+  ASSERT_NE(snapshot, nullptr);
+  EXPECT_EQ(snapshot->Head(), oriented_head);
+  EXPECT_EQ(snapshot->Document().Geometry().Orientation(), expected_orientation);
+  cv::Mat actual;
+  ASSERT_NO_FATAL_FAILURE(export_image(reopened, pipelines, temp_dir_ / "oriented.png", &actual));
+  cv::Mat expected;
+  if (flip != nullptr) {
+    cv::flip(baseline, expected, flip->axis == ImageFlipAxis::Horizontal ? 1 : 0);
+  } else {
+    cv::rotate(baseline, expected, cv::ROTATE_90_CLOCKWISE);
+  }
+  ASSERT_EQ(actual.size(), expected.size());
+  ASSERT_EQ(actual.type(), expected.type());
+  EXPECT_EQ(cv::norm(actual, expected, cv::NORM_INF), 0.0);
+}
+
+TEST_F(ExportServiceTests, QuarterTurnsRestoreOnReopenAndExport) {
+  VerifyOrientationRestoresOnReopenAndExport(
+      EditorRotateImageWrite{QuarterTurnDirection::Right, {35, 21}},
+      FrameOrientation::Rotate90Clockwise);
+}
+
+class FlipExportServiceTests : public ExportServiceTests,
+                               public ::testing::WithParamInterface<ImageFlipAxis> {};
+
+TEST_P(FlipExportServiceTests, FlipPreservesCanvasAndRestoresAfterReopen) {
+  VerifyOrientationRestoresOnReopenAndExport(EditorFlipImageWrite{GetParam(), {35, 21}},
+                                             GetParam() == ImageFlipAxis::Horizontal
+                                                 ? FrameOrientation::FlipHorizontal
+                                                 : FrameOrientation::FlipVertical);
+}
+
+INSTANTIATE_TEST_SUITE_P(DisplayedAxes, FlipExportServiceTests,
+                         ::testing::Values(ImageFlipAxis::Horizontal, ImageFlipAxis::Vertical),
+                         [](const ::testing::TestParamInfo<ImageFlipAxis>& info) {
+                           return info.param == ImageFlipAxis::Horizontal ? "Horizontal"
+                                                                          : "Vertical";
+                         });
 
 TEST_F(ExportServiceTests, ExportPixelsAndIccUseTheSameRecipeColorConfiguration) {
   if (!std::filesystem::exists(std::filesystem::path(TEST_IMG_PATH) / "raw" / "linear_dng" /

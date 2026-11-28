@@ -37,6 +37,7 @@ auto MakeMapping(const ViewportWidgetInfo& widget, const ViewportImageInfo& imag
   mapping.geometry   = MaskEditGeometry::MakeIdentityPhotographGeometry(
       Extent2D{static_cast<std::uint32_t>(image.image_width),
                static_cast<std::uint32_t>(image.image_height)});
+  mapping.geometry.editing_crop_plane.emplace();
   return mapping;
 }
 
@@ -363,7 +364,7 @@ TEST(EditViewerLogicTests, CropInteractionControllerDoubleClickResetsCropAndRota
   crop_state.rotation_degrees          = -180.0f;
   state.SetCropOverlayState(crop_state);
 
-  const auto result = controller.HandleDoubleClick(state);
+  const auto result = controller.HandleDoubleClick(state, MakeMapping(kWidgetInfo, kImageInfo));
   EXPECT_TRUE(result.consumed);
   ASSERT_TRUE(result.rect_changed.has_value());
   ASSERT_TRUE(result.rotation_changed.has_value());
@@ -381,17 +382,17 @@ TEST(EditViewerLogicTests, CropInteractionControllerDoubleClickResetsCropAndRota
 TEST(EditViewerLogicTests, CropGeometryHitTestPrefersCornersOverEdges) {
   CropOverlayState crop;
   crop.rect          = QRectF(0.2, 0.2, 0.4, 0.4);
-  const auto corners = CropInteractionController::CropCornersWidget(
-      crop, MakeMapping(kWidgetInfo, kImageInfo));
+  const auto corners =
+      CropInteractionController::MapCropToWidget(crop, MakeMapping(kWidgetInfo, kImageInfo));
   ASSERT_TRUE(corners.has_value());
 
-  const auto hit = CropGeometry::HitTestWidgetGeometry(*corners, (*corners)[0]);
+  const auto hit = CropGeometry::HitTestWidgetGeometry(corners->corners, corners->corners[0]);
   EXPECT_EQ(hit.corner_index, 0);
   EXPECT_EQ(hit.edge, CropEdge::None);
-  EXPECT_FALSE(hit.rotate_handle_hit);
+  EXPECT_FALSE(hit.rotate_hit);
 }
 
-TEST(EditViewerLogicTests, OverlayGeometryBuildsCropCornersAndRotateHandleAtMultipleDpr) {
+TEST(EditViewerLogicTests, OverlayGeometryBuildsCropCornersAndAngleBadgeAtMultipleDpr) {
   for (const float dpr : {1.0f, 1.5f, 2.0f}) {
     EditViewerOverlaySnapshot snapshot;
     snapshot.widget_info = {800, 600, dpr};
@@ -415,7 +416,8 @@ TEST(EditViewerLogicTests, OverlayGeometryBuildsCropCornersAndRotateHandleAtMult
       EXPECT_GE(corner.y(), -1.0);
       EXPECT_LE(corner.y(), 601.0);
     }
-    EXPECT_NE(geometry.rotate_stem_widget, geometry.rotate_handle_widget);
+    // The angle badge sits outside the top edge.
+    EXPECT_LT(geometry.angle_badge_widget.y(), geometry.crop_corners_widget[0].y());
 
     // Round-trip a corner through UV to prove coordinate space stability at this DPR.
     const auto uv = ViewportMapper::WidgetPointToImageUv(
@@ -466,11 +468,10 @@ TEST(EditViewerLogicTests, OverlayGeometryCropCornersStayInsideImageForAllViewpo
       EXPECT_LE(corner.y(), geometry.image_rect.bottom() + 1.0) << c.name;
     }
 
-    // Rotate handle is offset outside the crop edge.
-    const auto center = CropGeometry::CropCenterWidgetPoint(geometry.crop_corners_widget);
-    const auto stem_to_handle = geometry.rotate_handle_widget - geometry.rotate_stem_widget;
-    EXPECT_GT(QPointF::dotProduct(stem_to_handle, stem_to_handle), 1.0) << c.name;
-    EXPECT_NE(geometry.rotate_handle_widget, center) << c.name;
+    // The angle badge anchor is outside the crop frame.
+    EXPECT_FALSE(
+        CropGeometry::IsPointInsideQuad(geometry.crop_corners_widget, geometry.angle_badge_widget))
+        << c.name;
   }
 }
 

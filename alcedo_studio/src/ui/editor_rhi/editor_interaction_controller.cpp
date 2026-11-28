@@ -13,6 +13,7 @@
 #include <cmath>
 #include <mutex>
 
+#include "edit/geometry/frame_orientation.hpp"
 #include "ui/editor_rhi/ai_mask_input_overlay_item.hpp"
 #include "ui/editor_rhi/editor_overlay_item.hpp"
 #include "ui/editor_rhi/editor_viewport_item.hpp"
@@ -91,6 +92,11 @@ auto EditorInteractionController::cropRotationDegrees() const -> float {
   return viewer_state_.GetCropOverlay().rotation_degrees;
 }
 
+auto EditorInteractionController::rotationLabelDegrees() const -> float {
+  const float angle = cropRotationDegrees();
+  return FrameOrientationReflects(displayed_mask_geometry_.orientation) ? -angle : angle;
+}
+
 auto EditorInteractionController::aspectLocked() const -> bool {
   return viewer_state_.GetCropOverlay().aspect_locked;
 }
@@ -99,16 +105,24 @@ auto EditorInteractionController::aspectRatio() const -> float {
   return viewer_state_.GetCropOverlay().aspect_ratio;
 }
 
-auto EditorInteractionController::rotateHandleItemPos() const -> QPointF {
+auto EditorInteractionController::angleBadgeItemPos() const -> QPointF {
   const auto geometry = overlayGeometry();
   if (!geometry.crop_corners_valid) {
     return {};
   }
-  return geometry.rotate_handle_widget;
+  return geometry.angle_badge_widget;
 }
 
 auto EditorInteractionController::overlayGeometryValid() const -> bool {
-  return overlayGeometry().image_rect_valid;
+  return overlayGeometry().crop_corners_valid;
+}
+
+void EditorInteractionController::setCropFitMargin(qreal margin) {
+  if (crop_fit_margin_ == margin) {
+    return;
+  }
+  crop_fit_margin_ = margin;
+  emitViewAndOverlay();
 }
 
 void EditorInteractionController::setCropToolEnabled(bool enabled) {
@@ -269,6 +283,7 @@ void EditorInteractionController::setInteractionEnabled(bool enabled) {
     crop_interaction_controller_.Cancel(viewer_state_);
     stopZoomAnimation();
     applyCursor(std::nullopt, true);
+    emit overlayGeometryChanged();
   }
   emit interactionEnabledChanged();
 }
@@ -441,7 +456,8 @@ void EditorInteractionController::handleDoubleTap(qreal x, qreal y) {
   }
   const auto crop_state = viewer_state_.GetCropOverlay();
   if (crop_state.tool_enabled && crop_state.overlay_visible) {
-    const auto crop_result = crop_interaction_controller_.HandleDoubleClick(viewer_state_);
+    const auto crop_result =
+        crop_interaction_controller_.HandleDoubleClick(viewer_state_, maskEditViewMapping());
     if (crop_result.consumed) {
       applyCropInteractionResult(crop_result);
       return;
@@ -573,7 +589,7 @@ void EditorInteractionController::resetCropToFull() {
 
 QPointF EditorInteractionController::itemPointToImageUv(qreal x, qreal y) const {
   const auto view = viewer_state_.GetViewTransform();
-  float      zoom = view.zoom;
+  float      zoom = view.zoom * cropFitZoom();
   QVector2D  pan  = view.pan;
   if (presentation_mode_ == FramePresentationMode::RoiFrame) {
     zoom = 1.0f;
@@ -586,7 +602,7 @@ QPointF EditorInteractionController::itemPointToImageUv(qreal x, qreal y) const 
 
 QPointF EditorInteractionController::imageUvToItemPoint(qreal u, qreal v) const {
   const auto view = viewer_state_.GetViewTransform();
-  float      zoom = view.zoom;
+  float      zoom = view.zoom * cropFitZoom();
   QVector2D  pan  = view.pan;
   if (presentation_mode_ == FramePresentationMode::RoiFrame) {
     zoom = 1.0f;
@@ -599,7 +615,7 @@ QPointF EditorInteractionController::imageUvToItemPoint(qreal u, qreal v) const 
 
 bool EditorInteractionController::isItemPointInsideImage(qreal x, qreal y) const {
   const auto view = viewer_state_.GetViewTransform();
-  float      zoom = view.zoom;
+  float      zoom = view.zoom * cropFitZoom();
   QVector2D  pan  = view.pan;
   if (presentation_mode_ == FramePresentationMode::RoiFrame) {
     zoom = 1.0f;
@@ -611,16 +627,22 @@ bool EditorInteractionController::isItemPointInsideImage(qreal x, qreal y) const
 
 void EditorInteractionController::setDisplayedMaskGeometry(const ResolvedRenderGeometry& geometry) {
   const auto& current = displayed_mask_geometry_;
-  const bool  same =
-      current.full_reference_extent == geometry.full_reference_extent &&
-      current.render_extent == geometry.render_extent &&
-      current.edit_extent == geometry.edit_extent &&
-      current.decoded_extent == geometry.decoded_extent &&
-      MatrixApproxEqual(current.render_to_reference, geometry.render_to_reference) &&
-      MatrixApproxEqual(current.reference_to_render, geometry.reference_to_render) &&
-      MatrixApproxEqual(current.reference_to_edit, geometry.reference_to_edit) &&
-      MatrixApproxEqual(current.edit_to_render, geometry.edit_to_render) &&
-      MatrixApproxEqual(current.decoded_to_reference, geometry.decoded_to_reference);
+  const bool  same_projective =
+      (!current.projective && !geometry.projective) ||
+      (current.projective && geometry.projective &&
+       current.projective->render_to_reference == geometry.projective->render_to_reference &&
+       current.projective->reference_to_render == geometry.projective->reference_to_render);
+  const bool same = same_projective && current.orientation == geometry.orientation &&
+                    current.editing_crop_plane == geometry.editing_crop_plane &&
+                    current.full_reference_extent == geometry.full_reference_extent &&
+                    current.render_extent == geometry.render_extent &&
+                    current.edit_extent == geometry.edit_extent &&
+                    current.decoded_extent == geometry.decoded_extent &&
+                    MatrixApproxEqual(current.render_to_reference, geometry.render_to_reference) &&
+                    MatrixApproxEqual(current.reference_to_render, geometry.reference_to_render) &&
+                    MatrixApproxEqual(current.reference_to_edit, geometry.reference_to_edit) &&
+                    MatrixApproxEqual(current.edit_to_render, geometry.edit_to_render) &&
+                    MatrixApproxEqual(current.decoded_to_reference, geometry.decoded_to_reference);
   if (same) {
     return;
   }
@@ -650,7 +672,7 @@ auto EditorInteractionController::maskEditViewMapping() const -> MaskEditViewMap
   mapping.geometry   = displayed_mask_geometry_;
   mapping.presentation = presentation_mode_;
   const auto view     = viewer_state_.GetViewTransform();
-  mapping.zoom        = view.zoom;
+  mapping.zoom         = view.zoom * cropFitZoom();
   mapping.pan         = view.pan;
   if (presentation_mode_ == FramePresentationMode::RoiFrame) {
     mapping.zoom = 1.0f;
@@ -689,6 +711,8 @@ auto EditorInteractionController::overlaySnapshot() const -> EditViewerOverlaySn
   snapshot.presentation_mode  = presentation_mode_;
   snapshot.detail_roi_visible = detail_roi_visible_;
   snapshot.detail_roi_uv      = detail_roi_uv_;
+  snapshot.crop_rotation_active = crop_interaction_controller_.RotationActive();
+  snapshot.crop_drag_active     = crop_interaction_controller_.DragActive();
   return snapshot;
 }
 
@@ -701,6 +725,7 @@ auto EditorInteractionController::viewerViewState() const -> ViewerViewState {
   state.snapshot                   = viewer_state_.Snapshot();
   state.prefer_interactive_primary = state.snapshot.view_transform.zoom > 1.0f + 1.0e-4f;
   state.allow_detail_patch         = state.prefer_interactive_primary;
+  state.snapshot.view_transform.zoom *= cropFitZoom();
   return state;
 }
 
@@ -741,13 +766,28 @@ auto EditorInteractionController::viewLockedToFit() const -> bool {
   return crop.tool_enabled && crop.overlay_visible;
 }
 
+/// Fits the complete image inside the viewport with room for controls outside its corners.
+auto EditorInteractionController::cropFitZoom() const -> float {
+  if (!viewLockedToFit() || crop_fit_margin_ <= 0.0) {
+    return 1.0f;
+  }
+  const auto   widget = widgetInfo();
+  const auto   image  = interactionImageInfo();
+  const auto   scale  = ViewportMapper::ComputeLetterboxScale(widget, image);
+  const double width  = widget.widget_width;
+  const double height = widget.widget_height;
+  const double margin = std::min(crop_fit_margin_, 0.25 * std::min(width, height));
+  return static_cast<float>(std::min({1.0, (width - 2.0 * margin) / (width * scale.x),
+                                      (height - 2.0 * margin) / (height * scale.y)}));
+}
+
 auto EditorInteractionController::fitFraction() const -> float {
   const Extent2D displayed = displayed_mask_geometry_.edit_extent;
   if (displayed.Empty() || widget_info_.widget_width <= 0 || widget_info_.widget_height <= 0) {
     return 0.0f;
   }
   // The presented frame's edit extent is the displayed photograph in source
-  // pixels: the cropped output, or the rotated source while the Geometry panel
+  // pixels: the cropped output, or the editing image while the Geometry panel
   // is open. Letterbox scale is aspect-only, so it matches the render reference.
   const ViewportImageInfo effective{static_cast<int>(displayed.width),
                                     static_cast<int>(displayed.height)};
@@ -758,7 +798,7 @@ auto EditorInteractionController::fitFraction() const -> float {
   const float fx         = scale.x * viewport_w / static_cast<float>(effective.image_width);
   const float fy         = scale.y * viewport_h / static_cast<float>(effective.image_height);
   // fx and fy are equal (aspect preserved); min is robust to float rounding.
-  return std::min(fx, fy);
+  return std::min(fx, fy) * cropFitZoom();
 }
 
 auto EditorInteractionController::maxZoomField() const -> float {
