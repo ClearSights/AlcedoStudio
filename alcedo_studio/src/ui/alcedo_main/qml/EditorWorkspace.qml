@@ -7,6 +7,18 @@ import Alcedo.Main 1.0
 // presentation surface; the surrounding shell remains QML-owned.
 Item {
     id: root
+
+    function nextPhotoForFlag(elementId) {
+        return editorFilmstrip.nextPhotoForFlag(elementId)
+    }
+
+    function nextPhotoFlagPosition(elementId) {
+        return editorFilmstrip.nextPhotoFlagPosition(elementId)
+    }
+
+    function advanceAfterFlag(elementId, locatedPhoto) {
+        editorFilmstrip.advanceAfterFlag(elementId, locatedPhoto)
+    }
     objectName: "editorWorkspace"
 
     property var theme: null
@@ -1128,6 +1140,8 @@ Item {
         && editorInteraction.cropToolEnabled,
         root.maskEditScopeActive || root.aiMaskToolActive || root.comparisonActive,
         root, root.Window.activeFocusItem)
+    readonly property bool photoFlagShortcutsAvailable: !root.cropEditShortcutScope
+        && !root.maskEditScopeActive && !root.aiMaskToolActive && !root.comparisonActive
 
     RegisteredShortcut {
         commandId: "crop.cycleGuide"

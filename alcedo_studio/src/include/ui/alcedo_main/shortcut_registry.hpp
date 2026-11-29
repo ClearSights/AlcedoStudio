@@ -31,6 +31,7 @@ inline constexpr const char* kTextInput        = "text.input";
 inline constexpr const char* kEditorMaskEdit   = "editor.maskEdit";
 inline constexpr const char* kEditorComparison = "editor.comparison";
 inline constexpr const char* kEditorCropEdit   = "editor.cropEdit";
+inline constexpr const char* kEditorPhotoFlags = "editor.photoFlags";
 inline constexpr const char* kEditorFilmstrip  = "editor.filmstrip";
 inline constexpr const char* kEditorVersions   = "editor.versions";
 inline constexpr const char* kEditorLut        = "editor.lut";

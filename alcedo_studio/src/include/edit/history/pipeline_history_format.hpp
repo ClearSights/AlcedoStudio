@@ -45,9 +45,13 @@ namespace alcedo {
  * changes. Builds through 0.16.0 reject the project before writing project data.
  * Prior revisions retain their original serialized bytes.
  *
+ * Project metadata 0.18.0 combines those changes with the three-state photo flag. Opening
+ * a project with a legacy Delete mark migrates it to a photo flag. Readers through 0.17.0
+ * reject a 0.18.0 project before writing project data.
+ *
  * | Identity | Constant | Value |
  * | --- | --- | --- |
- * | Project metadata | @ref kProjectFileVersion | 0.17.0 |
+ * | Project metadata | @ref kProjectFileVersion | 0.18.0 |
  * | Packed project header | @ref kPackedProjectFormatVersion | 7 |
  * | Pipeline document JSON | @ref kPipelineDocumentFormatVersion | 11 |
  * | Image edit schema | @ref kImageEditSchemaVersion | 5 |
@@ -61,7 +65,7 @@ namespace alcedo {
  */
 
 /// Project metadata version written by SaveProject and required on open.
-inline constexpr std::string_view kProjectFileVersion = "0.17.0";
+inline constexpr std::string_view kProjectFileVersion = "0.18.0";
 /// Inclusive lower bound of accepted project metadata: 0.10.0 opens and gains the mark columns
 /// and the mounted folder records and stack tables.
 inline constexpr std::string_view kMinSupportedProjectFileVersion = "0.10.0";

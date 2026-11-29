@@ -1,4 +1,5 @@
 import QtQuick
+import "PhotoFlags.js" as PhotoFlags
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
@@ -992,6 +993,11 @@ ApplicationWindow {
     readonly property bool photoShortcutInputBlocked: appDialogs.photoShortcutInputBlocked
         || (root.activeWorkspace === "editor" && workspaceHost.editorItem
             && workspaceHost.editorItem.lockedNodeMaskPromptVisible)
+    // Photo review yields to editor tools that can use the same keys.
+    readonly property string photoFlagShortcutScope: root.activeWorkspace === "editor"
+        ? (workspaceHost.editorItem && workspaceHost.editorItem.photoFlagShortcutsAvailable
+           ? "editor.photoFlags" : "")
+        : root.activeShortcutScope
 
     PhotoRatingShortcuts {
         workspace: root.activeWorkspace
@@ -1055,6 +1061,26 @@ ApplicationWindow {
                         && appModules.editorSession.closeInFlight !== true
         suppressWhileEditing: false
         onActivated: appModules.editorSession.PersistCurrentImage()
+    }
+
+    Repeater {
+        model: [
+            { command: "pickPhoto", flag: PhotoFlags.picked, advance: false },
+            { command: "clearPhotoFlag", flag: PhotoFlags.unflagged, advance: false },
+            { command: "markPhotoForDeletion", flag: PhotoFlags.markedForDeletion, advance: false },
+            { command: "pickPhotoAndAdvance", flag: PhotoFlags.picked, advance: true },
+            { command: "clearPhotoFlagAndAdvance", flag: PhotoFlags.unflagged, advance: true },
+            { command: "markPhotoForDeletionAndAdvance",
+              flag: PhotoFlags.markedForDeletion, advance: true }
+        ]
+        delegate: RegisteredShortcut {
+            required property var modelData
+            commandId: root.activeWorkspace + "." + modelData.command
+            activeScope: root.photoFlagShortcutScope
+            commandEnabled: root.backendInteractive && !root.photoShortcutInputBlocked
+            onActivated: imageActionsController.requestPhotoFlagShortcut(modelData.flag,
+                                                                          modelData.advance)
+        }
     }
 
     // ── Accelerator preparation overlay ───────────────────────────────

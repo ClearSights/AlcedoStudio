@@ -138,7 +138,7 @@ TEST_F(ProjectMaintenanceServiceTest,
   Add(3);
   Execute(
       "UPDATE Image SET color_labels=1 WHERE id=2;"
-      "UPDATE Image SET delete_mark=true WHERE id=3");
+      "UPDATE Image SET photo_flag=2 WHERE id=3");
   ASSERT_TRUE(service_.Scan(*store_));
   EXPECT_TRUE(Find(1).removable);
   EXPECT_EQ(Find(1).retained_id, 2);

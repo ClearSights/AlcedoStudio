@@ -1,3 +1,4 @@
+import "PhotoFlags.js" as PhotoFlags
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.impl
@@ -40,6 +41,7 @@ Item {
     required property int rating
     required property int colorLabels
     required property bool deleteMark
+    required property int photoFlag
     required property bool isHdr
     required property bool isEdited
     required property var editedAt
@@ -195,8 +197,8 @@ Item {
         if (colorLabels !== 0) {
             parts.push(labelDots.Accessible.name)
         }
-        if (deleteMark) {
-            parts.push(deleteMarkItem.Accessible.name)
+        if (photoFlag !== PhotoFlags.unflagged) {
+            parts.push(PhotoFlags.label(photoFlag))
         }
         return parts.join(", ")
     }
@@ -266,15 +268,22 @@ Item {
         ThumbnailEditMark {
             id: editMark
             compact: tile.view.columns >= 8
-            x: photoArea.width - width
-               - (tile.thumbnailShowsErrorText ? 30 : editMark.inset)
-            y: editMark.inset
+            rightInset: tile.thumbnailShowsErrorText ? 30 : editMark.inset
+            warningHeight: tile.thumbnailShowsErrorText
+                           ? sourceWarning.height + sourceWarning.anchors.margins : 0
+            flagVisible: pickFlag.visible
             edited: tile.isEdited
             editedAt: tile.editedAt
             versionName: tile.editVersionName
             pointerOver: tile.view.hoveredEditMarkIndex === tile.photoIndex
         }
+        ThumbnailPhotoFlag {
+            id: pickFlag
+            anchorMark: editMark
+            flag: tile.photoFlag
+        }
         Rectangle {
+            id: sourceWarning
             anchors.top: parent.top
             anchors.right: parent.right
             anchors.margins: 8

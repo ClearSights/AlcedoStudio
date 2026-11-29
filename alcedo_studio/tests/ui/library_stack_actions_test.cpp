@@ -226,9 +226,9 @@ TEST_F(LibraryStackActionsTest, CoverMarksAndAlbumLinkUseOnlyExplicitTargets) {
       host->library_mutations()->SetDeleteMarkOfTargets(targets, true).value("started").toBool());
   ASSERT_TRUE(WaitForSignal(marks, 30000));
   auto rows = Rows();
-  EXPECT_TRUE(rows[0].delete_mark_);
-  EXPECT_FALSE(rows[1].delete_mark_);
-  EXPECT_FALSE(rows[2].delete_mark_);
+  EXPECT_EQ(rows[0].photo_flag_, PhotoFlag::kMarkedForDeletion);
+  EXPECT_EQ(rows[1].photo_flag_, PhotoFlag::kUnflagged);
+  EXPECT_EQ(rows[2].photo_flag_, PhotoFlag::kUnflagged);
   marks.clear();
   ASSERT_TRUE(host->library_mutations()
                   ->SetColorLabelOfTargets(targets, 1, true)

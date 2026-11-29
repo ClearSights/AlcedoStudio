@@ -219,12 +219,13 @@ auto ScopesCanCoactivate(const ShortcutScope& first, const ShortcutScope& second
     return true;
   }
   const QString editor     = QLatin1String(shortcut_scope::kWorkspaceEditor);
+  const QLatin1String photo_ratings(shortcut_scope::kWorkspacePhotoRatings);
   const QLatin1String crop_edit(shortcut_scope::kEditorCropEdit);
   if (first == crop_edit || second == crop_edit) {
     // Crop remains active when an editor-local surface has focus. Mask edit,
     // comparison, text entry, and shortcut capture leave the crop scope inactive.
     const auto& other = first == crop_edit ? second : first;
-    return other == editor || IsEditorLocalScope(other);
+    return other == editor || other == photo_ratings || IsEditorLocalScope(other);
   }
   const QString mask_edit  = QLatin1String(shortcut_scope::kEditorMaskEdit);
   const QString comparison = QLatin1String(shortcut_scope::kEditorComparison);
@@ -236,7 +237,11 @@ auto ScopesCanCoactivate(const ShortcutScope& first, const ShortcutScope& second
   const auto pair_with = [&is_mode](const ShortcutScope& scope) {
     return IsEditorLocalScope(scope) || is_mode(scope);
   };
-  const QString photo_ratings = QLatin1String(shortcut_scope::kWorkspacePhotoRatings);
+  const QLatin1String photo_flags(shortcut_scope::kEditorPhotoFlags);
+  if (first == photo_flags || second == photo_flags) {
+    const auto& other = first == photo_flags ? second : first;
+    return other == editor || other == photo_ratings || IsEditorLocalScope(other);
+  }
   if (first == photo_ratings || second == photo_ratings) {
     const ShortcutScope& other = first == photo_ratings ? second : first;
     return other == editor || other == QLatin1String(shortcut_scope::kWorkspaceLibrary) ||
@@ -259,8 +264,10 @@ auto MayShareScopes(const ShortcutScope& first, const ShortcutScope& second) -> 
     return true;
   }
   const QLatin1String photo_ratings(shortcut_scope::kWorkspacePhotoRatings);
+  const QLatin1String photo_flags(shortcut_scope::kEditorPhotoFlags);
   const QLatin1String viewport(shortcut_scope::kEditorViewport);
-  if (first == photo_ratings || second == photo_ratings || first == viewport || second == viewport) {
+  if (first == photo_ratings || second == photo_ratings || first == photo_flags ||
+      second == photo_flags || first == viewport || second == viewport) {
     // These commands stay active alongside Editor mode commands when focus permits.
     return false;
   }

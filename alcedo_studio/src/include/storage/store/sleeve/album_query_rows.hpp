@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 
+#include "image/photo_flag.hpp"
 #include "storage/mapper/duckorm/duckdb_orm.hpp"
 #include "storage/store/sleeve/element_store.hpp"
 namespace alcedo::album_query_rows {
@@ -14,12 +15,10 @@ namespace alcedo::album_query_rows {
 inline constexpr const char* kMatchSetResultColumns =
     "s.file_id, s.image_id, s.file_name, s.camera_model, s.lens, "
     "CAST(s.capture_date AS VARCHAR), s.rating, CAST(epoch(s.added_time) AS BIGINT), "
-    "s.color_labels, s.delete_mark";
+    "s.color_labels, s.photo_flag";
 
-/// One row of kSearchResultColumns or kMatchSetResultColumns. The text, rating, and mark
-/// columns are optional: databases written before their NOT NULL defaults (and the #768 mark
-/// migration, which adds no NOT NULL constraint) can hold NULL there, and a NULL reads as the
-/// empty text, rating 0, no color label, and no Delete mark.
+/// One row of kSearchResultColumns or kMatchSetResultColumns. Older databases can still have
+/// NULL in the text, rating, and color-label columns. The photo flag migration supplies a value.
 struct SearchResultDbRow {
   int64_t                    file_id  = 0;
   int64_t                    image_id = 0;
@@ -30,13 +29,13 @@ struct SearchResultDbRow {
   std::optional<int32_t>     rating;
   std::optional<int64_t>     added_time;
   std::optional<uint8_t>     color_labels;
-  std::optional<bool>        delete_mark;
+  std::optional<uint8_t>     photo_flag;
   using Columns =
       duckorm::RowColumns<&SearchResultDbRow::file_id, &SearchResultDbRow::image_id,
                           &SearchResultDbRow::file_name, &SearchResultDbRow::camera_model,
                           &SearchResultDbRow::lens, &SearchResultDbRow::capture_date,
                           &SearchResultDbRow::rating, &SearchResultDbRow::added_time,
-                          &SearchResultDbRow::color_labels, &SearchResultDbRow::delete_mark>;
+                          &SearchResultDbRow::color_labels, &SearchResultDbRow::photo_flag>;
 };
 
 inline auto ToSearchResultRow(const SearchResultDbRow& row) -> SearchResultRow {
@@ -49,7 +48,7 @@ inline auto ToSearchResultRow(const SearchResultDbRow& row) -> SearchResultRow {
                          .rating_       = static_cast<int>(row.rating.value_or(0)),
                          .color_labels_ = static_cast<ColorLabelMask>(row.color_labels.value_or(0) &
                                                                       kColorLabelMaskAll),
-                         .delete_mark_  = row.delete_mark.value_or(false),
+                         .photo_flag_   = PhotoFlagFromCode(row.photo_flag.value()).value(),
                          .added_time_   = row.added_time};
 }
 
