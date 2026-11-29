@@ -41,6 +41,8 @@
 #include "image/image.hpp"
 #include "json.hpp"
 #include "library_search_test_support.hpp"
+
+#include "resources/compat/project_version_reader_012.hpp"
 #include "sleeve/storage.hpp"
 #include "storage/store/edit_history/commit_graph_store.hpp"
 #include "support/project_compat_render.hpp"
@@ -418,6 +420,8 @@ TEST(ProjectCompatibilityTest, Version010ProjectGainsLibraryMarksAndKeepsRootIds
   }
 
   EXPECT_EQ(ReadProjectFileVersion(meta_path), project_pack::kProjectFileVersion);
+  EXPECT_EQ(QueryDatabaseFileInt64(db_path, "SELECT COUNT(*) FROM PhotoStack"), 0);
+  EXPECT_EQ(QueryDatabaseFileInt64(db_path, "SELECT COUNT(*) FROM PhotoStackMember"), 0);
   EXPECT_EQ(QueryDatabaseFileInt64(db_path, kImageMarkColumnCountSql), 2);
   EXPECT_EQ(QueryDatabaseFileInt64(db_path, kMountedElementCountSql), 0);
   EXPECT_EQ(QueryDatabaseFileInt64(
@@ -512,6 +516,24 @@ TEST(ProjectCompatibilityTest, LegacyDeleteMarksMapToFlagsAndPreserveOtherImageD
                 "SELECT COUNT(*) FROM information_schema.columns WHERE table_name = 'Image' "
                 "AND column_name = 'delete_mark'"),
             0);
+}
+
+TEST(ProjectCompatibilityTest, StackMetadataIsRejectedByTheVersion012Reader) {
+  EXPECT_TRUE(test::version_012::ProjectVersionIsSupported("0.10.0"));
+  EXPECT_TRUE(test::version_012::ProjectVersionIsSupported("0.11.0"));
+  EXPECT_TRUE(test::version_012::ProjectVersionIsSupported("0.12.0"));
+  EXPECT_FALSE(test::version_012::ProjectVersionIsSupported("0.13.0"));
+  EXPECT_EQ(kProjectFileVersion, "0.16.1");
+  EXPECT_FALSE(test::version_012::ProjectVersionIsSupported(kProjectFileVersion));
+  EXPECT_EQ(kPackedProjectFormatVersion, 7);
+  EXPECT_EQ(kPipelineDocumentFormatVersion, 7);
+  EXPECT_EQ(kImageEditSchemaVersion, 5);
+  EXPECT_EQ(kCommitFormatVersion, 5);
+  EXPECT_EQ(kChainFormatVersion, 5);
+  EXPECT_EQ(kRootStateFormatVersion, 5);
+  EXPECT_EQ(kCheckpointStateFormatVersion, 5);
+  EXPECT_EQ(kMiniGitJournalRecordFormatVersion, 7);
+  EXPECT_EQ(kAdjustmentTransferSchema, "alcedo.adjustment_transfer.v7");
 }
 
 /// Element ids of the comma-separated text of kElementIdsSql.
