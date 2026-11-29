@@ -1,0 +1,353 @@
+# Import Lightroom Classic Catalog
+
+- Date — 2026-11-29
+- Status — Design for review
+- Branch — `feature/lightroom-catalog-import`, created from `feature/photo-pick-flag` at `d08e258e2`
+
+## Product decisions
+
+**File → Import Lightroom Catalog…** brings Lightroom Classic organization into the open Alcedo
+project. The importer matches source photos to existing Alcedo photos by original file path. It
+imports star ratings, Pick and Reject flags, regular Collections, and both kinds of Lightroom stack.
+Collections link to existing Alcedo photos. The operation is a metadata migration.
+
+- Fill a zero rating with a Lightroom rating from one to five stars. Preserve every existing
+  nonzero Alcedo rating.
+- Fill an Unflagged photo with a Lightroom Pick or Reject. Map Reject to Alcedo's Delete mark.
+  Preserve an existing Alcedo Pick or Delete mark. The two marks use one field.
+- Create regular Lightroom collections as editable Alcedo Collections. Preserve the collection
+  sets that contain them. Include empty regular collections. Smart Collections, Quick Collection,
+  publish services, and output creations are outside this import.
+- Keep a folder stack when at least two members match. Keep the Lightroom cover when it matches.
+  Otherwise, use the first matched photo in Lightroom stack order. Report partial and skipped
+  stacks in the import result.
+- Keep collection stacks independently from folder stacks. Show a collection stack only in its
+  owning Collection. Keep the Lightroom member order and cover within that Collection.
+
+The stored default represents both an unset and an explicitly cleared rating or flag. A first
+import can fill either. Explain this in the review dialog. A repeat import preserves a value cleared
+after an earlier import evaluated that field.
+
+### Evidence from the two supplied files
+
+The read-only comparison used normalized Windows paths. It did not look up or open photo files.
+
+| Source data | Result against the saved Alcedo project |
+| --- | --- |
+| 9,416 Lightroom entries | 9,407 unique matches and nine without a match |
+| Star ratings | 6,811 matches can fill zero stars. Preserve 92 existing ratings where both sides are rated, including eight different values. |
+| Flags | All 1,736 Picks and 89 Rejects match. The saved project has zero Delete marks. |
+| 820 folder stacks | 817 full matches, two partial stacks with the original cover, and one with no matches. The approved rule can create 819 folder stacks in this project. |
+| Four regular collections | All 666 memberships match. The catalog's one set contains six Smart Collections and has no regular descendants. |
+| Seven collection stacks in one regular collection | All 59 members match. Each group overlaps a folder stack. Three use a different cover from their folder stack. |
+
+## Current owners and integration base
+
+- [`photo_flag.hpp`](../../../../alcedo_studio/src/include/image/photo_flag.hpp) defines the three
+  values on the requested base. `ImagePoolService::SetPhotoFlag` writes through `ImageStore` and
+  updates the live image under the pool lock. The rating path in `ImageController` updates EXIF
+  display metadata. `ImageMapper` writes the derived `Image.rating` column.
+- `AlbumBrowseService::CreateFolder` and `LinkFilesToFolder` use `SleeveServiceImpl` to create
+  Collections and link existing File IDs. Sleeve owns the folder tree, reference counts, and
+  `FolderContent`. Its current public operations commit separately.
+- `SourcePathKey` in `utils/file/source_file.cpp` defines Alcedo's existing path comparison.
+  `Image.image_path` holds the original path. `FileImage` links it to a Library File ID.
+- [`TopToolbar.qml`](../../../../alcedo_studio/src/ui/alcedo_main/qml/TopToolbar.qml) owns the File
+  menu. `AppDialogs.qml` owns native file selection. `ApplicationModuleHost` exposes project
+  services to QML. `BackgroundTaskController` and `ApplicationCloseCoordinator` track work that
+  must finish before project close.
+- The requested base contains the Pick feature. The stack store and complete Library stack display
+  are on the separate stack history. `dev` at `5d7e127cf` already integrates both features. Use
+  that merge as the integration reference. Bring in the completed stack series before implementing
+  the importer. `feature/library-photo-stacking` alone contains the owner but lacks the display query.
+- Both feature lines used project version `0.16.0` before integration. `dev` writes `0.18.0`.
+  Assign the next available project metadata version after integration. Validate pre-stack `0.15.0`,
+  each `0.16.0` schema, and the combined schema using their actual tables and columns. Reuse the
+  integrated legacy Delete mark migration. The packed header continues to carry the project DB.
+
+Related plans are [Photo Pick Flag](photo_pick_flag_plan.md),
+[Album Sorting, Grouping, and Import Time](album_sort_group_and_import_time_plan.md), and
+[Mounted Folder](../storage/mounted_folder_plan.md). Read
+`docs/roadmap/alcedo_studio/ui/library_photo_stacking_plan.md` at the integrated revision.
+
+## Interaction
+
+1. Add **Import Lightroom Catalog…** under File. Enable it when a project is open for edits and
+   the project can start a Library write operation.
+2. Open a native file picker for one `.lrcat` file. Start inspection after selection. Show
+   **Reading Lightroom catalog…** while the background task runs.
+3. Show the catalog and destination project names. Show matched and unmatched photo counts.
+   Show new ratings, Picks, Delete marks, Collections, and stacks. Show counts for retained
+   Alcedo values, partial stacks, skipped items, and path ambiguities. Offer the details on demand.
+4. Start the project update when the user selects **Import**. Use **Cancel** during review.
+   Disable confirmation when there are zero changes or while a write is active. Keep the project
+   open until its active write has committed or rolled back.
+5. Show the committed counts and specific reasons for omissions. Offer **Show Collections** if
+   the operation created Collections. Preserve the current Library selection until the user selects
+   that action. Mark the project as changed after commit. Use the normal **Save Project** flow to
+   write the packed project file.
+
+Use `qsTr`, the shared dialog components, and `appTheme` tokens. Give the review title focus on
+open. Use the standard keyboard order through details, Cancel, and Import. Escape closes review.
+At narrow widths, wrap labels and scroll the details while the actions stay visible. Show read,
+format, permission, and write errors with the failed operation and its reason. An inspection error
+offers a return to the file picker. A write error reports rollback and offers a fresh review.
+
+## Source and path rules
+
+Read `.lrcat` with SQLite through a project application service. Link the SQLite C API privately.
+Use a read-only connection and a single read transaction, including committed pages in an active
+SQLite write-ahead log. Keep the catalog and original photos outside the write path. SQLite can
+need access to the WAL index for a read transaction. Report the SQLite error when it cannot open
+that view. See [SQLite WAL and read-only databases](https://www.sqlite.org/wal.html).
+
+Read supported fields with fixed prepared queries. Validate the schema before reading. Treat an
+unreadable database or an unrecognized required schema as an inspection error. Distinguish absent
+optional features in a known schema from an unsupported schema. Check the value range and type of
+each rating, flag, stack position, and source ID. Source records that contradict each other must
+carry source IDs and a reason in the report. Protect the project from writes based on those records.
+
+- Join `Adobe_images.rootFile` to `AgLibraryFile`, `AgLibraryFolder`, and `AgLibraryRootFolder`.
+  Use the root's `absolutePath`, the folder's `pathFromRoot`, and the file's `idx_filename`.
+  Validate that the folder and file components stay relative to the recorded root.
+- Read `Adobe_images.rating` and `Adobe_images.pick`. The latter stores `1`, `0`, and `-1` for
+  Pick, Unflagged, and Reject. A null or zero rating supplies no star action. An Unflagged
+  source supplies no flag action. See [LightCraft's catalog reader](https://github.com/storytold/lightcraft/blob/main/crates/engine/src/lightroom_catalog.rs).
+- Normalize both sides with `SourcePathKey` after confirming local absolute paths. This permits
+  matching an offline photo from its recorded path. On Windows it folds case and normalizes
+  separators. Use platform path semantics on macOS. Require one Lightroom original and one
+  live destination File. Report ambiguous paths and unmatched entries. Ignore virtual-copy rows
+  as independent photo identities. Report their excluded Collection and stack memberships.
+- Use `AgLibraryCollection` and `AgLibraryCollectionImage` for regular collection hierarchy and
+  membership. Use the native Alcedo Collection sort. Stack order is a separate stored property.
+- Use `AgLibraryFolderStackImage` and `AgLibraryCollectionStackImage` for ordered memberships.
+  Read the cover from the respective stack data row. Validate the header, unique member positions,
+  and cover before discarding unmatched entries. Retain source order among the surviving members.
+  Import a collection stack when its full membership and cover can be linked in that Collection.
+  Report an incomplete collection stack with its missing members. Import the matched Collection
+  links independently of this check. See Adobe's [collections](https://helpx.adobe.com/lightroom-classic/desktop/organize-photos-in-lightroom-classic/photo-collections.html)
+  and [stack scope](https://helpx.adobe.com/lightroom-classic/desktop/organize-photos-in-lightroom-classic/grouping-photos-stacks.html) documentation.
+
+## Destination identity and stack scope
+
+Create a catalog-named group under Collections. Resolve a sibling name collision with a numeric
+suffix through the existing Collection naming rules. Use a catalog's `Adobe_storeProviderID` and
+its object IDs to recognize imports from the same catalog. A missing catalog ID is an unsupported
+source identity. A same-named Alcedo Collection has its own identity and is safe from the import.
+
+Store a compact import identity table in the project database. Store the catalog ID, object type,
+stable source ID, and optional Alcedo object ID. Use the source UUID for photos and stacks and the
+source collection ID for collection objects. Record rating and flag evaluations separately when
+Lightroom supplies a value. Record already-occupied as well as newly filled fields. Use the table
+to skip previously evaluated fields and already imported Collections or stacks on repeat import.
+Newly eligible objects can import. Local edits to existing imports remain authoritative. Keep a
+source identity when the user deletes an imported object so repetition cannot recreate it.
+
+Extend the existing stack owner with two scopes. A Library stack has no Collection ID. A Collection
+stack uses the ordinary, editable Collection's ID. Enforce one membership per File per scope in
+`PhotoStackStore`. Change the member primary key to `(stack_id, file_id)`. Index it by `file_id` for
+scope lookups and deletion. Check same-scope uniqueness under the existing owner transaction.
+Preserve IDs, order, and covers of existing stacks when assigning them Library scope.
+
+In an imported regular Collection, select only stacks whose Collection ID matches the active
+Collection. Use that rule even when the Collection has zero saved stacks. In All Photos, disk
+folders, and other existing views, keep the current Library stack projection. Apply stack scope
+before filter-first projection, expansion, counts, page limits, and file navigation. Route stack
+actions in an imported Collection to its own scope. Removing a Collection link repairs only its
+Collection stack. Deleting a File globally repairs all its memberships. Deleting a Collection
+removes its stack headers and members in the same project update.
+
+If an existing stack in the target scope contains an incoming member, report the conflict and
+preserve the existing stack. Keep that source stack unapplied. An exact match of all members,
+their order, and the cover counts as already present. A membership in another scope is valid.
+Alcedo keeps expansion state in the current Library view as it does for existing stacks.
+
+## Apply through the project owners
+
+Add a project-scoped `LightroomCatalogImportService` for inspection and apply. The inspection result
+owns the selected catalog's minimal source facts and proposed writes until review closes. The
+proposed writes contain target IDs and operation values. A scoped destination read supplies the
+preview. At apply, resolve paths and derive the actions again under the project write scope. If
+the actions differ from the confirmed proposal, return the new proposal for review before any
+write. Use the same source facts for the revised proposal.
+
+Use one project write for photo marks, Collection links, stack relations, and import identities.
+Build it on the existing database write transaction and owner locks. Add scoped writes to the
+existing owners so they can share the transaction. Avoid calls that start a nested transaction or
+publish independently. The mark write must keep stored rating columns, rating metadata, and live
+image values consistent. It must read dirty image marks through the pool owner before applying.
+The Sleeve write must preserve reference counts and include dirty folder state through its owner.
+Use the current dirty list and transaction recovery for any Sleeve changes made before commit.
+Image and view notifications follow commit. Return changed IDs and committed counts.
+
+Apply uses an app-owned Library write task. Serialize with the existing project write scopes and
+join through the existing close coordinator. Use a consistent lock order verified against the
+rating, flag, mount, and file removal paths. A failed precondition or database write rolls back the
+whole update. Dispose of unapplied source facts when review closes. This flow uses an explicit
+confirmation and the project owner's existing serialization.
+
+**Success call chain**
+
+`TopToolbar → AppDialogs → project import controller → LightroomCatalogImportService::Inspect`
+→ SQLite read transaction → destination path comparison → review → `Apply`
+→ Sleeve, image, and stack owners under one project transaction → commit → Library refresh.
+
+**Failure call chain**
+
+Picker cancellation closes the picker. Inspection failure returns an error to review. A changed
+destination returns new counts for confirmation. A write failure rolls back, restores pending
+owner changes, and reports the error to the controller. Each failure leaves any prior user edits
+available in the project.
+
+## Implementation phases
+
+These estimates include production code, tests, build edits, and documentation. Read `AGENTS.md`
+and the applicable planning, QML, and Windows build skills again before implementation. Keep the
+phases independently testable. Split one if its proposed changes approach 2,000 lines.
+
+| Phase | Deliverable | Estimated changed lines |
+| --- | --- | ---: |
+| 1 | SQLite reader and path matching | 1,000–1,400 |
+| 2 | Scoped stack persistence, import identity schema, and cleanup | 1,200–1,700 |
+| 3 | Scoped stack projection and actions | 1,000–1,500 |
+| 4 | Project import transaction and identity | 1,200–1,750 |
+| 5 | File menu, review, and result | 950–1,400 |
+
+### Phase 1 — Read catalog data and match paths
+
+Use `alcedo_studio/src/app/lightroom_catalog_reader.cpp` and its defining header for the proposed
+reader. Add `SQLite::SQLite3` discovery through CMake and check the packaged dependency on both
+platforms. Keep SQLite details within the reader. Add the path read through the existing element
+store using `Image` and `FileImage`. Read only the columns needed for path matching.
+
+1. Add catalog format identification and the photo and Collection queries.
+2. Add folder and Collection stack queries. Validate source IDs and mark invalid records in results.
+3. Project matched photos into File IDs. Track the reason for each unresolved member.
+
+Call chain is fixture or service → source read transaction → validation → path comparison. A read
+or schema error returns a diagnostic before the destination can start an update.
+
+Build and run `LightroomCatalogReaderTest` and `LightroomPathMatchTest`. Verify
+`ReadsCommittedCatalogRowsFromWalWithoutChangingCatalog`,
+`DistinguishesRegularCollectionsFromSmartRules`, `ReadsBothStackScopesAndTheirCovers`,
+`ReportsAmbiguousDestinationPathWithoutSelectingAFile`, and
+`MatchesOfflineOriginalUsingItsStoredPath`. Use synthetic SQLite fixtures. The reader must return
+the expected IDs, values, membership, and order without access to the original photo files.
+
+Completion record — pending.
+
+### Phase 2 — Store scopes and repair membership
+
+Start from integrated Pick and stack owners. Update `database.hpp`, the `PhotoStack` mappers, and
+`PhotoStackStore`. Update the Sleeve unlink and delete transaction operations. Use the current
+project format owner for the metadata version and migration. Create the import identity table in
+the same schema revision. Phase 3 reads the Collection identity to select the stack scope.
+
+1. Migrate stack membership keys and assign prior stacks to Library scope in one transaction.
+2. Extend create, insert, validate, cover, and move operations with scope.
+3. Repair Collection membership on unlink. Repair all memberships on global File deletion.
+4. Remove scoped stack rows when the Collection itself is deleted.
+
+Call chain is project open or Sleeve write → store transaction → stack relation validation → commit.
+A migration or unlink failure rolls back the same transaction and reports the reason.
+
+Build and run `PhotoStackStoreTest`, `PhotoStackLifecycleTest`, and `PhotoStackPackageTest`. Verify
+`SameFileCanBelongToLibraryAndCollectionStacks`, `RejectsASecondStackInTheSameScope`,
+`CollectionUnlinkRepairsOnlyItsStack`, and `LegacyLibraryStackKeepsMemberOrderAndCover`. Reopen
+packed fixtures from supported source schemas and verify identity, order, and marks.
+
+Completion record — pending.
+
+### Phase 3 — Display and edit the stack in its active scope
+
+Update `album_stack_query.cpp`, `AlbumBrowseService`, `PhotoStackService`, and `PhotoStackController`
+on the integrated tree. Extend the album queries to select the active stack scope. Reuse the saved
+stack IDs for expansion keys and existing ordered member navigation.
+
+1. Restrict the stack join by query scope before computing visible items and counts.
+2. Route Library and Collection stack commands to the scope of the selected occurrence.
+3. Keep an imported Collection with zero scoped stacks flat. Check a native Collection separately.
+
+Call chain is active Library scope → album query and command resolution → scoped stack store.
+An invalid Collection or stale selection reports an error through the existing Library action path.
+
+Build and run `AlbumStackQueryTest` and `AlbumStackPagingTest`. Verify
+`UsesDifferentCoversForTheSameFileInLibraryAndCollection`,
+`DoesNotShowCollectionStackOutsideItsCollection`, and
+`ImportedCollectionWithoutStacksShowsIndividualPhotos`. Verify filtered counts, page boundaries,
+and navigation against known File IDs.
+
+Completion record — pending.
+
+### Phase 4 — Apply one project import
+
+Add the proposed service under `alcedo_studio/src/app`. Implement scoped writes in Sleeve,
+`ImagePoolService` and `ImageStore`, and `PhotoStackStore`. Use the existing transaction and
+cache write paths and the import identity table from Phase 2.
+
+1. Compare source records to live destination marks, Collections, and stacks.
+2. Create each eligible Collection and link its existing File IDs.
+3. Apply eligible marks and verified stack members. Write their import identities with the updates.
+4. Return committed counts and changed IDs. Refresh the affected owner views.
+
+Call chain is service apply → owner validation → project write → commit → owner publication.
+Test a failure after staged marks and links but before stack insertion completes. The transaction
+must roll back all writes and preserve pending owner changes.
+
+Build and run `LightroomCatalogImportTest`, `SleeveServiceTest`, and `AlbumBackendLibraryMarksTest`.
+Verify `PreservesExistingRatingsPicksAndDeleteMarks`, `ImportsMatchedLinksWithoutCreatingPhotos`,
+`KeepsPartialStackWithOriginalOrderAndReplacesMissingCover`,
+`RepeatImportPreservesClearedRatingAndDeletedCollection`, and
+`StackWriteFailureRollsBackRatingFlagCollectionAndIdentity`. Verify save and reopen through the
+project package owner as part of the integration test.
+
+Completion record — pending.
+
+### Phase 5 — Add the File menu flow
+
+Update `TopToolbar.qml`, `AppDialogs.qml`, and the project module. Add the proposed
+`LightroomCatalogImportDialog.qml` and controller. Register QML and tests in their layer's CMake
+file. Add translated strings through the existing application catalog.
+
+1. Connect the File action, picker, and project import controller.
+2. Show the review before applying changes. Show the result from the committed operation.
+3. Integrate operation lifetime with project close and the task indicator.
+4. Check keyboard navigation, narrow-window layout, translated text, and focus return.
+
+Call chain is the File action → picker → controller → inspection → review → write task → result.
+Return to review or file selection on the relevant error. Keep the source name and destination name
+visible until dismissal.
+
+Build `alcedo_main` and run `LightroomCatalogImportControllerTest`. Verify
+`CancelBeforeApplyLeavesProjectUntouched`, `ReportsActualCountsAfterCommit`, and
+`WriteFailureReturnsErrorAndClearsActiveTask`. Check menu, keyboard, and dialog layout manually
+in the application. Record manual confirmation separately from controller evidence.
+
+Completion record — pending.
+
+## Verification commands
+
+Use these Windows commands in PowerShell from the repository root. Run each phase's targets as
+they become available. Use the existing MSVC environment script and the configured Qt path.
+
+```powershell
+Set-Location (git rev-parse --show-toplevel)
+cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target LightroomCatalogReaderTest LightroomPathMatchTest
+cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target PhotoStackStoreTest PhotoStackLifecycleTest PhotoStackPackageTest AlbumStackQueryTest AlbumStackPagingTest
+cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target LightroomCatalogImportTest SleeveServiceTest AlbumBackendLibraryMarksTest
+cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target alcedo_main LightroomCatalogImportControllerTest
+$env:Path = "$PWD\build\debug\vcpkg_installed\x64-windows\debug\bin;$env:Path"
+ctest --test-dir build/debug --output-on-failure -R 'Lightroom|PhotoStack|AlbumStack|SleeveService|AlbumBackendLibraryMarks'
+```
+
+On macOS, configure `macos_debug` with `-DALCEDO_BUILD_TESTS=ON`. Build the same phase targets
+with `cmake --build --preset macos_debug --target <targets>`. Run the same `ctest -R` selection
+against `build/macos-debug`. Verify the packaged SQLite dependency on Windows and macOS.
+
+Use a disposable copy of a representative project for the manual acceptance run. Confirm that
+all four regular Collections and all seven Collection stacks appear. Confirm 819 Library stacks
+for the observed input with no preexisting stack conflicts. Save and reopen the copy. Confirm one
+photo with different covers in the two scopes and count unchanged protected Alcedo ratings.
+
+For each phase, record the revision, implementation files, primary call chains, targeted commands
+and results, and any verification still due. Record evidence under `build/tmp/` during the work.
