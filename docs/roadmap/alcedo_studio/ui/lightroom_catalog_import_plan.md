@@ -1,7 +1,7 @@
 # Import Lightroom Classic Catalog
 
 - Date — 2026-11-29
-- Status — Phases 1 and 2 complete on Windows. Phases 3–5 are planned.
+- Status — Phases 1–3 complete on Windows. Phases 4 and 5 are planned.
 - Branch — `feature/lightroom-catalog-import`, created from `feature/photo-pick-flag` at `d08e258e2`
 
 ## Product decisions
@@ -409,7 +409,91 @@ Build and run `AlbumStackQueryTest` and `AlbumStackPagingTest`. Verify
 `ImportedCollectionWithoutStacksShowsIndividualPhotos`. Verify filtered counts, page boundaries,
 and navigation against known File IDs.
 
-Completion record — pending.
+#### Phase 3 completion record (2026-11-29)
+
+Phase 3 is complete on Windows. Implementation is based on `6b60fa1b6` on
+`feature/lightroom-catalog-import`.
+
+- Display reads resolve the stack layout from the live Folder and its Lightroom Collection
+  identity inside the match-set transaction. An imported Collection has its own layout even
+  before a stack is created. Native Collections, mounted folders, and the Library use Library
+  stacks.
+- The layout limits the stack join before projecting covers, counts, groups, and pages.
+  Position, display ranges, fragment keys, and matching member lists use that same layout.
+  Whole-stack selection checks the saved stack's scope and returns its full saved order.
+- Menu commands carry the clicked Album, File, and displayed stack ID to the worker. The store
+  checks that the album and clicked File still exist together and validates the displayed
+  membership inside the command transaction. The menu's ordered selection uses the same layout.
+
+**Success call chains**
+
+```text
+Library view → AlbumBrowseService → ElementStore match-set transaction
+  → PhotoStackStore::ReadAlbumStackScope → scoped display, paging, and navigation
+Photo stack menu → PhotoStackController worker → PhotoStackService
+  → PhotoStackStore validates occurrence and writes in one transaction → project save → refresh
+```
+
+**Failure call chains**
+
+```text
+Missing Album → scope lookup throws → Library reports the query or command error
+Stale clicked File or membership → transaction rejects the occurrence → controller reports
+  the error without saving or publishing a stack change
+```
+
+Scope resolution and write validation live in `PhotoStackStore` (743 lines). Projection remains
+in `album_stack_query.cpp` (462 lines). The existing larger `ElementStore` and `LibraryModule`
+forward scope and keep ownership of their existing read and presentation lifecycles.
+
+The regression run exposed two stack fixtures that looked up a new Collection before its folder
+tree row was published. The fixtures now wait for the row by persisted element ID before
+continuing their original assertions. [Issue #10](https://github.com/ClearSights/AlcedoStudio/issues/10)
+
+**Executed verification**
+
+| Behavior | Windows Release evidence |
+| --- | --- |
+| Independent Library and Collection covers | `UsesDifferentCoversForTheSameFileInLibraryAndCollection` passed. |
+| Scope isolation and empty layouts | `DoesNotShowCollectionStackOutsideItsCollection` and `ImportedCollectionWithoutStacksShowsIndividualPhotos` passed. Native Collection display and whole-stack navigation followed Library scope. |
+| Filtered paging and navigation | `CollectionFilterPagesAndNavigationUseItsSavedMemberOrder` passed. It checked a temporary cover, counts, a page boundary, member reveal, and exact fragment order. |
+| Commands and stale occurrences | `CollectionMenuCommandsUseItsOwnMembershipAndOrder`, `StaleCollectionOccurrenceReportsErrorAndLeavesLibraryStackAlone`, `MissingAlbumReportsTheInvalidScopeForDisplayAndCommands`, and `WrongScopeOccurrenceCannotModifyALiveStack` passed. |
+| Large libraries | The 10,000-photo Library integration and 50,000-photo paging cases passed. |
+| Regression selection | The initial run passed 142 of 144 cases. After the fixture correction, both failing cases and both scoped controller cases passed in the focused rerun. All 144 selected cases have passing evidence. |
+
+**Windows Release verification commands**
+
+```powershell
+$phaseTemp = Join-Path $PWD 'build/tmp/lightroom_phase3'
+[void][IO.Directory]::CreateDirectory((Join-Path $phaseTemp 'compiler'))
+$env:VCVARS_USER_VERSION = '14.44.35207'
+$env:TEMP = Join-Path $phaseTemp 'compiler'
+$env:TMP = $env:TEMP
+$env:Path = "$(Join-Path $PWD 'vcpkg/installed/x64-windows/bin');$env:Path"
+$phaseTargets = @(
+  'AlbumStackQueryTest', 'AlbumStackPagingTest', 'AlbumBrowseServiceMountTest',
+  'PhotoStackStoreTest', 'PhotoStackLifecycleTest', 'PhotoStackControllerTest',
+  'LibraryStackActionsTest', 'LibraryStackLayoutTest', 'LibraryPhotoStackIntegrationTest'
+)
+cmd /c scripts\msvc_env.cmd --build --preset win_release --parallel 4 --target $phaseTargets
+$env:TEMP = $phaseTemp
+$env:TMP = $env:TEMP
+$env:QT_QPA_PLATFORM = 'offscreen'
+$phaseTests = '^(' + ($phaseTargets -join '|') + ')\.'
+ctest --test-dir build/release -j 1 --output-on-failure -R $phaseTests
+```
+
+After the fixture correction, build `PhotoStackControllerTest`, `LibraryStackActionsTest`, and
+`LibraryPhotoStackIntegrationTest` with the same preset and compiler environment. Run CTest
+with the same test environment and the following selection.
+
+```powershell
+$fixtureTests = 'StackCommandsAndDeletionLeaveStorageInvariantsValidAfterEveryOperation|CoverMarksAndAlbumLinkUseOnlyExplicitTargets|CollectionMenuCommandsUseItsOwnMembershipAndOrder|StaleCollectionOccurrenceReportsErrorAndLeavesLibraryStackAlone'
+ctest --test-dir build/release -j 1 --output-on-failure -R $fixtureTests
+```
+
+Verification covered the C++ Library controller and display model on Windows with the offscreen
+Qt platform. The full test suite, manual application interaction, and macOS were outside this run.
 
 ### Phase 4 — Apply one project import
 

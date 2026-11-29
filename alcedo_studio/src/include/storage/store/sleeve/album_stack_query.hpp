@@ -8,14 +8,15 @@
 #include <string>
 #include <vector>
 
+#include "sleeve/photo_stack.hpp"
 #include "storage/mapper/duckorm/duckdb_types.hpp"
 #include "storage/store/sleeve/element_store.hpp"
 #include "type/album_scope.hpp"
 
 namespace alcedo::album_stack_query {
 
-/// Read the exact no-membership precondition on the caller's locked transaction connection.
-bool HasMemberships(duckorm::Connection connection);
+/// Read the exact no-membership precondition for this layout on the caller's transaction.
+bool HasMemberships(duckorm::Connection connection, PhotoStackScope stack_scope);
 
 /// Reject mismatched scope/group and incorrectly typed keys before SQL. Unknown keys use
 /// monostate. Valid absent keys are retained by the presentation owner and match no fragment.
@@ -30,7 +31,8 @@ void ValidatePreferredGroup(AlbumGroupField field, const std::optional<AlbumGrou
 /// participating stacks or SQL failure; no membership, cover, or order is written.
 void ReadDisplay(duckorm::Connection connection, const AlbumScope& scope,
                  const AlbumQueryOptions& options, const std::string& model,
-                 const AlbumQueryRead& read, bool has_relevance, AlbumQueryResult& result);
+                 const AlbumQueryRead& read, bool has_relevance, PhotoStackScope stack_scope,
+                 bool stacked, AlbumQueryResult& result);
 /// Move a bounded photo query output into ordinary display occurrences after the transaction
 /// proves no memberships exist. Retains photo/group counts and metadata without a second read.
 void ProjectUnstackedPage(const AlbumScope& scope, const AlbumQueryOptions& options, int64_t offset,
@@ -45,8 +47,8 @@ auto ReadPosition(duckorm::Connection connection, const AlbumScope& scope,
     -> std::optional<AlbumDisplayPosition>;
 /// Read unique represented File IDs in a validated display range, with no photo metadata.
 /// Caller owns SearchMatchSet, lock, and transaction; throws on damaged data or SQL failure.
-auto ReadFileIds(duckorm::Connection connection, const AlbumQueryOptions& options,
-                 const std::string&                     model,
+auto ReadFileIds(duckorm::Connection connection, const AlbumScope& scope,
+                 const AlbumQueryOptions& options, const std::string& model,
                  std::span<const AlbumStackFragmentKey> expanded_fragments, bool has_relevance,
                  int64_t begin, int64_t end) -> std::vector<sl_element_id_t>;
 /// Read the exact fragment's matching IDs, cover first then saved order, independent of pages.

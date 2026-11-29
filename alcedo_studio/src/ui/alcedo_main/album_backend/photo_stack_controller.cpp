@@ -12,21 +12,26 @@ namespace alcedo::ui {
 namespace {
 /// Dispatch only explicit IDs; storage validates the complete transaction before mutation.
 auto Execute(PhotoStackService& service, const PhotoStackCommand& command) -> PhotoStackChange {
+  const auto  occurrence = command.album
+                               ? std::optional{PhotoStackOccurrence{
+                                     *command.album, command.clicked_file_id, command.stack_id}}
+                               : std::nullopt;
+  const auto* target     = occurrence ? &*occurrence : nullptr;
   switch (command.operation) {
     case PhotoStackCommand::Operation::kCreate:
-      return service.CreateStack(command.file_ids, command.file_id);
+      return service.CreateStack(command.file_ids, command.file_id, target);
     case PhotoStackCommand::Operation::kAdd:
-      return service.AddMembers(command.stack_id, command.file_ids);
+      return service.AddMembers(command.stack_id, command.file_ids, target);
     case PhotoStackCommand::Operation::kRemove:
-      return service.RemoveMembers(command.file_ids);
+      return service.RemoveMembers(command.file_ids, target);
     case PhotoStackCommand::Operation::kUngroup:
-      return service.UngroupStack(command.stack_id);
+      return service.UngroupStack(command.stack_id, target);
     case PhotoStackCommand::Operation::kSetCover:
-      return service.SetCover(command.stack_id, command.file_id);
+      return service.SetCover(command.stack_id, command.file_id, target);
     case PhotoStackCommand::Operation::kMove:
-      return service.MoveMember(command.file_id, command.direction);
+      return service.MoveMember(command.file_id, command.direction, target);
     case PhotoStackCommand::Operation::kSplit:
-      return service.SplitStack(command.stack_id, command.file_id);
+      return service.SplitStack(command.stack_id, command.file_id, target);
   }
   throw std::invalid_argument("Unknown photo stack command.");
 }
@@ -97,8 +102,9 @@ auto PhotoStackController::Start(PhotoStackCommand command) -> QString {
   auto save    = project_->handler().MakeSaveAndPackageJob();
   // Only minimal explicit IDs and immutable query input cross this asynchronous boundary.
   // The ordering job validates live targets; it never copies photo metadata or writes old state.
-  auto order   = command.order_by_display ? library_->StackCommandOrder(command.file_ids)
-                                          : std::function<std::vector<sl_element_id_t>()>{};
+  auto order   = command.order_by_display
+                     ? library_->StackCommandOrder(command.file_ids, command.album)
+                     : std::function<std::vector<sl_element_id_t>()>{};
   worker_.Submit([this, service = std::move(service), save = std::move(save),
                   command = std::move(command), order = std::move(order)]() mutable {
     PhotoStackCommandResult result;
@@ -160,15 +166,17 @@ void PhotoStackController::PrepareMenu(const QString& key) {
   const auto* item = library_->display_model()->ItemAt(library_->display_model()->rowByKey(key));
   if (!item || !project_->handler().project()) return;
   const auto stack    = item->identity.fragment.stack_id;
+  const auto album    = item->identity.fragment.scope;
   const auto clicked  = item->file_id;
   const auto revision = library_->selection()->Revision();
   auto       ids      = library_->selection()->SelectedElementIds();
   auto       service  = project_->handler().project()->GetPhotoStackService();
-  worker_.Submit([this, key, revision, clicked, stack, ids = std::move(ids), service] {
+  worker_.Submit([this, key, revision, album, clicked, stack, ids = std::move(ids), service] {
     PhotoStackActionOptions options;
     QString                 error;
     try {
-      options = service->ReadActionOptions(ids, stack, clicked);
+      const PhotoStackOccurrence occurrence{album, clicked, stack};
+      options = service->ReadActionOptions(ids, stack, clicked, &occurrence);
     } catch (const std::exception& failure) {
       error = QString::fromUtf8(failure.what());
     }
@@ -203,6 +211,8 @@ void PhotoStackController::RunAction(const QString& action, const QString& key) 
   }
   PhotoStackCommand command;
   command.stack_id         = item->identity.fragment.stack_id;
+  command.album            = item->identity.fragment.scope;
+  command.clicked_file_id  = item->file_id;
   command.file_id          = item->file_id;
   command.file_ids         = library_->selection()->SelectedElementIds();
   command.order_by_display = action == "stack-group" || action == "stack-add";

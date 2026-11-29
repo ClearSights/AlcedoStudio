@@ -20,6 +20,7 @@
 #include "storage/mapper/duckorm/duckdb_orm.hpp"
 #include "storage/mapper/duckorm/duckdb_statement.hpp"
 #include "storage/mapper/sleeve/photo_stack_mapper.hpp"
+#include "storage/store/sleeve/element_store.hpp"
 
 namespace alcedo {
 namespace {
@@ -47,12 +48,6 @@ struct StackHeaderRow {
   }
 };
 
-/// Restrict membership lookups to the caller's Library or Collection scope.
-auto ScopePredicate(PhotoStackScope scope) -> duckorm::SqlFragment {
-  return scope ? expr::column_eq("s.collection_id", static_cast<std::int64_t>(*scope))
-               : expr::raw("s.collection_id IS NULL");
-}
-
 /// A Collection is an ordinary Folder distinct from the Library root and mounted folders.
 void ValidateCollection(duckdb_connection conn, PhotoStackScope scope) {
   if (!scope) return;
@@ -63,6 +58,46 @@ void ValidateCollection(duckdb_connection conn, PhotoStackScope scope) {
                                      static_cast<std::int64_t>(ElementType::FOLDER)}})) {
     throw std::invalid_argument("Photo stack scope must identify an editable Collection");
   }
+}
+
+/// Recheck the clicked File and its displayed membership on the operation's own connection.
+auto ValidateOccurrence(duckdb_connection conn, const PhotoStackOccurrence& occurrence)
+    -> PhotoStackScope {
+  const auto scope = PhotoStackStore::ReadAlbumStackScope(conn, occurrence.album);
+  const auto file  = static_cast<std::int64_t>(occurrence.file_id);
+  const auto album = BuildScopedFileQuery(occurrence.album, expr::column_eq("e.id", file));
+  if (!duckorm::select_int64(conn, {"SELECT e.id " + album.from_where_, album.binds_.binds_})) {
+    throw std::invalid_argument("The selected photo is no longer in this album");
+  }
+  if (!occurrence.stack_id.empty()) {
+    duckorm::SqlFragment membership{
+        "SELECT m.file_id FROM PhotoStackMember m JOIN PhotoStack s USING (stack_id) "
+        "WHERE m.file_id = ? AND m.stack_id = ? AND ",
+        {file, std::string(occurrence.stack_id)}};
+    membership.append(PhotoStackStore::ScopePredicate(scope));
+    if (!duckorm::select_int64(conn, membership)) {
+      throw std::invalid_argument("The selected photo is no longer in this stack in this album");
+    }
+  }
+  return scope;
+}
+
+/// ID-addressed commands must refer to the same stack that supplied the clicked occurrence.
+void ValidateStackOccurrence(duckdb_connection conn, const PhotoStackOccurrence* occurrence,
+                             const std::string& stack_id) {
+  if (!occurrence) return;
+  if (occurrence->stack_id != stack_id) {
+    throw std::invalid_argument("The selected occurrence does not identify this stack");
+  }
+  ValidateOccurrence(conn, *occurrence);
+}
+
+/// Resolve an interactive target or check the explicit scope supplied by a storage caller.
+auto CommandScope(duckdb_connection conn, PhotoStackScope scope,
+                  const PhotoStackOccurrence* occurrence) -> PhotoStackScope {
+  if (occurrence) return ValidateOccurrence(conn, *occurrence);
+  ValidateCollection(conn, scope);
+  return scope;
 }
 
 /// Reject noncanonical UUID text without introducing a Qt dependency in storage.
@@ -317,10 +352,31 @@ auto InTransaction(Database& database, Operation operation) {
 }
 }  // namespace
 
+auto PhotoStackStore::ScopePredicate(PhotoStackScope scope) -> duckorm::SqlFragment {
+  return scope ? expr::column_eq("s.collection_id", static_cast<std::int64_t>(*scope))
+               : expr::raw("s.collection_id IS NULL");
+}
+
+auto PhotoStackStore::ReadAlbumStackScope(duckdb_connection connection, AlbumScope album)
+    -> PhotoStackScope {
+  const auto folder = album.FolderId();
+  if (folder == kLibraryRootFolderId) return std::nullopt;
+  const auto imported = duckorm::scalar<bool>(
+      connection, {"SELECT e.mount_id IS NULL AND EXISTS (SELECT 1 FROM LightroomImportIdentity "
+                   "WHERE object_kind = 'collection' AND alcedo_object_id = ?) "
+                   "FROM Element e WHERE e.id = ? AND e.type = ?",
+                   {std::to_string(folder), static_cast<std::int64_t>(folder),
+                    static_cast<std::int64_t>(ElementType::FOLDER)}});
+  if (!imported) throw std::invalid_argument("The photo stack album is no longer available");
+  if (*imported) return folder;
+  return std::nullopt;
+}
+
 auto PhotoStackStore::CreateStack(const std::string&               stack_id,
                                   std::span<const sl_element_id_t> file_ids,
                                   sl_element_id_t cover_file_id, PhotoStackScope scope,
-                                  PhotoStackCreateMode mode) -> PhotoStackChange {
+                                  PhotoStackCreateMode mode, const PhotoStackOccurrence* occurrence)
+    -> PhotoStackChange {
   return InTransaction(database_, [&](duckdb_connection& conn) {
     ValidateStackId(stack_id);
     if (mode != PhotoStackCreateMode::kMoveMembers &&
@@ -331,7 +387,7 @@ auto PhotoStackStore::CreateStack(const std::string&               stack_id,
     if (ids.size() < 2 || std::find(ids.begin(), ids.end(), cover_file_id) == ids.end()) {
       throw std::invalid_argument("A photo stack requires two unique Files and a selected cover");
     }
-    ValidateCollection(conn, scope);
+    scope = CommandScope(conn, scope, occurrence);
     ValidateFiles(conn, ids, scope);
     if (duckorm::select_int64(conn,
                               {"SELECT COUNT(*) FROM PhotoStack WHERE stack_id = ?", {stack_id}})
@@ -372,8 +428,10 @@ auto PhotoStackStore::CreateStack(const std::string&               stack_id,
 }
 
 auto PhotoStackStore::AddMembers(const std::string&               stack_id,
-                                 std::span<const sl_element_id_t> file_ids) -> PhotoStackChange {
+                                 std::span<const sl_element_id_t> file_ids,
+                                 const PhotoStackOccurrence*      occurrence) -> PhotoStackChange {
   return InTransaction(database_, [&](duckdb_connection& conn) {
+    ValidateStackOccurrence(conn, occurrence, stack_id);
     const auto scope = ValidateStack(conn, stack_id).Scope();
     auto ids = UniqueFiles(file_ids);
     ValidateFiles(conn, ids, scope);
@@ -408,10 +466,11 @@ auto PhotoStackStore::AddMembers(const std::string&               stack_id,
 }
 
 auto PhotoStackStore::RemoveMembers(std::span<const sl_element_id_t> file_ids,
-                                    PhotoStackScope                  scope) -> PhotoStackChange {
+                                    PhotoStackScope scope, const PhotoStackOccurrence* occurrence)
+    -> PhotoStackChange {
   return InTransaction(database_, [&](duckdb_connection& conn) {
     const auto ids = UniqueFiles(file_ids);
-    ValidateCollection(conn, scope);
+    scope          = CommandScope(conn, scope, occurrence);
     ValidateFiles(conn, ids, scope);
     const auto              sources = SourceStacks(conn, ids, ScopePredicate(scope));
     PhotoStackChangeBuilder change;
@@ -423,8 +482,10 @@ auto PhotoStackStore::RemoveMembers(std::span<const sl_element_id_t> file_ids,
   });
 }
 
-auto PhotoStackStore::UngroupStack(const std::string& stack_id) -> PhotoStackChange {
+auto PhotoStackStore::UngroupStack(const std::string&          stack_id,
+                                   const PhotoStackOccurrence* occurrence) -> PhotoStackChange {
   return InTransaction(database_, [&](duckdb_connection& conn) {
+    ValidateStackOccurrence(conn, occurrence, stack_id);
     ValidateStack(conn, stack_id);
     PhotoStackChangeBuilder change(stack_id);
     change.RecordStack(conn, stack_id);
@@ -434,9 +495,10 @@ auto PhotoStackStore::UngroupStack(const std::string& stack_id) -> PhotoStackCha
   });
 }
 
-auto PhotoStackStore::SetCover(const std::string& stack_id, sl_element_id_t file_id)
-    -> PhotoStackChange {
+auto PhotoStackStore::SetCover(const std::string& stack_id, sl_element_id_t file_id,
+                               const PhotoStackOccurrence* occurrence) -> PhotoStackChange {
   return InTransaction(database_, [&](duckdb_connection& conn) {
+    ValidateStackOccurrence(conn, occurrence, stack_id);
     const auto cover  = FileId(ValidateStack(conn, stack_id).cover_file_id);
     auto       ids    = MemberIds(conn, stack_id);
     const auto member = std::find(ids.begin(), ids.end(), file_id);
@@ -455,13 +517,16 @@ auto PhotoStackStore::SetCover(const std::string& stack_id, sl_element_id_t file
 }
 
 auto PhotoStackStore::MoveMember(sl_element_id_t file_id, PhotoStackMove direction,
-                                 PhotoStackScope scope) -> PhotoStackChange {
+                                 PhotoStackScope scope, const PhotoStackOccurrence* occurrence)
+    -> PhotoStackChange {
   return InTransaction(database_, [&](duckdb_connection& conn) {
     if (direction != PhotoStackMove::kEarlier && direction != PhotoStackMove::kLater) {
       throw std::invalid_argument("Unknown photo stack move direction");
     }
     const std::array ids{file_id};
-    ValidateCollection(conn, scope);
+    if (occurrence && occurrence->file_id != file_id)
+      throw std::invalid_argument("The selected occurrence does not identify this photo");
+    scope = CommandScope(conn, scope, occurrence);
     ValidateFiles(conn, ids, scope);
     const auto sources = SourceStacks(conn, ids, ScopePredicate(scope));
     if (sources.empty()) {
@@ -486,8 +551,10 @@ auto PhotoStackStore::MoveMember(sl_element_id_t file_id, PhotoStackMove directi
 }
 
 auto PhotoStackStore::SplitStack(const std::string& stack_id, const std::string& new_stack_id,
-                                 sl_element_id_t file_id) -> PhotoStackChange {
+                                 sl_element_id_t file_id, const PhotoStackOccurrence* occurrence)
+    -> PhotoStackChange {
   return InTransaction(database_, [&](duckdb_connection& conn) {
+    ValidateStackOccurrence(conn, occurrence, stack_id);
     const auto scope = ValidateStack(conn, stack_id).Scope();
     ValidateStackId(new_stack_id);
     const auto members = MemberIds(conn, stack_id);
@@ -517,15 +584,17 @@ auto PhotoStackStore::SplitStack(const std::string& stack_id, const std::string&
 }
 
 auto PhotoStackStore::ReadActionOptions(std::span<const sl_element_id_t> ids,
-                                        const std::string& stack, sl_element_id_t clicked)
+                                        const std::string& stack, sl_element_id_t clicked,
+                                        const PhotoStackOccurrence* occurrence)
     -> PhotoStackActionOptions {
   return InTransaction(database_, [&](duckdb_connection& conn) {
+    const auto scope = occurrence ? ValidateOccurrence(conn, *occurrence) : PhotoStackScope{};
     auto files = UniqueFiles(ids);
-    ValidateFiles(conn, files);
+    ValidateFiles(conn, files, scope);
     PhotoStackActionOptions options;
     options.group = files.size() >= 2;
     if (!files.empty()) {
-      const auto stacks = SourceStacks(conn, files, ScopePredicate({}));
+      const auto stacks = SourceStacks(conn, files, ScopePredicate(scope));
       options.remove    = !stacks.empty();
       if (stacks.size() == 1) {
         auto members = MemberIds(conn, stacks.front());
@@ -552,15 +621,18 @@ auto PhotoStackStore::ReadActionOptions(std::span<const sl_element_id_t> ids,
   });
 }
 
-auto PhotoStackStore::OrderCommandFiles(std::span<const sl_element_id_t> ids)
+auto PhotoStackStore::OrderCommandFiles(std::span<const sl_element_id_t> ids, AlbumScope album)
     -> std::vector<sl_element_id_t> {
   return InTransaction(database_, [&](duckdb_connection& conn) {
+    const auto scope = ReadAlbumStackScope(conn, album);
     auto files = UniqueFiles(ids);
-    ValidateFiles(conn, files);
+    ValidateFiles(conn, files, scope);
     auto query = expr::raw(
         "SELECT e.id FROM Element e LEFT JOIN (SELECT m.file_id, m.stack_id, m.member_order, "
         "s.cover_file_id FROM PhotoStackMember m JOIN PhotoStack s USING (stack_id) "
-        "WHERE s.collection_id IS NULL) m ON m.file_id = e.id WHERE ");
+        "WHERE ");
+    query.append(ScopePredicate(scope));
+    query.sql_.append(") m ON m.file_id = e.id WHERE ");
     query.append(expr::in_list(expr::col("e.id"), std::span<const sl_element_id_t>(files)));
     query.sql_.append(
         " ORDER BY m.stack_id NULLS LAST, "
@@ -572,9 +644,12 @@ auto PhotoStackStore::OrderCommandFiles(std::span<const sl_element_id_t> ids)
   });
 }
 
-auto PhotoStackStore::ReadMemberIds(const std::string& stack_id) -> std::vector<sl_element_id_t> {
+auto PhotoStackStore::ReadMemberIds(const std::string& stack_id, std::optional<AlbumScope> album)
+    -> std::vector<sl_element_id_t> {
   return InTransaction(database_, [&](duckdb_connection& conn) {
-    ValidateStack(conn, stack_id);
+    const auto header = ValidateStack(conn, stack_id);
+    if (album && header.Scope() != ReadAlbumStackScope(conn, *album))
+      throw std::invalid_argument("The selected stack is outside this album's stack layout");
     return MemberIds(conn, stack_id);
   });
 }
@@ -636,10 +711,13 @@ void PhotoStackStore::RemoveCollectionStacks(duckdb_connection&               co
 }
 
 void PhotoStackStore::ValidateFileStacks(duckdb_connection&          connection,
-                                         const duckorm::SqlFragment& file_ids) {
+                                         const duckorm::SqlFragment& file_ids,
+                                         PhotoStackScope             scope) {
   auto ids = expr::raw(
       "SELECT DISTINCT m.stack_id FROM PhotoStackMember m LEFT JOIN PhotoStack s "
-      "ON s.stack_id = m.stack_id WHERE s.collection_id IS NULL AND m.file_id IN (");
+      "ON s.stack_id = m.stack_id WHERE ");
+  ids.append(ScopePredicate(scope));
+  ids.sql_.append(" AND m.file_id IN (");
   ids.append(file_ids);
   ids.sql_.append(")");
   auto headers = expr::raw("SELECT selected.stack_id FROM (");

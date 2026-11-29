@@ -35,6 +35,94 @@ TEST_F(AlbumStackQueryTest, CollectionMembershipDoesNotDuplicateLibraryDisplayRo
   EXPECT_EQ(out.display_rows.front().saved_cover_file_id, files[0]);
 }
 
+TEST_F(AlbumStackQueryTest, UsesDifferentCoversForTheSameFileInLibraryAndCollection) {
+  MarkCollectionImported();
+  const PhotoStackOccurrence clicked{scope, files[2], {}};
+  const auto                 scoped = Stacks().CreateStack(Files({0, 1, 2, 3}), files[2], &clicked);
+  ASSERT_TRUE(scoped.Changed());
+
+  const auto library = Read();
+  const auto album   = Read({}, {}, scope);
+  ASSERT_EQ(DisplayIds(library), Files({0, 4, 5}));
+  ASSERT_EQ(DisplayIds(album), Files({2}));
+  EXPECT_EQ(library.display_rows.front().saved_cover_file_id, files[0]);
+  EXPECT_EQ(library.display_rows.front().identity.fragment.stack_id, stack);
+  EXPECT_EQ(album.display_rows.front().saved_cover_file_id, files[2]);
+  EXPECT_EQ(album.display_rows.front().identity.fragment.stack_id, scoped.stack_id);
+  EXPECT_EQ(album.display_rows.front().identity.fragment.scope, AlbumScope{scope});
+  EXPECT_EQ(album.unique_file_count_, 4);
+  EXPECT_EQ(album.occurrence_count_, 4);
+}
+
+TEST_F(AlbumStackQueryTest, DoesNotShowCollectionStackOutsideItsCollection) {
+  MarkCollectionImported();
+  const PhotoStackOccurrence clicked{scope, files[1], {}};
+  ASSERT_TRUE(Stacks().CreateStack(Files({1, 2}), files[1], &clicked).Changed());
+  const auto owner = Read({}, {}, scope);
+  ASSERT_EQ(DisplayIds(owner), Files({0, 1, 3}));
+  auto key = owner.display_rows[1].identity.fragment;
+  ASSERT_FALSE(key.stack_id.empty());
+
+  const auto other  = Album(L"Native collection");
+  const auto native = Read({}, {}, other);
+  ASSERT_EQ(DisplayIds(native), Files({0, 4, 5}));
+  EXPECT_EQ(native.display_rows.front().identity.fragment.stack_id, stack);
+  const auto browse = project->GetAlbumBrowseService();
+  EXPECT_TRUE(browse
+                  ->ReadAlbumMatchingFragmentIds(other, {}, {}, model,
+                                                 {.scope = other, .stack_id = key.stack_id})
+                  .empty());
+  EXPECT_EQ(Stacks().ReadMemberIds(key.stack_id, AlbumScope{scope}), Files({1, 2}));
+  EXPECT_THROW(Stacks().ReadMemberIds(key.stack_id, AlbumScope{other}), std::invalid_argument);
+  EXPECT_THROW((void)browse->ReadAlbumMatchingFragmentIds(other, {}, {}, model, key),
+               std::invalid_argument);
+  EXPECT_EQ(DisplayIds(Read()), Files({0, 4, 5}));
+}
+
+TEST_F(AlbumStackQueryTest, ImportedCollectionWithoutStacksShowsIndividualPhotos) {
+  ASSERT_EQ(DisplayIds(Read({}, {}, scope)), Files({0}));
+  MarkCollectionImported();
+  const auto read = Read({}, {}, scope, 1, 2);
+  EXPECT_EQ(read.display_count, 4);
+  EXPECT_EQ(read.unique_file_count_, 4);
+  EXPECT_EQ(DisplayIds(read), Files({1, 2}));
+  const auto browse = project->GetAlbumBrowseService();
+  const auto items  = browse->ReadAlbumQuery(
+      scope, {}, {}, model, {.read_display_items = true, .mode = AlbumReadMode::kDisplay});
+  ASSERT_EQ(items.display_items.size(), 4);
+  for (std::size_t i = 0; i < items.display_items.size(); ++i) {
+    const auto& item = items.display_items[i];
+    EXPECT_EQ(item.file_id, files[i]);
+    EXPECT_EQ(item.identity.kind, AlbumDisplayKind::kPhoto);
+    EXPECT_EQ(item.identity.fragment.scope, AlbumScope{scope});
+  }
+  EXPECT_TRUE(browse->ReadAlbumStackFragmentKeys(scope, {}, {}, model).empty());
+  EXPECT_EQ(browse->ReadAlbumDisplayFileIds(scope, {}, {}, model, {}, 0, 4), Files({0, 1, 2, 3}));
+}
+
+TEST_F(AlbumStackQueryTest, MissingAlbumReportsTheInvalidScopeForDisplayAndCommands) {
+  const AlbumScope           missing{999999};
+  const PhotoStackOccurrence clicked{missing, files[0], stack};
+  const auto                 before = StackRows();
+  EXPECT_THROW((void)Read({}, {}, missing.FolderId()), std::invalid_argument);
+  EXPECT_THROW(Stacks().MoveMember(files[0], PhotoStackMove::kLater, &clicked),
+               std::invalid_argument);
+  EXPECT_EQ(StackRows(), before);
+}
+
+TEST_F(AlbumStackQueryTest, WrongScopeOccurrenceCannotModifyALiveStack) {
+  MarkCollectionImported();
+  const PhotoStackOccurrence clicked{scope, files[2], {}};
+  const auto                 scoped = Stacks().CreateStack(Files({0, 1, 2}), files[2], &clicked);
+  ASSERT_TRUE(scoped.Changed());
+  const PhotoStackOccurrence wrong_scope{scope, files[0], stack};
+  const auto                 before = StackRows();
+  EXPECT_THROW(Stacks().UngroupStack(stack, &wrong_scope), std::invalid_argument);
+  EXPECT_THROW(Stacks().MoveMember(files[0], PhotoStackMove::kLater, &wrong_scope),
+               std::invalid_argument);
+  EXPECT_EQ(StackRows(), before);
+}
+
 TEST_F(AlbumStackQueryTest, NonCoverMatchShowsStackAndChoosesTemporaryCover) {
   const auto before = StackRows();
   const auto out    = Read({}, sleeve_filter::BuildCaptureDateBucketFilter(L"2026-06-09"), scope);

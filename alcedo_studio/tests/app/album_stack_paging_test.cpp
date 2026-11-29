@@ -52,6 +52,46 @@ class AlbumStackPagingTest : public test::AlbumStackTestLibrary {
   }
 };
 
+TEST_F(AlbumStackPagingTest, CollectionFilterPagesAndNavigationUseItsSavedMemberOrder) {
+  MarkCollectionImported();
+  const PhotoStackOccurrence clicked{scope, files[3], {}};
+  const auto                 scoped = Stacks().CreateStack(Files({2, 1, 3}), files[3], &clicked);
+  ASSERT_TRUE(scoped.Changed());
+  const auto filter    = sleeve_filter::BuildCaptureDateBucketFilter(L"2026-06-09");
+  const auto collapsed = Page({}, {}, scope, 0, 1, filter);
+  ASSERT_EQ(DisplayIds(collapsed), Files({2}));
+  const auto& cover = collapsed.display_rows.front();
+  const auto& key   = cover.identity.fragment;
+  EXPECT_EQ(key.stack_id, scoped.stack_id);
+  EXPECT_EQ(cover.saved_cover_file_id, files[3]);
+  EXPECT_TRUE(cover.temporary_cover);
+  EXPECT_EQ(cover.stack_total, 3);
+  EXPECT_EQ(cover.query_match_count, 2);
+  EXPECT_EQ(cover.fragment_match_count, 2);
+  EXPECT_EQ(collapsed.unique_file_count_, 2);
+  EXPECT_EQ(collapsed.display_count, 1);
+
+  const auto hidden = Position({}, {}, files[1], scope, filter);
+  ASSERT_TRUE(hidden);
+  EXPECT_TRUE(hidden->hidden_by_collapse);
+  EXPECT_EQ(hidden->identity, cover.identity);
+  const std::span expanded(&key, 1);
+  const auto      second = Page({}, expanded, scope, 1, 1, filter);
+  ASSERT_EQ(DisplayIds(second), Files({1}));
+  EXPECT_EQ(second.display_count, 2);
+  EXPECT_EQ(second.first_display, 1);
+  const auto visible = Position({}, expanded, files[1], scope, filter);
+  ASSERT_TRUE(visible);
+  EXPECT_FALSE(visible->hidden_by_collapse);
+  EXPECT_EQ(visible->identity, second.display_rows.front().identity);
+  EXPECT_EQ(visible->display_index, 1);
+  const auto browse = project->GetAlbumBrowseService();
+  EXPECT_EQ(browse->ReadAlbumDisplayFileIds(scope, filter, {}, model, expanded, 0, 2),
+            Files({2, 1}));
+  EXPECT_EQ(browse->ReadAlbumMatchingFragmentIds(scope, filter, {}, model, key), Files({2, 1}));
+  EXPECT_EQ(browse->ReadAlbumStackFragmentKeys(scope, filter, {}, model), (std::vector{key}));
+}
+
 TEST_F(AlbumStackPagingTest, LibraryRootKeepsItsStackFragmentSeparateFromAllPhotos) {
   ASSERT_TRUE(project->GetSleeveService()->DeleteFileFromFolder(files[2], scope).success_);
   ASSERT_TRUE(project->GetSleeveService()->DeleteFileFromFolder(files[3], scope).success_);

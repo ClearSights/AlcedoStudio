@@ -271,9 +271,9 @@ TEST_F(LibraryPhotoStackIntegrationTest,
                   ->GetSleeveService()
                   ->LinkFileToFolder(files[1], album)
                   .success_);
-  const auto folder = FindFolderId(host->folders()->Folders(), "Subset");
-  ASSERT_GT(folder, 0);
-  host->folders()->SelectFolder(folder);
+  const auto folder = WaitForFolderUiId(album);
+  ASSERT_TRUE(folder);
+  host->folders()->SelectFolder(*folder);
   ASSERT_TRUE(WaitForLibraryQuery(*host));
   ASSERT_EQ(host->folders()->CurrentFolderElementId(), album);
   ASSERT_TRUE(DeleteAndWait(*host, {{files[1], rows[1].image_id_}}));

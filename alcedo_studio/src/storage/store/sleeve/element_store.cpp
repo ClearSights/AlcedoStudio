@@ -1148,11 +1148,18 @@ auto ElementStore::ReadAlbumQuery(
   album_stack_query::ValidateExpansion(album_scope, options, read.expanded_fragments);
   return WithAlbumMatchSet(database_, album_scope, extra_filter, options, semantic_relevance,
                            [&](duckorm::Connection connection, bool relevance) {
+                             PhotoStackScope stack_scope;
+                             bool            stacked = false;
+                             if (read.mode == AlbumReadMode::kDisplay) {
+                               stack_scope =
+                                   PhotoStackStore::ReadAlbumStackScope(connection, album_scope);
+                               stacked = album_stack_query::HasMemberships(connection, stack_scope);
+                             }
                              // With no saved memberships, each photo is exactly one display
                              // occurrence. Use the existing indexed photo ordering under this
                              // same read transaction; full identity reads retain their SQL path.
                              if (read.mode == AlbumReadMode::kDisplay && !read.read_display_items &&
-                                 !album_stack_query::HasMemberships(connection)) {
+                                 !stacked) {
                                const AlbumQueryRead photos{
                                    .offset_                   = read.display_offset,
                                    .limit_                    = read.limit_,
@@ -1170,9 +1177,9 @@ auto ElementStore::ReadAlbumQuery(
                              auto result = ReadAlbumQueryFromMatchSet(
                                  connection, options, active_semantic_model_key, read, relevance);
                              if (read.mode == AlbumReadMode::kDisplay) {
-                               album_stack_query::ReadDisplay(connection, album_scope, options,
-                                                              active_semantic_model_key, read,
-                                                              relevance, result);
+                               album_stack_query::ReadDisplay(
+                                   connection, album_scope, options, active_semantic_model_key,
+                                   read, relevance, stack_scope, stacked, result);
                              }
                              return result;
                            });
@@ -1209,8 +1216,8 @@ auto ElementStore::ReadAlbumDisplayFileIds(
   return WithAlbumMatchSet(database_, scope, extra_filter, options, semantic_relevance,
                            [&](duckorm::Connection connection, bool relevance) {
                              return album_stack_query::ReadFileIds(
-                                 connection, options, active_semantic_model_key, expanded_fragments,
-                                 relevance, display_begin, display_end);
+                                 connection, scope, options, active_semantic_model_key,
+                                 expanded_fragments, relevance, display_begin, display_end);
                            });
 }
 

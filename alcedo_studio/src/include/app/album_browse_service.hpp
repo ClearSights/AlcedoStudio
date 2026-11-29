@@ -120,6 +120,8 @@ class AlbumBrowseService {
    *        one bounded page of @p scope: All Photos, a folder, or the photos directly in the
    *        library root. The read mode selects photo occurrences or stack display items.
    *        Counts and statistics always describe matching photos.
+   *        Display reads use an imported Collection's own stacks, including an empty layout.
+   *        Native Collections and mounted folders use Library stacks.
    *
    * @param filter Merged search and Inspector filter tree; compiled once here.
    * @param active_semantic_model_key Key the caller read once from its owner; the label
