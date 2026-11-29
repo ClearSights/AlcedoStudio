@@ -110,24 +110,25 @@ auto Projection(const AlbumQueryOptions& options, const std::string& model, bool
   query.sql_.append(") - 1 AS photo_position ");
   query.append(sql::OccurrenceSource(options, sql::EditStateProjection::kNotRead));
   query.sql_.append(
-      "), query_stack_counts AS (SELECT m.stack_id, COUNT(*) AS query_count "
-      "FROM PhotoStackMember m JOIN SearchMatchSet s ON s.file_id = m.file_id GROUP BY "
+      "), library_members AS (SELECT m.file_id, m.stack_id, m.member_order, h.cover_file_id "
+      "FROM PhotoStackMember m JOIN PhotoStack h USING (stack_id) WHERE h.collection_id IS NULL), "
+      "query_stack_counts AS (SELECT m.stack_id, COUNT(*) AS query_count "
+      "FROM library_members m JOIN SearchMatchSet s ON s.file_id = m.file_id GROUP BY "
       "m.stack_id), "
       "stack_counts AS (SELECT m.stack_id, COUNT(*) AS total_count FROM PhotoStackMember m "
       "WHERE m.stack_id IN (SELECT stack_id FROM query_stack_counts) GROUP BY m.stack_id), "
-      "unit_members AS (SELECT b.*, m.stack_id, m.member_order, h.cover_file_id, "
+      "unit_members AS (SELECT b.*, m.stack_id, m.member_order, m.cover_file_id, "
       "COALESCE(t.total_count, 1) AS total_count, COALESCE(q.query_count, 1) AS query_count, "
       "COUNT(*) OVER fragment AS fragment_count, "
       "ROW_NUMBER() OVER fragment AS fragment_position, "
       "FIRST_VALUE(b.file_id) OVER fragment AS displayed_cover, "
       "FIRST_VALUE(b.photo_position) OVER fragment AS unit_position "
-      "FROM base_occurrences b LEFT JOIN PhotoStackMember m ON m.file_id = b.file_id "
-      "LEFT JOIN PhotoStack h ON h.stack_id = m.stack_id "
+      "FROM base_occurrences b LEFT JOIN library_members m ON m.file_id = b.file_id "
       "LEFT JOIN stack_counts t ON t.stack_id = m.stack_id "
       "LEFT JOIN query_stack_counts q ON q.stack_id = m.stack_id "
       "WINDOW fragment AS (PARTITION BY b.group_key, m.stack_id, "
       "CASE WHEN m.stack_id IS NULL THEN b.file_id END "
-      "ORDER BY (b.file_id = h.cover_file_id) DESC NULLS LAST, m.member_order, b.file_id "
+      "ORDER BY (b.file_id = m.cover_file_id) DESC NULLS LAST, m.member_order, b.file_id "
       "ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)), "
       "expanded_members AS (SELECT u.*, ");
   query.sql_.append(expanded.empty()
@@ -249,8 +250,10 @@ void ValidateStacks(duckorm::Connection connection) {
 }  // namespace
 
 bool HasMemberships(duckorm::Connection connection) {
-  return duckorm::scalar<bool>(connection,
-                               {"SELECT EXISTS(SELECT 1 FROM PhotoStackMember LIMIT 1)", {}})
+  return duckorm::scalar<bool>(
+             connection, {"SELECT EXISTS(SELECT 1 FROM PhotoStackMember m LEFT JOIN PhotoStack s "
+                          "USING (stack_id) WHERE s.collection_id IS NULL)",
+                          {}})
       .value();
 }
 

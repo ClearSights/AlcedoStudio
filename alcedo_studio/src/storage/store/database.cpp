@@ -17,6 +17,7 @@
 #include "storage/mapper/duckorm/duckdb_expr.hpp"
 #include "storage/mapper/duckorm/duckdb_orm.hpp"
 #include "storage/store/semantic/semantic_label_config.hpp"
+#include "storage/store/sleeve/photo_stack_store.hpp"
 #include "utf8/checked.h"
 #include "utils/string/convert.hpp"
 
@@ -75,7 +76,12 @@ Database::Database(file_path_t& db_path)
   if (std::filesystem::exists(db_path)) {
     initialized_ = true;
   }
-  InitializeDB();
+  try {
+    InitializeDB();
+  } catch (...) {
+    duckdb_close(&db_);
+    throw;
+  }
 }
 
 /**
@@ -125,9 +131,58 @@ void Database::InitializeDB() {
   RunDdl(guard.conn_, ai_annotation_table_query);
   RunDdl(guard.conn_, commit_graph_table_query);
   RunDdl(guard.conn_, mask_asset_table_query);
-  RunDdl(guard.conn_, photo_stack_table_query);
+  InitializePhotoStackSchema(guard.conn_);
   PopulateSemanticLabelQueries(guard.conn_);
   initialized_ = true;
+}
+
+/// Replace the legacy single-File key in one transaction. The renamed member table exists only
+/// until its saved member rows have been transferred unchanged into the new key layout.
+void Database::InitializePhotoStackSchema(duckdb_connection& conn) {
+  const auto tables =
+      duckorm::select_int64(
+          conn,
+          duckorm::expr::raw("SELECT COUNT(*) FROM duckdb_tables() WHERE schema_name = 'main' "
+                             "AND table_name IN ('PhotoStack', 'PhotoStackMember')"))
+          .value();
+  if (tables == 1) throw std::runtime_error("Incomplete photo stack schema");
+
+  bool legacy = false;
+  if (tables == 2) {
+    const auto scoped =
+        duckorm::select_int64(
+            conn,
+            duckorm::expr::raw("SELECT COUNT(*) FROM duckdb_columns() WHERE schema_name = 'main' "
+                               "AND table_name = 'PhotoStack' AND column_name = 'collection_id'"))
+            .value();
+    legacy = scoped == 0;
+    const auto member_key =
+        duckorm::select_int64(
+            conn, {"SELECT COUNT(*) FROM duckdb_constraints() WHERE schema_name = 'main' "
+                   "AND table_name = 'PhotoStackMember' AND constraint_type = 'PRIMARY KEY' "
+                   "AND constraint_column_names = string_split(?, ',')",
+                   {std::string(legacy ? "file_id" : "stack_id,file_id")}})
+            .value();
+    if (member_key != 1) throw std::runtime_error("Unsupported photo stack member key");
+  }
+
+  duckorm::Transaction transaction(conn);
+  if (legacy) {
+    RunDdl(conn,
+           "ALTER TABLE PhotoStack ADD COLUMN collection_id BIGINT;"
+           "DROP INDEX IF EXISTS idx_photo_stack_member_stack;"
+           "ALTER TABLE PhotoStackMember RENAME TO LegacyPhotoStackMember;");
+  }
+  RunDdl(conn, photo_stack_table_query);
+  RunDdl(conn, lightroom_import_identity_query);
+  if (legacy) {
+    RunDdl(conn,
+           "INSERT INTO PhotoStackMember (file_id, stack_id, member_order) "
+           "SELECT file_id, stack_id, member_order FROM LegacyPhotoStackMember;"
+           "DROP TABLE LegacyPhotoStackMember;");
+    PhotoStackStore::ValidateAll(conn);
+  }
+  transaction.commit();
 }
 
 void Database::PopulateSemanticLabelQueries(duckdb_connection conn) {

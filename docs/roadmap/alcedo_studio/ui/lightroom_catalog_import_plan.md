@@ -1,7 +1,7 @@
 # Import Lightroom Classic Catalog
 
 - Date — 2026-11-29
-- Status — Phase 1 complete on Windows. Phases 2–5 are planned.
+- Status — Phases 1 and 2 complete on Windows. Phases 3–5 are planned.
 - Branch — `feature/lightroom-catalog-import`, created from `feature/photo-pick-flag` at `d08e258e2`
 
 ## Product decisions
@@ -311,7 +311,84 @@ Build and run `PhotoStackStoreTest` and `PhotoStackLifecycleTest`, which include
 `CollectionUnlinkRepairsOnlyItsStack`, and `LegacyLibraryStackKeepsMemberOrderAndCover`. Reopen
 packed fixtures from supported source schemas and verify identity, order, and marks.
 
-Completion record — pending.
+#### Phase 2 completion record
+
+Implementation is based on `1031cd8e9` on `feature/lightroom-catalog-import`.
+
+- `Database` migrates the member key and validates the existing stack rows before committing the
+  schema and identity tables. A previous stack keeps its ID, saved member positions, and cover in
+  Library scope. Projects from the Pick-only schema gain empty stack tables.
+- `PhotoStackStore` validates the owning Collection and each direct File link, and checks for
+  duplicate membership within the target scope. The import creation mode reuses an exact match and
+  rejects other overlaps without reshuffling existing members. Current Library queries and actions
+  select Library memberships.
+- `ElementStore` uses the existing Sleeve write transaction to repair the affected Collection stack
+  on unlink, repair all memberships on File deletion, or remove the deleted Collection's stacks.
+  `LightroomImportIdentity` uses a text destination ID for File and Folder IDs and stack UUIDs.
+  Identity rows survive the deletion of the object they identify.
+- Project metadata advances to `0.19.0`, above the versions already in use by the geometry branch.
+  Readers with an upper bound of `0.18.0` will reject the scoped schema. This branch accepts legacy
+  metadata through `0.16.1` and the new `0.19.0` format. It keeps its existing pipeline document
+  reader and packed header format.
+
+**Success call chains**
+
+```text
+ProjectService → project metadata check → Database::InitializePhotoStackSchema
+  → PhotoStackStore::ValidateAll for legacy rows → commit → load project services
+PhotoStackStore write → scope, direct-link, and membership checks → stack mappers → commit
+SleeveServiceImpl unlink or delete → ElementStore::WriteSync → PhotoStackStore scope repair
+  → link or File removal → commit → publish Sleeve changes
+```
+
+**Failure call chains**
+
+```text
+Invalid legacy stack → migration transaction rolls back key, scope, and identity changes
+  → ProjectService reports the invalid saved relation
+Invalid target or same-scope import overlap → stack transaction leaves saved stacks intact
+SQL failure during Sleeve unlink or deletion → write rolls back links and stack repairs
+  → Sleeve restores in-memory state and reports the write failure
+```
+
+**Executed verification**
+
+| Behavior | Windows Release result |
+| --- | --- |
+| Independent Library and Collection stacks for the same File | `SameFileCanBelongToLibraryAndCollectionStacks` verified cover, order, split, add, and reopen. `CollectionMembershipDoesNotDuplicateLibraryDisplayRows` verified existing Library projection. |
+| Membership constraints | `RejectsASecondStackInTheSameScope` verified exact-match reuse and conflict rejection. Separate tests verified duplicate saved membership, invalid scopes, and missing links. |
+| Delete and unlink | `CollectionUnlinkRepairsOnlyItsStack` verified scope isolation. File and Collection deletion tests verified repair, dissolution, and identity retention. `FailedCollectionLinkDeleteRollsBackStackRepairAndRestoresLink` exercised rollback and retry through Sleeve. |
+| Packed projects | `LegacyLibraryStackKeepsMemberOrderAndCover` verified saved IDs, order, cover, rating, and Pick. Both `0.16.0` variants reopened with their marks. New scoped projects preserved stacks and identities. An invalid legacy cover rolled back the stack and identity schema. |
+| Regression selection | 229 of 232 tests passed, including all 15 new tests and the 50,000-photo paging case. The three existing checkpoint serialization failures match [issue #553](https://github.com/zidage/AlcedoStudio/issues/553). The earlier GPU render-hash failure passed on the final run. See [issue #993](https://github.com/zidage/AlcedoStudio/issues/993). |
+| Sleeve callers | All 52 `SleeveServiceTest` cases passed, including mounted-folder operations, batched link and unlink, and the supported project version checks. |
+
+**Windows Release verification commands**
+
+```powershell
+$phaseTemp = Join-Path $PWD 'build/tmp/lightroom_phase2'
+[void][IO.Directory]::CreateDirectory((Join-Path $phaseTemp 'compiler'))
+$env:VCVARS_USER_VERSION = '14.44.35207'
+$env:TEMP = Join-Path $phaseTemp 'compiler'
+$env:TMP = $env:TEMP
+$env:Path = "$(Join-Path $PWD 'vcpkg/installed/x64-windows/bin');$env:Path"
+$phaseTargets = @(
+  'PhotoStackStoreTest', 'PhotoStackLifecycleTest', 'AlbumStackQueryTest', 'AlbumStackPagingTest',
+  'ProjectCompatibilityTest', 'ProjectServiceTest', 'LightroomCatalogReaderTest',
+  'LightroomPathMatchTest', 'CommitGraphTest', 'EditorMiniGitMaterializerTest',
+  'PipelineEditBatchTest', 'PipelineDocumentCheckpointTest'
+)
+cmd /c scripts\msvc_env.cmd --build --preset win_release --parallel 4 --target $phaseTargets
+cmd /c scripts\msvc_env.cmd --build --preset win_release --parallel 4 --target SleeveServiceTest
+$env:TEMP = $phaseTemp
+$env:TMP = $env:TEMP
+$phaseTests = '^(' + ($phaseTargets -join '|') + ')\.'
+ctest --test-dir build/release -j 1 --output-on-failure -R $phaseTests
+& .\build\release\alcedo_studio\tests\app\SleeveServiceTest_runtime\SleeveServiceTest.exe
+```
+
+Set `TEMP` and `TMP` for the test run to keep nested packed-project fixture paths within the
+Windows path limit. The Release preset has Brush Mask disabled. The optional
+`BrushSourceFormatBoundaryTest`, the full test suite, and macOS were outside this run.
 
 ### Phase 3 — Display and edit the stack in its active scope
 

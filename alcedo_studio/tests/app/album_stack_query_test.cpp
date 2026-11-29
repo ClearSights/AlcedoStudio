@@ -16,6 +16,25 @@ namespace alcedo {
 namespace {
 class AlbumStackQueryTest : public test::AlbumStackTestLibrary {};
 
+TEST_F(AlbumStackQueryTest, CollectionMembershipDoesNotDuplicateLibraryDisplayRows) {
+  const auto        baseline         = Read({}, {}, scope);
+  const std::string collection_stack = "00000000-0000-4000-8000-000000000101";
+  ASSERT_TRUE(project->GetStorage()
+                  ->GetPhotoStackStore()
+                  .CreateStack(collection_stack, Files({0, 1}), files[1], scope)
+                  .Changed());
+
+  const auto out = Read({}, {}, scope);
+
+  EXPECT_EQ(DisplayIds(out), DisplayIds(baseline));
+  EXPECT_EQ(out.occurrence_count_, baseline.occurrence_count_);
+  EXPECT_EQ(out.display_count, baseline.display_count);
+  ASSERT_EQ(out.display_rows.size(), baseline.display_rows.size());
+  ASSERT_FALSE(out.display_rows.empty());
+  EXPECT_EQ(out.display_rows.front().identity.fragment.stack_id, stack);
+  EXPECT_EQ(out.display_rows.front().saved_cover_file_id, files[0]);
+}
+
 TEST_F(AlbumStackQueryTest, NonCoverMatchShowsStackAndChoosesTemporaryCover) {
   const auto before = StackRows();
   const auto out    = Read({}, sleeve_filter::BuildCaptureDateBucketFilter(L"2026-06-09"), scope);

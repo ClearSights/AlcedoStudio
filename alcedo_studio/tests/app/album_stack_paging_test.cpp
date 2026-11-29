@@ -425,6 +425,7 @@ TEST_F(AlbumStackPagingTest, SqlFailureReleasesTheReadTransactionAndPreservesSav
   auto       browse = project->GetAlbumBrowseService();
   const auto key    = Page({}, {}, scope).display_rows[0].identity.fragment;
   // Remove one relation only for this fixture, so failure occurs after the match table exists.
+  Execute("DROP INDEX idx_photo_stack_collection");
   Execute("ALTER TABLE PhotoStack RENAME TO UnavailablePhotoStack");
   EXPECT_THROW((void)Page({}, {}, scope), std::runtime_error);
   EXPECT_THROW((void)Position({}, {}, files[2], scope), std::runtime_error);
@@ -433,6 +434,7 @@ TEST_F(AlbumStackPagingTest, SqlFailureReleasesTheReadTransactionAndPreservesSav
   EXPECT_THROW((void)browse->ReadAlbumMatchingFragmentIds(scope, {}, {}, model, key),
                std::runtime_error);
   Execute("ALTER TABLE UnavailablePhotoStack RENAME TO PhotoStack");
+  Execute("CREATE INDEX idx_photo_stack_collection ON PhotoStack(collection_id)");
   EXPECT_EQ(OrganizationRows(), before);
   EXPECT_EQ(DisplayIds(Page({}, {}, scope)), Files({0}));
   EXPECT_EQ(browse->ReadAlbumMatchingFragmentIds(scope, {}, {}, model, key), Files({0, 1, 2, 3}));

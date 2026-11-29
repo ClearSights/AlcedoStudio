@@ -842,7 +842,10 @@ void ElementStore::AddFolderContent(sl_element_id_t folder_id, sl_element_id_t c
 void ElementStore::RemoveFolderContent(sl_element_id_t folder_id, sl_element_id_t content_id) {
   auto guard   = database_.GetConnectionGuard();
   auto db_lock = guard.Lock();
+  duckorm::Transaction transaction(guard.conn_);
+  PhotoStackStore::RemoveCollectionMemberships(guard.conn_, folder_id, std::span(&content_id, 1));
   FolderMapper(guard.conn_).RemoveFolderContent(folder_id, content_id);
+  transaction.commit();
 }
 
 /**
@@ -994,6 +997,7 @@ void ElementStore::RemoveElementBatchRows(
   }
 
   FolderMapper folder_mapper(conn);
+  PhotoStackStore::RemoveCollectionStacks(conn, folder_ids);
   if (!file_ids.empty()) {
     PhotoStackStore::RemoveFileMemberships(conn, file_ids);
     DeleteSemanticAndAiRowsForFiles(conn, file_ids);
@@ -1038,8 +1042,9 @@ void ElementStore::UpdateElementRows(duckorm::Connection&                  conn,
     // grow with the number of children the folder already has.
     auto         folder = std::static_pointer_cast<SleeveFolder>(element);
     FolderMapper folder_mapper(conn);
-    folder_mapper.RemoveFolderContents(folder->element_id_,
-                                       SortedIds(folder->ContentRemovedSinceSync()));
+    const auto   removed_ids = SortedIds(folder->ContentRemovedSinceSync());
+    PhotoStackStore::RemoveCollectionMemberships(conn, folder->element_id_, removed_ids);
+    folder_mapper.RemoveFolderContents(folder->element_id_, removed_ids);
     folder_mapper.InsertFolderContents(folder->element_id_,
                                        SortedIds(folder->ContentAddedSinceSync()));
   }

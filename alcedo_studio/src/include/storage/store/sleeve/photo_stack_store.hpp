@@ -28,14 +28,18 @@ class PhotoStackStore {
   explicit PhotoStackStore(Database& database) : database_(database) {}
   /// Create from first-occurrence ordered IDs (at least two live Files). A complete existing
   /// stack is a no-op. Otherwise move the selected cover first, retain other input order,
-  /// reassign only these Files, and repair their source stacks.
+  /// reassign only these Files in the same scope, and repair their source stacks. Preserve mode
+  /// accepts an exact match and rejects any other existing membership in that scope.
   auto CreateStack(const std::string& stack_id, std::span<const sl_element_id_t> file_ids,
-                   sl_element_id_t cover_file_id) -> PhotoStackChange;
+                   sl_element_id_t cover_file_id, PhotoStackScope scope = {},
+                   PhotoStackCreateMode mode = PhotoStackCreateMode::kMoveMembers)
+      -> PhotoStackChange;
   /// Append only new members in input order, retaining the target cover and existing order.
   auto AddMembers(const std::string& stack_id, std::span<const sl_element_id_t> file_ids)
       -> PhotoStackChange;
   /// Remove only explicit memberships. Promote a removed cover by saved order; dissolve <2.
-  auto RemoveMembers(std::span<const sl_element_id_t> file_ids) -> PhotoStackChange;
+  auto RemoveMembers(std::span<const sl_element_id_t> file_ids, PhotoStackScope scope = {})
+      -> PhotoStackChange;
   /// Remove an entire stack's organization, preserving all photos and album links.
   auto UngroupStack(const std::string& stack_id) -> PhotoStackChange;
   /// Move a member to the front and persist it as cover, retaining the other members' order.
@@ -43,7 +47,8 @@ class PhotoStackStore {
   auto SetCover(const std::string& stack_id, sl_element_id_t file_id) -> PhotoStackChange;
   /// Swap a member with its neighbor; the first member becomes cover in the same transaction.
   /// An endpoint or unstacked File is a no-op.
-  auto MoveMember(sl_element_id_t file_id, PhotoStackMove direction) -> PhotoStackChange;
+  auto MoveMember(sl_element_id_t file_id, PhotoStackMove direction, PhotoStackScope scope = {})
+      -> PhotoStackChange;
   /// Split saved order before file_id. The left retains its ID/cover when possible; the right
   /// uses new_stack_id and file_id as cover. Singleton sides become ordinary photos. The first
   /// member is a no-op; invalid/nonmember input or SQL failure leaves both sides unchanged.
@@ -61,7 +66,9 @@ class PhotoStackStore {
   /// Project open calls this before exposing services. Throws the persisted-data diagnostic;
   /// never repairs damaged data or changes covers, memberships, or positions.
   void        ValidateAll();
-  /// Validate the stacks touched by a File ID SELECT on the caller's locked read transaction.
+  /// Check all stored relations before committing a schema migration on the locked connection.
+  static void ValidateAll(duckdb_connection& connection);
+  /// Validate Library stacks touched by a File ID SELECT on the caller's locked read transaction.
   /// The prepared query returns one file_id column. Reads minimal IDs and checks the complete
   /// affected relations; opens no connection and changes no rows. Throws the actual diagnostic.
   static void ValidateFileStacks(duckdb_connection&          connection,
@@ -71,6 +78,15 @@ class PhotoStackStore {
   /// transaction; the caller must retain live File bindings until this method returns.
   static void RemoveFileMemberships(duckdb_connection&               connection,
                                     std::span<const sl_element_id_t> file_ids);
+  /// Repair only the owning Collection's stacks before removing links to its Files. The caller
+  /// owns the locked transaction and retains the links until this operation returns.
+  static void RemoveCollectionMemberships(duckdb_connection&               connection,
+                                          sl_element_id_t                  collection_id,
+                                          std::span<const sl_element_id_t> file_ids);
+  /// Remove the stacks of the deleted Collections while their links and Files still exist.
+  /// Uses the caller's locked transaction and leaves Library and other Collection stacks intact.
+  static void RemoveCollectionStacks(duckdb_connection&               connection,
+                                     std::span<const sl_element_id_t> collection_ids);
 
  private:
   Database& database_;

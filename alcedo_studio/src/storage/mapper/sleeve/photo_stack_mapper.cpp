@@ -4,17 +4,22 @@
 
 #include "storage/mapper/sleeve/photo_stack_mapper.hpp"
 
+#include <optional>
+
 #include "storage/mapper/duckorm/duckdb_expr.hpp"
 #include "storage/mapper/duckorm/duckdb_orm.hpp"
 #include "storage/mapper/duckorm/duckdb_statement.hpp"
 
 namespace alcedo {
 
-void PhotoStackMapper::Insert(const std::string& stack_id, sl_element_id_t cover_file_id) {
-  duckorm::Statement statement(connection_,
-                               "INSERT INTO PhotoStack (stack_id, cover_file_id) VALUES (?, ?)");
+void PhotoStackMapper::Insert(const std::string& stack_id, sl_element_id_t cover_file_id,
+                              PhotoStackScope scope) {
+  duckorm::Statement statement(
+      connection_,
+      "INSERT INTO PhotoStack (stack_id, cover_file_id, collection_id) VALUES (?, ?, ?)");
   statement.Bind(1, stack_id);
   statement.Bind(2, static_cast<std::int64_t>(cover_file_id));
+  statement.Bind(3, std::optional<std::int64_t>(scope));
   statement.Execute();
 }
 
@@ -41,11 +46,13 @@ void PhotoStackMemberMapper::Insert(sl_element_id_t file_id, const std::string& 
   statement.Execute();
 }
 
-void PhotoStackMemberMapper::RemoveFiles(std::span<const sl_element_id_t> file_ids) {
-  if (!file_ids.empty()) {
-    duckorm::remove(connection_, "PhotoStackMember",
-                    duckorm::expr::in_list(duckorm::expr::col("file_id"), file_ids));
-  }
+void PhotoStackMemberMapper::RemoveFiles(std::span<const sl_element_id_t> file_ids,
+                                         std::span<const std::string>     stack_ids) {
+  if (file_ids.empty() || stack_ids.empty()) return;
+  namespace expr = duckorm::expr;
+  duckorm::remove(connection_, "PhotoStackMember",
+                  expr::and_({expr::in_list(expr::col("file_id"), file_ids),
+                              expr::in_list(expr::col("stack_id"), stack_ids)}));
 }
 
 void PhotoStackMemberMapper::RemoveStack(const std::string& stack_id) {

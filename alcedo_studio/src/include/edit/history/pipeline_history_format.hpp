@@ -43,9 +43,13 @@ namespace alcedo {
  * Opening either earlier schema creates missing stack tables and migrates legacy Delete marks.
  * The other format identities are unchanged.
  *
+ * Project metadata 0.19.0 adds Collection-scoped stacks and Lightroom import identities.
+ * This branch reads its legacy projects through 0.16.1. Versions 0.17.0 and 0.18.0 belong
+ * to the geometry branch with newer pipeline document revisions.
+ *
  * | Identity | Constant | Value |
  * | --- | --- | --- |
- * | Project metadata | @ref kProjectFileVersion | 0.16.1 |
+ * | Project metadata | @ref kProjectFileVersion | 0.19.0 |
  * | Packed project header | @ref kPackedProjectFormatVersion | 7 |
  * | Pipeline document JSON | @ref kPipelineDocumentFormatVersion | 7 |
  * | Image edit schema | @ref kImageEditSchemaVersion | 5 |
@@ -59,11 +63,13 @@ namespace alcedo {
  */
 
 /// Project metadata version written by SaveProject and required on open.
-inline constexpr std::string_view kProjectFileVersion = "0.16.1";
+inline constexpr std::string_view kProjectFileVersion                   = "0.19.0";
 /// Inclusive lower bound of accepted project metadata: 0.10.0 opens and gains the mark columns
 /// the mounted folder records, and stack tables.
 inline constexpr std::string_view kMinSupportedProjectFileVersion = "0.10.0";
-/// Inclusive upper bound of accepted project metadata. Equals @ref kProjectFileVersion.
+/// Last legacy metadata version supported by this branch's pipeline document reader.
+inline constexpr std::string_view kMaxLegacyProjectFileVersion          = "0.16.1";
+/// Highest accepted metadata version. See @ref kMaxLegacyProjectFileVersion for the legacy range.
 inline constexpr std::string_view kMaxSupportedProjectFileVersion = kProjectFileVersion;
 /// Packed `.alcd` header version. Independent of the metadata string.
 inline constexpr std::uint32_t kPackedProjectFormatVersion = 7;

@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -13,6 +14,12 @@ namespace alcedo {
 
 /// Direction in persisted member order, independent of Library filters.
 enum class PhotoStackMove { kEarlier, kLater };
+
+/// Empty for a Library stack. A value identifies the owning Collection.
+using PhotoStackScope = std::optional<sl_element_id_t>;
+
+/// Choose whether creation moves existing members or requires them to be available.
+enum class PhotoStackCreateMode { kMoveMembers, kPreserveStacks };
 
 /// Read-only command availability, computed under a storage read transaction. No membership cache.
 struct PhotoStackActionOptions {

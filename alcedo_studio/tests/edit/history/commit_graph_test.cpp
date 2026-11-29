@@ -1062,7 +1062,7 @@ class ProjectSchemaBoundaryTests : public ::testing::Test {
 
 TEST_F(ProjectSchemaBoundaryTests, CurrentProjectFileVersionIsSupported) {
   EXPECT_TRUE(project_pack::ProjectVersionIsSupported(project_pack::kProjectFileVersion));
-  EXPECT_EQ(project_pack::kProjectFileVersion, "0.16.1");
+  EXPECT_EQ(project_pack::kProjectFileVersion, "0.19.0");
   EXPECT_TRUE(project_pack::ProjectVersionIsSupported("0.12.0"));
   EXPECT_TRUE(project_pack::ProjectVersionIsSupported("0.10.0"));
   EXPECT_TRUE(project_pack::ProjectVersionIsSupported("0.11.0"));

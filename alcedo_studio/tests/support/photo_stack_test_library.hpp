@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <duckdb.h>
 #include <gtest/gtest.h>
 
 #include <cstddef>
@@ -100,8 +101,13 @@ class PhotoStackProjectTest : public ::testing::Test {
   auto TextRows(const std::string& sql) -> std::vector<std::string> {
     auto guard = StorageTestAccess::GetDatabase(*project->GetStorage()).GetConnectionGuard();
     auto lock  = guard.Lock();
+    return TextRows(guard.conn_, sql);
+  }
+
+  static auto TextRows(duckdb_connection connection, const std::string& sql)
+      -> std::vector<std::string> {
     std::vector<std::string> result;
-    for (auto& row : duckorm::query<PhotoStackTestTextRow>(guard.conn_, duckorm::expr::raw(sql))) {
+    for (auto& row : duckorm::query<PhotoStackTestTextRow>(connection, duckorm::expr::raw(sql))) {
       result.push_back(std::move(row.text));
     }
     return result;
@@ -118,14 +124,21 @@ class PhotoStackProjectTest : public ::testing::Test {
   }
 
   auto StackRows() -> std::vector<std::string> {
+    auto guard = StorageTestAccess::GetDatabase(*project->GetStorage()).GetConnectionGuard();
+    auto lock  = guard.Lock();
+    return StackRows(guard.conn_);
+  }
+
+  static auto StackRows(duckdb_connection connection) -> std::vector<std::string> {
     return TextRows(
+        connection,
         "SELECT stack_id || '/cover/' || cover_file_id AS text FROM PhotoStack UNION ALL "
         "SELECT stack_id || '/member/' || file_id || '/' || member_order "
         "FROM PhotoStackMember ORDER BY text");
   }
 
-  auto Album() -> sl_element_id_t {
-    auto result = project->GetSleeveService()->CreateFolder(L"/", L"Album");
+  auto Album(const file_name_t& name = L"Album") -> sl_element_id_t {
+    auto result = project->GetSleeveService()->CreateFolder(L"/", name);
     EXPECT_TRUE(result.second.success_);
     for (const auto id : files) {
       EXPECT_TRUE(

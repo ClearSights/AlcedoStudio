@@ -19,7 +19,7 @@
 namespace alcedo {
 class Database {
  private:
-  duckdb_database                       db_;
+  duckdb_database                       db_{};
   std::shared_ptr<std::recursive_mutex> db_lock_;
 
   file_path_t                           db_path_;
@@ -346,13 +346,29 @@ class Database {
   // validates stored relations through the stack owner before it exposes project services.
   constexpr static const char* photo_stack_table_query =
       "CREATE TABLE IF NOT EXISTS PhotoStack ("
-      "stack_id VARCHAR PRIMARY KEY, cover_file_id BIGINT NOT NULL);"
+      "stack_id VARCHAR PRIMARY KEY, cover_file_id BIGINT NOT NULL, collection_id BIGINT);"
       "CREATE TABLE IF NOT EXISTS PhotoStackMember ("
-      "file_id BIGINT PRIMARY KEY, stack_id VARCHAR NOT NULL,"
+      "file_id BIGINT NOT NULL, stack_id VARCHAR NOT NULL,"
       "member_order BIGINT NOT NULL CHECK (member_order >= 0),"
-      "UNIQUE (stack_id, member_order));"
-      "CREATE INDEX IF NOT EXISTS idx_photo_stack_member_stack ON PhotoStackMember(stack_id);";
+      "PRIMARY KEY (stack_id, file_id), UNIQUE (stack_id, member_order));"
+      "CREATE INDEX IF NOT EXISTS idx_photo_stack_member_stack ON PhotoStackMember(stack_id);"
+      "CREATE INDEX IF NOT EXISTS idx_photo_stack_member_file ON PhotoStackMember(file_id);"
+      "CREATE INDEX IF NOT EXISTS idx_photo_stack_collection ON PhotoStack(collection_id);";
 
+  // Source IDs and destination IDs use text because these objects use both integers and UUIDs.
+  // Identity rows outlive deleted objects. Rating and flag evaluations use different object kinds.
+  constexpr static const char* lightroom_import_identity_query =
+      "CREATE TABLE IF NOT EXISTS LightroomImportIdentity ("
+      "catalog_id VARCHAR NOT NULL CHECK (catalog_id <> ''),"
+      "object_kind VARCHAR NOT NULL CHECK (object_kind IN ('catalog_group','collection_set',"
+      "'collection','folder_stack','collection_stack','rating','flag')),"
+      "source_id VARCHAR NOT NULL CHECK (source_id <> ''),"
+      "alcedo_object_id VARCHAR CHECK (alcedo_object_id <> ''),"
+      "PRIMARY KEY (catalog_id, object_kind, source_id));"
+      "CREATE INDEX IF NOT EXISTS idx_lightroom_import_object "
+      "ON LightroomImportIdentity(object_kind, alcedo_object_id);";
+
+  void InitializePhotoStackSchema(duckdb_connection& conn);
   void PopulateSemanticLabelQueries(duckdb_connection conn);
 
  public:

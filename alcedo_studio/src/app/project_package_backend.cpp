@@ -450,11 +450,13 @@ auto FormatChecksum(uint64_t checksum) -> std::string {
 auto ProjectVersionIsSupported(std::string_view version) -> bool {
   std::array<int, 3> parsed{};
   std::array<int, 3> min_supported{};
-  std::array<int, 3> max_supported{};
+  std::array<int, 3> max_legacy{};
+  std::array<int, 3> current{};
   return ParseSemVer(version, &parsed) &&
          ParseSemVer(kMinSupportedProjectFileVersion, &min_supported) &&
-         ParseSemVer(kMaxSupportedProjectFileVersion, &max_supported) &&
-         parsed >= min_supported && parsed <= max_supported;
+         ParseSemVer(kMaxLegacyProjectFileVersion, &max_legacy) &&
+         ParseSemVer(kProjectFileVersion, &current) &&
+         (parsed == current || (parsed >= min_supported && parsed <= max_legacy));
 }
 
 auto BuildUniquePackedProjectPath(const std::filesystem::path& folder,

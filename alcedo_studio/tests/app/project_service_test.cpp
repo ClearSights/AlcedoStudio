@@ -203,7 +203,7 @@ TEST_F(ProjectServiceUUIDTests, CopyPreservesUUID) {
   }
 }
 
-/// A new project saves the current metadata version (0.16.1) and its database has no legacy
+/// A new project saves the current metadata version (0.19.0) and its database has no legacy
 /// edit-history or recovery-metadata table. The Mini-Git tables are still created.
 TEST_F(ProjectServiceUUIDTests, NewProjectWritesCurrentVersionAndHasNoEditHistoryTable) {
   {
@@ -216,9 +216,9 @@ TEST_F(ProjectServiceUUIDTests, NewProjectWritesCurrentVersionAndHasNoEditHistor
   nlohmann::json metadata;
   in >> metadata;
   in.close();
-  EXPECT_EQ(metadata.at("project_file_version").get<std::string>(), "0.16.1");
+  EXPECT_EQ(metadata.at("project_file_version").get<std::string>(), "0.19.0");
   EXPECT_EQ(metadata.at("project_file_min_supported_version").get<std::string>(), "0.10.0");
-  EXPECT_EQ(metadata.at("project_file_max_supported_version").get<std::string>(), "0.16.1");
+  EXPECT_EQ(metadata.at("project_file_max_supported_version").get<std::string>(), "0.19.0");
 
   // Split literals keep the archived type names out of the source tree.
   const std::string legacy_tables = std::string("('Edit") + "History', 'EditorRecovery" +
@@ -260,27 +260,27 @@ TEST_F(ProjectServiceUUIDTests, Version012ProjectOpensAndTheNextSaveWritesCurren
   ASSERT_TRUE(in.is_open());
   nlohmann::json metadata;
   in >> metadata;
-  EXPECT_EQ(metadata.at("project_file_version").get<std::string>(), "0.16.1");
+  EXPECT_EQ(metadata.at("project_file_version").get<std::string>(), "0.19.0");
 }
 
-/// #983: a project of a newer file version than this build writes (0.17.0) is refused on open,
+/// #983: a project of a newer file version than this build writes (0.20.0) is refused on open,
 /// from the workspace and from a packed `.alcd`, and its files stay unchanged.
 TEST_F(ProjectServiceUUIDTests, ProjectFileVersionAboveTheSupportedRangeIsRefusedOnOpen) {
   {
     ProjectService project(db_path_, meta_path_, ProjectOpenMode::kCreateNew);
     project.SaveProject(meta_path_);
   }
-  RewriteProjectFileVersion(meta_path_, "0.17.0");
+  RewriteProjectFileVersion(meta_path_, "0.20.0");
   std::string meta_before;
   ASSERT_TRUE(project_pack::ReadFileBytes(meta_path_, &meta_before));
 
   try {
     ProjectService project(db_path_, meta_path_);
-    FAIL() << "a 0.17.0 project opened";
+    FAIL() << "a 0.20.0 project opened";
   } catch (const std::runtime_error& error) {
     EXPECT_NE(std::string(error.what())
-                  .find("'0.17.0' is not supported (supported 0.10.0 to "
-                        "0.16.1)"),
+                  .find("'0.20.0' is not supported (supported 0.10.0 to "
+                        "0.16.1 and 0.19.0)"),
               std::string::npos)
         << error.what();
   }

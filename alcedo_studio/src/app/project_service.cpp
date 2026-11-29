@@ -10,7 +10,6 @@
 #include <QSettings>
 #include <QThread>
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -257,47 +256,6 @@ class ProjectSemanticSearchProvider final : public SemanticSearchProvider {
   SemanticQueryEmbeddingCache                               cache_;
 };
 
-auto ParseSemVer(std::string_view version, std::array<int, 3>* out) -> bool {
-  std::array<int, 3> parts{};
-  size_t             begin = 0;
-  for (size_t index = 0; index < parts.size(); ++index) {
-    const size_t end = version.find('.', begin);
-    const auto   token =
-        version.substr(begin, end == std::string_view::npos ? version.size() - begin : end - begin);
-    if (token.empty()) {
-      return false;
-    }
-    int value = 0;
-    for (const char ch : token) {
-      if (ch < '0' || ch > '9') {
-        return false;
-      }
-      value = value * 10 + (ch - '0');
-    }
-    parts[index] = value;
-    if (index + 1 < parts.size()) {
-      if (end == std::string_view::npos) {
-        return false;
-      }
-      begin = end + 1;
-    } else if (end != std::string_view::npos) {
-      return false;
-    }
-  }
-  *out = parts;
-  return true;
-}
-
-auto IsSupportedProjectVersion(std::string_view version) -> bool {
-  std::array<int, 3> parsed{};
-  std::array<int, 3> min_supported{};
-  std::array<int, 3> max_supported{};
-  return ParseSemVer(version, &parsed) &&
-         ParseSemVer(project_pack::kMinSupportedProjectFileVersion, &min_supported) &&
-         ParseSemVer(project_pack::kMaxSupportedProjectFileVersion, &max_supported) &&
-         parsed >= min_supported && parsed <= max_supported;
-}
-
 auto GenerateProjectUUID() -> std::string {
   std::random_device random_device;
   std::seed_seq      seed{random_device(), random_device(), random_device(), random_device()};
@@ -481,7 +439,9 @@ void ProjectService::LoadProject(const std::filesystem::path& meta_path) {
           "Incompatible project format: project file version '" + file_version +
           "' is not supported (supported " +
           std::string(project_pack::kMinSupportedProjectFileVersion) + " to " +
-          std::string(project_pack::kMaxSupportedProjectFileVersion) + "). "
+          std::string(kMaxLegacyProjectFileVersion) + " and " +
+          std::string(project_pack::kMaxSupportedProjectFileVersion) +
+          "). "
           "This build does not migrate older history, pipeline, or journal layouts.");
     }
   }
