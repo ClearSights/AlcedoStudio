@@ -1,7 +1,7 @@
 # Import Lightroom Classic Catalog
 
 - Date — 2026-11-29
-- Status — Design for review
+- Status — Phase 1 complete on Windows. Phases 2–5 are planned.
 - Branch — `feature/lightroom-catalog-import`, created from `feature/photo-pick-flag` at `d08e258e2`
 
 ## Product decisions
@@ -216,7 +216,7 @@ phases independently testable. Split one if its proposed changes approach 2,000 
 ### Phase 1 — Read catalog data and match paths
 
 Use `alcedo_studio/src/app/lightroom_catalog_reader.cpp` and its defining header for the proposed
-reader. Add `SQLite::SQLite3` discovery through CMake and check the packaged dependency on both
+reader. Add SQLite discovery through CMake and check the packaged dependency on both
 platforms. Keep SQLite details within the reader. Add the path read through the existing element
 store using `Image` and `FileImage`. Read only the columns needed for path matching.
 
@@ -234,7 +234,62 @@ Build and run `LightroomCatalogReaderTest` and `LightroomPathMatchTest`. Verify
 `MatchesOfflineOriginalUsingItsStoredPath`. Use synthetic SQLite fixtures. The reader must return
 the expected IDs, values, membership, and order without access to the original photo files.
 
-Completion record — pending.
+#### Phase 1 completion record — 2026-11-29
+
+The reader and matcher are complete. The branch includes the completed stack series from
+`feature/library-photo-stacking-PR5` (`f6ef9d1ff`). The combined Pick and stack schema writes
+`0.16.1`. Both source branches used `0.16.0` for different schemas. The integration keeps the
+document format from the requested branch. Merge commit `5e4f12e14` includes the cover-first
+package test assertions already corrected on `dev` by `8ebc676db` for issue #9.
+
+- `ReadLightroomCatalog` reads the catalog identity, photos, Collection links, and ordered stacks
+  in one read-only SQLite transaction. Fixed queries validate the table families and columns.
+- `MatchLightroomCatalogPaths` reads a File ID and original path projection from `ElementStore`.
+  It uses `SourcePathKey` and keeps the result reason for unresolved Collection and stack members.
+  A malformed original with a valid path still counts as a path claim.
+- CMake links the reader privately to `SQLite3::SQLite3`. Older supported CMake versions expose
+  this library under `SQLite::SQLite3`, so configuration supplies the equivalent target name.
+
+**Success call chain**
+
+```text
+ReadLightroomCatalog → SQLite read transaction → validated source records
+MatchLightroomCatalogPaths → ElementStore::ReadOriginalFilePaths → SourcePathKey → File IDs
+```
+
+**Failure call chain**
+
+```text
+Catalog open, schema, or query error → release SQLite statements and connection → diagnostic
+Invalid source row or unresolved path → source IDs and reason → no usable File ID
+```
+
+**Executed verification**
+
+| Behavior | Windows Release result |
+| --- | --- |
+| Committed WAL rows, source bytes, regular collections, and both stack scopes | All six `LightroomCatalogReaderTest` cases passed. |
+| Offline path, both kinds of ambiguity, and unresolved member reasons | All four `LightroomPathMatchTest` cases passed. |
+| Real catalog schema version `1504001` | The compiled reader read a copy of the source. It returned 9,416 photos, 6,903 ratings, 1,736 Picks, 89 Rejects, four regular collections, 666 Collection links, 820 folder stacks, and seven collection stacks. The copy's SHA-256 stayed the same. |
+| Windows SQLite runtime | CMake placed `sqlite3.dll` in the reader test runtime directory. |
+| Stack storage, lifecycle, packages, album queries, paging, and project compatibility | All 79 targeted regression cases passed after the package test correction. The combined run passed all 89 tests. |
+
+```powershell
+$env:VCVARS_USER_VERSION = '14.44.35207'
+$env:TEMP = (Join-Path $PWD 'build/tmp/lightroom_phase1/compiler')
+$env:TMP = $env:TEMP
+$env:Path = "$(Join-Path $PWD 'vcpkg/installed/x64-windows/bin');$env:Path"
+cmd /c scripts\msvc_env.cmd --build --preset win_release --parallel 4 --target LightroomCatalogReaderTest LightroomPathMatchTest
+cmd /c scripts\msvc_env.cmd --build --preset win_release --parallel 4 --target PhotoStackStoreTest PhotoStackLifecycleTest AlbumStackQueryTest AlbumStackPagingTest ProjectCompatibilityTest
+ctest --test-dir build/release -j 1 --output-on-failure -R '^(LightroomCatalogReaderTest|LightroomPathMatchTest|PhotoStackStoreTest|PhotoStackLifecycleTest|AlbumStackQueryTest|AlbumStackPagingTest|ProjectCompatibilityTest)\.'
+```
+
+The Release preset reused the configured build directory. Its compiler and SDK environment use
+the same MSVC toolset. The compiler temporary directory must exist before the build.
+
+The reader implementation is 428 lines. The matcher implementation is 79 lines. The path query
+adds a focused read to the existing `ElementStore`. macOS build and runtime packaging remain
+unverified on this Windows host. The application menu and project write start in later phases.
 
 ### Phase 2 — Store scopes and repair membership
 
@@ -251,7 +306,7 @@ the same schema revision. Phase 3 reads the Collection identity to select the st
 Call chain is project open or Sleeve write → store transaction → stack relation validation → commit.
 A migration or unlink failure rolls back the same transaction and reports the reason.
 
-Build and run `PhotoStackStoreTest`, `PhotoStackLifecycleTest`, and `PhotoStackPackageTest`. Verify
+Build and run `PhotoStackStoreTest` and `PhotoStackLifecycleTest`, which includes the package tests. Verify
 `SameFileCanBelongToLibraryAndCollectionStacks`, `RejectsASecondStackInTheSameScope`,
 `CollectionUnlinkRepairsOnlyItsStack`, and `LegacyLibraryStackKeepsMemberOrderAndCover`. Reopen
 packed fixtures from supported source schemas and verify identity, order, and marks.
@@ -333,7 +388,7 @@ they become available. Use the existing MSVC environment script and the configur
 ```powershell
 Set-Location (git rev-parse --show-toplevel)
 cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target LightroomCatalogReaderTest LightroomPathMatchTest
-cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target PhotoStackStoreTest PhotoStackLifecycleTest PhotoStackPackageTest AlbumStackQueryTest AlbumStackPagingTest
+cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target PhotoStackStoreTest PhotoStackLifecycleTest AlbumStackQueryTest AlbumStackPagingTest
 cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target LightroomCatalogImportTest SleeveServiceTest AlbumBackendLibraryMarksTest
 cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target alcedo_main LightroomCatalogImportControllerTest
 $env:Path = "$PWD\build\debug\vcpkg_installed\x64-windows\debug\bin;$env:Path"

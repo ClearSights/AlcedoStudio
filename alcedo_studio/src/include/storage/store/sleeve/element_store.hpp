@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <span>
@@ -87,6 +88,12 @@ struct FileListEntry {
   sl_element_id_t file_id_  = 0;
   image_id_t      image_id_ = 0;
   std::string     file_name_{};
+};
+
+/// The original path stored for a live Library File. The file itself may be offline.
+struct FileOriginalPath {
+  sl_element_id_t       file_id;
+  std::filesystem::path path;
 };
 
 /// One search result: the file and image ids plus the typed Image columns that the search
@@ -339,6 +346,10 @@ class ElementStore {
   // Order is unspecified.
   auto GetFolderChildren(const sl_element_id_t folder_id)
       -> std::vector<std::shared_ptr<SleeveElement>>;
+
+  /// Read File IDs and original paths in All Photos under one storage lock. The caller owns
+  /// the returned paths. The read does not check file availability or load Image objects.
+  [[nodiscard]] auto ReadOriginalFilePaths() const -> std::vector<FileOriginalPath>;
 
   auto GetElementsInFolderByFilter(const std::shared_ptr<FilterCombo> filter,
                                    const sl_element_id_t              folder_id)

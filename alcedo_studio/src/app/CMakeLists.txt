@@ -411,6 +411,21 @@ def_library(ModelDownloadService
     PUBLIC_DEPS DownloadService Qt6::Core Qt6::Network
 )
 
+def_library(LightroomCatalogReader
+    SOURCES
+        "${ALCEDO_APP_ROOT}/lightroom_catalog_reader.cpp"
+        "${ALCEDO_INCLUDE_ROOT}/app/lightroom_catalog_reader.hpp"
+    PRIVATE_DEPS SQLite3::SQLite3
+)
+
+def_library(LightroomPathMatch
+    SOURCES
+        "${ALCEDO_APP_ROOT}/lightroom_path_match.cpp"
+        "${ALCEDO_INCLUDE_ROOT}/app/lightroom_path_match.hpp"
+    PUBLIC_DEPS Storage
+    PRIVATE_DEPS SourceFileUtils
+)
+
 def_library(PhotoStackService
     SOURCES
         "${ALCEDO_APP_ROOT}/photo_stack_service.cpp"

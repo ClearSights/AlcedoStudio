@@ -643,6 +643,11 @@ endif()
 # zlib inflates PNG iCCP profiles for the raster color description reader.
 find_package(ZLIB REQUIRED)
 
+find_package(SQLite3 3.31 REQUIRED)
+if(NOT TARGET SQLite3::SQLite3)
+    add_library(SQLite3::SQLite3 ALIAS SQLite::SQLite3)
+endif()
+
 # TurboJPEG decodes raster JPEG input with DCT scaling.
 find_package(libjpeg-turbo CONFIG REQUIRED)
 

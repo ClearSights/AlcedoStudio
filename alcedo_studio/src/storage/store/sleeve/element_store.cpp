@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <exception>
 #include <format>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -135,6 +136,13 @@ constexpr const char* kSearchResultColumns =
 using album_query_rows::kMatchSetResultColumns;
 using album_query_rows::SearchResultDbRow;
 using album_query_rows::ToSearchResultRow;
+
+/// Original path columns for a Library File, before conversion to a native path.
+struct FileOriginalPathRow {
+  std::int64_t file_id;
+  std::string  path;
+  using Columns = duckorm::RowColumns<&FileOriginalPathRow::file_id, &FileOriginalPathRow::path>;
+};
 
 /// A search result row followed by `COUNT(*) OVER ()`: the rows that match before LIMIT.
 struct SearchResultPageDbRow : SearchResultDbRow {
@@ -895,6 +903,25 @@ auto ElementStore::GetFolderChildren(const sl_element_id_t folder_id)
     child->SetSyncFlag(SyncFlag::SYNCED);
   }
   return children;
+}
+
+auto ElementStore::ReadOriginalFilePaths() const -> std::vector<FileOriginalPath> {
+  const auto scope = BuildScopedFileQuery(
+      AlbumScope{}, duckorm::expr::raw("i.image_path IS NOT NULL AND i.image_path <> ''"));
+  auto       guard   = database_.GetConnectionGuard();
+  auto       db_lock = guard.Lock();
+  const auto rows    = duckorm::query<FileOriginalPathRow>(
+      guard.conn_, {"SELECT e.id, i.image_path " + scope.from_where_, scope.binds_.binds_});
+  std::vector<FileOriginalPath> paths;
+  paths.reserve(rows.size());
+  for (const auto& row : rows) {
+    if (row.file_id <= 0 || row.file_id > std::numeric_limits<sl_element_id_t>::max()) {
+      throw std::runtime_error("Invalid Library File ID in original path lookup");
+    }
+    paths.push_back({static_cast<sl_element_id_t>(row.file_id),
+                     std::filesystem::path(std::u8string(row.path.begin(), row.path.end()))});
+  }
+  return paths;
 }
 
 /**
