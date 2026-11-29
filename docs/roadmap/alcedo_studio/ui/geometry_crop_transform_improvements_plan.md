@@ -4,8 +4,13 @@ Date: 2026-11-14
 
 Revised: 2026-11-22
 
-Status: UI layout approved from the standalone QML preview. A1 is complete and verified locally.
-The numerical and persistence design below remains an implementation proposal.
+Status: UI layout approved from the standalone QML preview.
+A1 and T1 are complete and verified locally.
+G1 is implemented and verified in the Windows release with precompiled QML.
+T2 is implemented. CUDA and OpenCL are verified in Windows Release. Metal verification is pending.
+T3 final-frame consumers are implemented and verified on CUDA and OpenCL in Windows Release.
+T4 editing view and crop input are implemented and verified in Windows Release.
+The records in this update cover G1 and T1–T4 on their respective implementation branches.
 
 Parent: Standalone extension to the editor workspace roadmap.
 
@@ -1070,7 +1075,77 @@ exclusion. Build the proposed `CropGuidePathsTest`, `EditorGeometryPanelQmlTest`
 `EditorCropInteractionTest`, `EditorOverlayInteractionTest`, `OverlayCursorTest`,
 and `ShortcutRegistryTest`.
 Check the displayed paths at DPR 1, 1.5, and 2.
-Completion record pending. Use Section 9.
+
+#### G1 completion record (2026-11-25)
+
+**Status** Implemented and verified in the Windows release with precompiled QML.
+
+**Base and scope** This record covers `4ce0775c0` on `feature/geometry-crop-transform-g1`,
+based on upstream `main` at `f4d364746e948c3d743bdfa062470975623337d2`.
+It includes the two F2 commits that provide the crop shortcut scope and its tests. G1 changes the Crop panel, settings owner, shortcuts, and
+viewport overlay. The image document and rendered pixels use the existing owners.
+
+**Primary call chains**
+
+```text
+Crop selector / O / Shift+O
+  -> EditorBehaviorPreferences validates, saves, and publishes the guide preference
+  -> EditorWorkspace supplies the requested guide to EditorOverlayItem
+  -> BuildCropGuidePaths supplies crop-relative paths
+  -> BuildOverlaySceneGeometry places and clips their strokes in the viewport
+
+Invalid saved preference
+  -> EditorBehaviorPreferences exposes an invalid selection
+  -> Crop panel shows the error and Reset Guide; selected guide strokes are absent
+  -> Reset Guide saves Thirds, Always, and the two default orientations
+```
+
+The crop pointer owner publishes drag activity. The slider publishes numeric editing and
+pending keyboard commits. The overlay uses these inputs for During input. The existing
+rotation-drag state supplies the fine grid and its reference thirds independently.
+
+**Windows Release evidence**
+
+| Verification | Result |
+| --- | --- |
+| `CropGuidePathsTest` | 5/5. Paths, pixel angles, mirrored spiral, and invalid dimensions. |
+| `EditorBehaviorPreferencesTest` | 10/10. Persistence, remembered orientations, and explicit recovery. |
+| `EditorGeometryPanelQmlTest` | 11/11. Crop controls, reset, and input through the keyboard commit. |
+| `EditorCropInteractionTest`, `EditorOverlayInteractionTest`, `OverlayCursorTest` | 61/61. Clipping and stroke width at DPR 1, 1.5, and 2, rotation aid independence, and release repaint. |
+| `ShortcutRegistryTest`, `ShortcutSettingsQmlTest` | 39/39. Scoped bindings, text and mask priority, and saved overrides. |
+| `EditorAdjustmentModelTest`, `EditorAdjustmentControlQmlTest` | 29/29. Shared value models and controls. |
+| `EditorGeometryOverlayPipelineTest` | 1/1. CUDA resize and ROI. |
+| `EditorWorkspaceCropShortcutQmlTest` | 3/3 in each of two runs with the Qt 6.9.3 release and standard precompiled QML. The two previously failing cases also passed in a separate run. |
+
+Commands used the existing `build/release` directory, MSVC 14.44, and CUDA 12.8. The first seven rows used Qt 6.12.0. The packaged workspace verification used Qt 6.9.3.
+Configuration used `cmd /c scripts\msvc_env.cmd --preset win_release -DALCEDO_BUILD_TESTS=ON
+-DALCEDO_BUILD_TESTS_BY_DEFAULT=OFF`. The app and listed executable targets used
+`cmd /c scripts\msvc_env.cmd --build --preset win_release --parallel 6 --target alcedo_main`
+and targeted builds with the test names above. The preference suite ran from
+`EditorNodeSelectionLayoutTest` with `--gtest_filter=EditorBehaviorPreferencesTest.*`.
+The test executables ran serially from their release runtime directories. The app's
+`--verify-qml-imports` check exited 0. The OpenCL export comparison used original-size
+48 × 32 PNGs of the same test photograph with two guide settings and found identical pixels.
+
+**Windows Qt SDK selection** Qt 6.12.0 and 6.12.1 reproduced the packaged control failures.
+The object trace showed live controls missing their QML property data. Synchronous garbage
+collection passed both cases on Qt 6.12.0 in a diagnostic run. The Windows release uses the
+documented Qt 6.9.3 SDK with `--only-bytecode` and default garbage collection. The rebuild
+used `win_release` with `-UQt6*_DIR` and `CMAKE_PREFIX_PATH` set to the Qt 6.9.3 CMake
+directory. The app and `EditorWorkspaceCropShortcutQmlTest` were built together with
+`--parallel 10`. The app's `--verify-qml-imports` check exited 0 with the Qt 6.9.3
+Windows platform plugin and with the offscreen plugin.
+[ClearSights/AlcedoStudio#2](https://github.com/ClearSights/AlcedoStudio/issues/2)
+
+The DPR checks use the viewport's scene geometry. Manual display checks and a macOS run
+remain unverified. The new path generator and guide controls have their own files. The large
+workspace and overlay test files contain only the new wiring and focused cases in their
+existing fixtures. The CMake lists and translation catalog remain declarative.
+
+On 2026-11-27, G1 added Center and Fifths, switched selectable guides to dashed strokes,
+and mapped saved Triangle selections to None (`0ff0f5d8e`). Grid now divides each axis
+into 32 cells (`7c3fbfd04`). The combined release also restores viewport focus after a
+crop-canvas click so `O` continues to cycle guides (`fafad2fb4`, tested in `4d4e66998`).
 
 ### T1. Projective equations and frame resolution
 
@@ -1098,7 +1173,54 @@ Build `GpuDagGeometryTest`. Add `ProjectivePointRoundTripMatchesWithinTolerance`
 `ConstrainedFrameUsesNearestCenterAndPreservesRequestedRatio`, and
 `InvalidProjectiveMappingReturnsErrorWithoutGeometry`. Check landscape, portrait, square, odd
 extents, combined extrema, and default pixel and dimension parity.
-Completion record pending. Use Section 9.
+
+#### T1 completion record (2026-11-25)
+
+**Status** Complete and verified in Windows Release.
+
+**Source** `9fe3dcd5f` on `feature/geometry-crop-transform-t1`, based on upstream `main`
+at `f4d364746e948c3d743bdfa062470975623337d2`.
+
+**Implementation** `ImageGeometryParams` supplies the internal manual settings. The resolver
+returns double-precision reference, edit, render, and decoded mappings, the accepted frame
+before rounding, and the required input bounds. The transformed source bounds omit
+straightening for the editing view. Default manual inputs use the existing affine render path.
+
+The existing normalized minimum crop size defines which centers can fit the requested ratio.
+The accepted crop center sets the straightening pivot. The solver accounts for movement of
+that pivot when it selects the nearest feasible center.
+
+```text
+ImageGeometryParams -> ResolveRenderGeometry
+  -> ResolveProjectiveImageFrame composes and inverts the mapping in normalized coordinates
+  -> ConstrainCropToTransformedSource selects the center and fits the frame
+  -> ResolveRenderGeometry returns the pixel mappings, rounded extents, and required regions
+
+Invalid scalar, singular matrix, sampled horizon, or impossible crop
+  -> validation reports the specific error -> the resolver returns no geometry
+```
+
+**Windows Release evidence**
+
+| Check | Passed | Evidence |
+| --- | ---: | --- |
+| `GpuDagGeometryTest` | 33/33 | Eight new cases cover round trips within `1e-4` source pixel, signs, scale, offsets, composition order, Jacobian, crop coverage and ratio, editing bounds, errors, and odd-size default parity. |
+| `GpuDagCudaDocumentGeometryRequestTest` | 6/6 | Existing CUDA crop, ROI, source preview, and cancellation behavior. |
+| `EditorGeometryOverlayPipelineTest` | 1/1 | Existing CUDA resize and ROI behavior. |
+| `alcedo_main.exe --verify-qml-imports` | 1/1 | QuickQanava import with the Qt offscreen platform. |
+
+```powershell
+cmd /c scripts\msvc_env.cmd --build --preset win_release --target GpuDagGeometryTest alcedo_main GpuDagCudaDocumentGeometryRequestTest EditorGeometryOverlayPipelineTest --parallel 6
+$geometryTests = '^(GpuDagGeometryTest|GpuDagCudaDocumentGeometryRequestTest|EditorGeometryOverlayPipelineTest)[.]'
+ctest --test-dir build/release -N -R $geometryTests
+ctest --test-dir build/release -R $geometryTests --output-on-failure -j 1
+```
+
+The build, discovery, test run, and app check exited 0 using MSVC 14.44, CUDA 12.8, and Qt 6.9.3.
+CTest discovered and passed 40 cases with zero failed or skipped. The projective math cases
+use generated coordinates. The projective backend sampling checks belong to T2.
+The math and resolver files each have fewer than 500 lines.
+Related work is tracked in [issue #954](https://github.com/zidage/AlcedoStudio/issues/954).
 
 ### T2. Projective sampling on CUDA, Metal, and OpenCL
 
@@ -1126,7 +1248,55 @@ valid interiors within `1e-3` source pixel and `2e-4` in float ramp values. Asse
 border pixels separately. Build and run `GpuDagCudaDevelopTest`, `GpuDagMetalDevelopTest`, and
 `GpuDagOpenClDevelopTest` on their supported configurations. Record unavailable backends and
 compare existing failures with upstream reports such as #869.
-Completion record pending. Use Section 9.
+
+#### T2 completion record (2026-11-25)
+
+**Status** Sampling implemented for all three backends. Windows Release verification is complete.
+Metal compilation and runtime verification remain pending on macOS.
+
+**Source** `12b13b8b2` on `feature/geometry-crop-transform-t2`, based on upstream `main`
+at `f4d364746` with T1 applied as `bc3aaa103`. The T2 diff adds 345 lines and removes 120
+across 11 files. Each changed file has fewer than 1,000 lines.
+
+**Implementation** The resolver packs the nine row-major coefficients in `GpuRenderGeometry`.
+Each backend divides by the homogeneous coordinate before applying the selected bilinear or
+bicubic filter. A sample with no source taps returns opaque black. The host layout checks
+cover the fields shared by the three backends. The OpenCL manifest and install inventory include
+the updated program. The existing Metal shader target builds the updated library.
+
+```text
+ResolveRenderGeometry -> FillGpuData -> selected backend geometry pass
+  -> inverse mapping at the output pixel center -> bilinear or bicubic sample
+  -> geometry.scene_source
+
+Geometry resource or dispatch error -> PlanExecutor cancels the render
+  -> the error reporter receives the original error -> the failed frame is not published
+```
+
+**Windows Release evidence**
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| `alcedo_main.exe --verify-qml-imports` | Pass | The Release executable loaded QuickQanava with the Qt offscreen platform. |
+| `ProjectiveResampleMatchesIndependentPixelOracle` | Pass on CUDA and OpenCL | Asymmetric ramp on RTX 3080. Both filters meet `1e-3` source-pixel and `2e-4` float-value tolerances. Four labeled corners, blended edges, and opaque black pixels are checked. |
+| `BackendFailureReportsErrorWithoutPublishingFrame` | Pass on CUDA and OpenCL | The render executor reports the geometry resource error and publishes no result. |
+| Focused CTest run after rebuild | 68 passed, 0 failed, 1 skipped, 3 disabled | Includes all four new GPU cases, geometry source checks, document requests, crop interaction, comparison, and export. One export fixture was absent. |
+| Initial selected CTest run | 115 passed, 3 failed, 10 skipped, 3 disabled | The source check rejected a backend name in a header comment. The final run passed that check. The other two failures match the existing DCP threshold assertion. |
+
+```powershell
+cmd /c scripts\msvc_env.cmd --build --preset win_release --parallel 6 --target alcedo_main GpuDagCudaDevelopTest GpuDagOpenClDevelopTest GpuDagGeometryTest GpuDagCudaDocumentGeometryRequestTest EditorComparisonGeometryTest EditorCropInteractionTest ExportServiceTest
+$selected = '^(GpuDagCudaDevelopTest|GpuDagOpenClDevelopTest|GpuDagGeometryTest|GpuDagCudaDocumentGeometryRequestTest|EditorComparisonGeometryTest|EditorCropInteractionTest|ExportServiceTest)[.]'
+ctest --test-dir build/release -N -R $selected
+ctest --test-dir build/release --output-on-failure -R $selected -j 1
+$focused = '^(GpuDagGeometryTest|GpuDagCudaDocumentGeometryRequestTest|EditorComparisonGeometryTest|EditorCropInteractionTest|ExportServiceTest)[.]|^(GpuDagCudaDevelopTest|GpuDagOpenClDevelopTest)[.].+[.](ProjectiveResampleMatchesIndependentPixelOracle|BackendFailureReportsErrorWithoutPublishingFrame)$'
+ctest --test-dir build/release --output-on-failure -R $focused -j 1
+```
+
+The final build, discovery, app check, and focused run exited 0. The initial selected run
+exited 8. The CUDA and OpenCL DCP tests measured `0.004807418` and `0.004808003` against a
+`0.005` minimum. The same assertion is tracked in [issue #972](https://github.com/zidage/AlcedoStudio/issues/972).
+The existing Metal suite failures are tracked in [issue #869](https://github.com/zidage/AlcedoStudio/issues/869).
+Temporary evidence was collected under `build/tmp/geometry_crop_transform/t2/`.
 
 ### T3. Projective final-frame consumers
 
@@ -1156,7 +1326,77 @@ O1 is present. Build `EditorComparisonGeometryTest`, `ExportServiceTest`,
 `GpuDagCudaDocumentGeometryRequestTest` where configured, and the registered direct mask and
 viewport coverage tests, including `MaskCoveragePresentationTest` and
 `ViewportCoverageCompositeTest`.
-Completion record pending. Use Section 9.
+
+#### T3 completion record (2026-11-26)
+
+**Status** Final-frame consumers are implemented. CUDA and OpenCL passed Windows Release
+verification. Metal build and runtime verification require macOS.
+
+**Source** `8330eefe3` on `feature/geometry-crop-transform-t3`, based on upstream `main`
+at `f4d364746` with T1 `bc3aaa103` and T2 `12b13b8b2`. The T3 commit changes
+63 files across geometry, GPU runtime, mask input and presentation, comparison, render requests,
+and tests. The explicit final-frame input is internal to the render request. T5 owns document storage.
+
+**Primary success call chains**
+
+```text
+Final-frame render request -> GraphCompiler::BindFrameGeometry -> ResolveRenderGeometry
+  -> GPU geometry sample and source-space Mask evaluation -> preview or batch output
+Presented photo and Mask frames -> MapPhotoUvToCoverageUv -> viewport composite
+Masked pointer or control -> displayed geometry -> source reference coordinates
+Completed render -> ComparisonPlacementFromGeometry -> EditorComparisonCanvas
+Full-resolution export task -> full crop frame with bicubic sampling -> host pixels -> ImageWriter
+```
+
+**Failure behavior** The resolver rejects invalid transform inputs before GPU frame publication.
+Comparison rejects a singular map or a horizon across the frame before it publishes the image.
+
+**Verification in Windows Release**
+
+| Check | Executed evidence |
+| --- | --- |
+| Analytic and raster Mask alignment | `MaskRemainsOnSourceFeatureAfterPerspectiveChange` passed on CUDA and OpenCL. Raster values matched within one R8 code, including the same pixels in the ROI. |
+| ROI and sampling footprints | CUDA's `PerspectiveRoiPixelsMatchCompleteImageWithinTolerance` passed within `2e-4` for float RGB interior pixels. The LLF sampling and cache tests verified the full frame and ROI address the same reference geometry. |
+| Comparison and export placement | `PerspectiveComparisonAndExportUseResolvedGeometry` and `FullResolutionExportUsesSamePerspectiveSourcePositions` passed at shared source positions. The CUDA export request used full decode and bicubic sampling. |
+| Viewport and controls | The CUDA and OpenCL coverage presentation and composite suites passed. The Mask handle and linear gradient tests matched the reference coordinates. |
+| Regressions and failures | Geometry and comparison rejection tests, the CUDA document request suite, OpenCL film and diffusion checks, and six export service cases passed. |
+
+Build command exited with code 0.
+
+```powershell
+$env:VCVARS_USER_VERSION = '14.44'
+cmd /c scripts\msvc_env.cmd --build --preset win_release --target GpuDagGeometryTest GpuDagRawInputTest EditorComparisonGeometryTest EditorComparisonImageProviderTest MaskEditGeometryTest MaskOverlayControlTest ExportServiceTest GpuDagCudaDocumentGeometryRequestTest GpuDagCudaMaskTest GpuDagCudaDevelopTest GpuDagOpenClDevelopTest GpuDagOpenClGradeTest MaskCoveragePresentationTest ViewportCoverageCompositeTest --parallel 8
+$env:PATH = "$PWD/vcpkg/installed/x64-windows/bin;$PWD/build/dependencies/qt-6.9.3/bin;$env:PATH"
+$pattern = '^(' + (@(
+    'GpuDagGeometryTest\.'
+    'GpuDagRawInputTest\.(GpuDagResultContentKey|LocalTonePlan|LocalToneExecutor|DiffusionFilterPlan|FilmGrainPostField)\.'
+    'EditorComparison(Geometry|ImageProvider)Test\.'
+    'Mask(EditGeometry|OverlayControl|CoveragePresentation)Test\.'
+    'ViewportCoverageCompositeTest\.'
+    'ExportServiceTest\.'
+    'GpuDagCuda(DocumentGeometryRequest|Mask)Test\.'
+    ('GpuDagOpenClGradeTest\.(OpenClMaskFixture\.|OpenClFilmGrainPostTest\.ViewportRegion|' +
+     'OpenClFilmGrainNegativeTest\.ViewportRegion|OpenClFilmPrintFixture\.(FilmPrintRendersThrough|' +
+     'NegativeScanBuildsNoFlareCanvas)|OpenClDiffusionFilterFixture\.RoiRenderSamples)')
+    'GpuDag(Cuda|OpenCl)DevelopTest\..*ProjectiveResample'
+) -join '|') + ')'
+ctest --test-dir build/release -j 1 --timeout 40 -R $pattern --output-on-failure
+```
+
+The final CTest run exited with code 0. It selected 274 cases. 270 passed, three export cases were disabled,
+and `ExportPixelsAndIccUseTheSameRecipeColorConfiguration` skipped because the sample DNG
+was absent. The regular expression selects the listed suites. `GpuDagRawInputTest` was
+limited to result keys, local tone, diffusion, and film grain. The develop targets ran
+the projective resample test, and the OpenCL grade target ran the Mask suite and five
+direct film and diffusion cases.
+
+CTest previously dropped the environment setting for both OpenCL coverage suites. The test
+registrations now pass it directly to GoogleTest discovery. The first full targeted run also
+found old film-grain parameter size checks in the scan and print shaders. After updating them,
+the OpenCL render and export cases from that run passed.
+
+O1 is outside the branch ancestry, so this run covers identity orientation. Temporary logs
+were kept under `build/tmp/geometry_crop_transform/t3/` and are removed after verification.
 
 ### T4. Transformed editing view and crop input
 
@@ -1188,7 +1428,82 @@ cursors, angle badge, release repaint, and full-frame corner access. Run the
 `EditorGeometryOverlayPipelineTest`, `EditorCropInteractionTest`,
 `EditorOverlayInteractionTest`, and `OverlayCursorTest` targets. Include combined perspective,
 aspect, and straightening and the eight orientations when O1 is present.
-Completion record pending. Use Section 9.
+#### T4 completion record (2026-11-26)
+
+**Status** Complete for the T1–T3 prerequisite stack. Verified in Windows Release.
+
+**Source** `96a8b10ae` on `feature/geometry-crop-transform-t4`, based on upstream `main`
+at `f4d364746` with T1 `3f26094c9`, T2 `1c1f48a5e`, and T3 `585bdc20e`.
+The commit changes the frame resolver, render request routing, crop interaction,
+viewport presentation, overlay drawing, and tests. The diff spans 32 files,
+884 insertions, and 279 deletions.
+
+**Primary success call chain**
+
+```text
+Geometry panel -> EditorSessionRenderController -> render scheduler port
+  -> GraphCompiler::BindFrameGeometry -> ResolveGeometryEditingView
+  -> existing backend geometry pass -> presented editing geometry
+  -> ResolveEditingCropPlacement -> shared crop quad, guides, and inverse pointer mapping
+```
+
+The editing image fits the source after the manual transform. Crop and straightening appear
+in the overlay. Resize and move use the inverse in a fixed plane so changing the crop pivot
+does not pull the stationary edge away from its source pixels. Straightening uses logical-pixel
+start and center thresholds. The fit margin leaves room for all four outside rotation zones.
+
+**Primary failure and resume call chains**
+
+```text
+Invalid crop, transform, or horizon -> geometry resolver throws -> editor render error
+  -> no new frame or crop input geometry
+GPU resource release -> existing presentation suspension -> pending refresh
+  -> last release -> current Geometry intent on the same scheduler and backend
+```
+
+**Executed tests**
+
+| Target | Passed | Skipped | Failed |
+| --- | ---: | ---: | ---: |
+| `EditorGeometryOverlayPipelineTest` | 5 | 0 | 0 |
+| `EditorCropInteractionTest` | 21 | 0 | 0 |
+| `EditorOverlayInteractionTest` | 37 | 0 | 0 |
+| `OverlayCursorTest` | 4 | 0 | 0 |
+| `GpuDagGeometryTest` | 34 | 0 | 0 |
+| `GpuDagCudaDocumentGeometryRequestTest` | 9 | 0 | 0 |
+| `EditorSessionRenderControllerTest` | 21 | 0 | 0 |
+| `EditorSessionRenderSchedulerPortTest` | 28 | 19 | 0 |
+| Total | 159 | 19 | 0 |
+
+`EditingCropBoundaryMapsBackToFinalOutputCorners` checks the final corners at a different
+render resolution. `PointerRoundTripTargetsRenderedSourcePixel` checks the 0.25-pixel limit
+at DPR 1, 1.5, and 2. `TransformedCropPreservesInheritedHitZonesAndRotationAid` checks the
+cursor, bracket count, angle badge, and fine grid on release. The corner resize holds the
+opposite corner on its source pixels. The CUDA test checks the transformed bounds and
+pixel equality across changes to crop and straightening. The resume test checks that the
+queued refresh still carries the Geometry intent.
+
+```powershell
+$env:VCVARS_USER_VERSION = '14.44'
+cmd /c scripts\msvc_env.cmd --preset win_release -DALCEDO_BUILD_TESTS=ON -DALCEDO_BUILD_TESTS_BY_DEFAULT=OFF
+cmd /c scripts\msvc_env.cmd --build --preset win_release --target EditorGeometryOverlayPipelineTest EditorCropInteractionTest EditorOverlayInteractionTest OverlayCursorTest GpuDagGeometryTest GpuDagCudaDocumentGeometryRequestTest EditorSessionRenderControllerTest EditorSessionRenderSchedulerPortTest --parallel 4
+$env:PATH = "$PWD/vcpkg/installed/x64-windows/bin;$PWD/build/release/bin;$env:PATH"
+$pattern = '^(EditorGeometryOverlayPipelineTest|EditorCropInteractionTest|EditorOverlayInteractionTest|OverlayCursorTest|GpuDagGeometryTest|GpuDagCudaDocumentGeometryRequestTest|EditorSessionRenderControllerTest|EditorSessionRenderSchedulerPortTest)\.'
+ctest --test-dir build/release -N -R $pattern
+ctest --test-dir build/release -R $pattern --no-tests=error --output-on-failure -j 1
+```
+
+Configure, build, CTest discovery, and the final test run returned 0. Qt 6.9.3 `qmlformat`
+parsed both changed QML files. `git diff --check` returned 0. The 19 scheduler fixture cases
+require `raw/linear_dng/mfzoty.dng`, which is absent. Verification covered the CUDA backend
+on an RTX 3080 and the C++ viewport at DPR 1, 1.5, and 2. Manual photo testing, macOS Metal,
+and OpenCL runtime checks remain outside this execution record. The branch uses the existing
+Thirds guide. Selectable guides and eight-state orientation checks require G1 and O1 in the
+same build. Temporary logs were kept under `build/tmp/geometry_crop_transform/editing-view/`
+for the run.
+
+Related issues: [manual geometry transforms #954](https://github.com/zidage/AlcedoStudio/issues/954)
+and [full-frame crop rotation zones #1150](https://github.com/zidage/AlcedoStudio/issues/1150).
 
 ### T5. Transform writes, history, and compatibility
 
