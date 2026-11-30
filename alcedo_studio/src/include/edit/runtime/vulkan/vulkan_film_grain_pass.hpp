@@ -21,8 +21,8 @@
 namespace alcedo {
 
 /// Shared memory of one workgroup of a Vulkan grain kernel: the tile of film_grain_tile.h (28672
-/// bytes) and the copied parameter words (1004 bytes). A device with less fails before a command.
-inline constexpr std::size_t kVulkanFilmGrainSharedBytes = 28672 + 1004;
+/// bytes) and the copied parameter words (1016 bytes). A device with less fails before a command.
+inline constexpr std::size_t kVulkanFilmGrainSharedBytes = 28672 + 1016;
 
 /**
  * @brief Record the DRT/Post Film Grain of ACES 2.0 and OpenDRT (phase VK14): @p src to @p dst,
