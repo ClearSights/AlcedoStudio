@@ -164,5 +164,7 @@ class SleeveFolder : public SleeveElement {
   /// Clear the pending content changes. Call after the transaction that wrote them (or that
   /// inserted the folder with its full content list) committed.
   void MarkContentSynced();
+  /// Reverse a newly added child edge while retaining all earlier pending changes.
+  void UndoNewChild(const file_name_t& name, SyncFlag prior_state);
 };
 };  // namespace alcedo

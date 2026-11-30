@@ -158,6 +158,21 @@ class ImagePoolService {
   /// If @p expected is set, only replace that state. Throws on a missing image or failed write.
   void SetPhotoFlag(image_id_t id, PhotoFlag flag,
                     std::optional<PhotoFlag> expected = std::nullopt);
+  /// Read and publish only marks while the caller holds the pool through WithPhotoMarks.
+  class PhotoMarks {
+   public:
+    /// Prefer cached edits over stored marks. An image pending deletion is unavailable.
+    [[nodiscard]] auto Read(StoredPhotoMarks stored) const -> std::optional<StoredPhotoMarks>;
+    /// Publish already committed fields without changing any existing dirty state.
+    void               Publish(std::span<const PhotoMarkWrite> changes);
+
+   private:
+    friend class ImagePoolService;
+    explicit PhotoMarks(ImagePoolManager& pool) : pool_(pool) {}
+    ImagePoolManager& pool_;
+  };
+  /// Borrow the mark owner under the pool lock. The operation must not call other pool methods.
+  void WithPhotoMarks(const std::function<void(PhotoMarks&)>& operation);
   auto GetCurrentID() -> image_id_t;
 };
 };  // namespace alcedo

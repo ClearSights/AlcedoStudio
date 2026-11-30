@@ -11,6 +11,7 @@
 
 #include "app/ai_sidecar_runtime_service.hpp"
 #include "app/album_browse_service.hpp"
+#include "app/lightroom_catalog_import_service.hpp"
 #include "app/mount_service.hpp"
 #include "app/photo_stack_service.hpp"
 #include "app/sleeve_filter_service.hpp"
@@ -52,6 +53,10 @@ class ProjectService {
   auto GetPhotoStackService() const -> std::shared_ptr<PhotoStackService> {
     return photo_stack_service_;
   }
+  /// Project-owned Lightroom inspection and atomic apply.
+  auto GetLightroomCatalogImportService() const -> std::shared_ptr<LightroomCatalogImportService> {
+    return lightroom_import_service_;
+  }
   auto GetProjectPackageService() const -> std::shared_ptr<ProjectPackageService> {
     return package_service_;
   }
@@ -91,6 +96,7 @@ class ProjectService {
   std::shared_ptr<SleeveFilterService>   filter_service_;
   std::shared_ptr<AlbumBrowseService>    browse_service_;
   std::shared_ptr<PhotoStackService>               photo_stack_service_;
+  std::shared_ptr<LightroomCatalogImportService>   lightroom_import_service_;
   std::shared_ptr<ProjectPackageService> package_service_;
   std::shared_ptr<MountService>                    mount_service_;
   // A rating batch saves from a worker thread while the UI thread can also save.

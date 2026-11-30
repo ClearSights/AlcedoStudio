@@ -185,6 +185,11 @@ void SleeveFolder::MarkContentSynced() {
   content_removed_since_sync_.clear();
 }
 
+void SleeveFolder::UndoNewChild(const file_name_t& name, SyncFlag prior_state) {
+  content_added_since_sync_.erase(child_folders_.Erase(name));
+  SetSyncFlag(prior_state);
+}
+
 void SleeveFolder::UpdateElementMap(const file_name_t& name, const sl_element_id_t old_id,
                                     const sl_element_id_t new_id) {
   child_folders_.Replace(name, old_id, new_id);

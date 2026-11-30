@@ -19,11 +19,17 @@ auto LightroomPathMatches::ForPhoto(LightroomId id) const -> LightroomPathMatch 
 
 auto MatchLightroomCatalogPaths(const LightroomCatalog& catalog, const ElementStore& elements)
     -> LightroomPathMatches {
+  return MatchLightroomCatalogPaths(catalog, elements.ReadOriginalFilePaths());
+}
+
+auto MatchLightroomCatalogPaths(const LightroomCatalog&           catalog,
+                                std::span<const FileOriginalPath> project_files)
+    -> LightroomPathMatches {
   using enum LightroomPathMatchStatus;
   using PathKey = std::filesystem::path::string_type;
 
   std::unordered_map<PathKey, std::optional<sl_element_id_t>> project_paths;
-  for (const auto& entry : elements.ReadOriginalFilePaths()) {
+  for (const auto& entry : project_files) {
     if (!entry.path.is_absolute()) continue;
     auto [position, inserted] = project_paths.try_emplace(SourcePathKey(entry.path), entry.file_id);
     if (!inserted) position->second.reset();

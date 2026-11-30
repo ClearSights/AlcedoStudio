@@ -909,12 +909,17 @@ auto ElementStore::GetFolderChildren(const sl_element_id_t folder_id)
 }
 
 auto ElementStore::ReadOriginalFilePaths() const -> std::vector<FileOriginalPath> {
+  auto guard = database_.GetConnectionGuard();
+  auto lock  = guard.Lock();
+  return ReadOriginalFilePaths(guard.conn_);
+}
+
+auto ElementStore::ReadOriginalFilePaths(duckdb_connection& connection)
+    -> std::vector<FileOriginalPath> {
   const auto scope = BuildScopedFileQuery(
       AlbumScope{}, duckorm::expr::raw("i.image_path IS NOT NULL AND i.image_path <> ''"));
-  auto       guard   = database_.GetConnectionGuard();
-  auto       db_lock = guard.Lock();
-  const auto rows    = duckorm::query<FileOriginalPathRow>(
-      guard.conn_, {"SELECT e.id, i.image_path " + scope.from_where_, scope.binds_.binds_});
+  const auto rows = duckorm::query<FileOriginalPathRow>(
+      connection, {"SELECT e.id, i.image_path " + scope.from_where_, scope.binds_.binds_});
   std::vector<FileOriginalPath> paths;
   paths.reserve(rows.size());
   for (const auto& row : rows) {
@@ -1086,6 +1091,42 @@ void ElementStore::WriteSync(std::span<const std::shared_ptr<SleeveElement>> ins
     RemoveElementBatchRows(guard.conn_, deletes);
   }
   transaction.commit();
+}
+
+void ElementStore::StageSync(duckdb_connection&                              connection,
+                             std::span<const std::shared_ptr<SleeveElement>> dirty) {
+  std::vector<std::shared_ptr<SleeveElement>> inserts;
+  std::vector<std::shared_ptr<SleeveElement>> updates;
+  std::vector<std::shared_ptr<SleeveElement>> deletes;
+  for (const auto& element : dirty) {
+    switch (element->SyncState()) {
+      case SyncFlag::UNSYNC:
+        inserts.push_back(element);
+        break;
+      case SyncFlag::MODIFIED:
+        updates.push_back(element);
+        break;
+      case SyncFlag::DELETED:
+        deletes.push_back(element);
+        break;
+      case SyncFlag::SYNCED:
+        break;
+    }
+  }
+  InsertElementBatchRows(connection, inserts);
+  for (const auto& element : updates) UpdateElementRows(connection, element);
+  if (!deletes.empty()) RemoveElementBatchRows(connection, deletes);
+}
+
+void ElementStore::StageNewFolders(duckdb_connection&                              connection,
+                                   std::span<const std::shared_ptr<SleeveElement>> folders,
+                                   std::span<const sl_element_id_t>                parents) {
+  if (folders.size() != parents.size()) throw std::invalid_argument("Missing Collection parent");
+  InsertElementBatchRows(connection, folders);
+  FolderMapper mapper(connection);
+  for (std::size_t i = 0; i < folders.size(); ++i) {
+    mapper.InsertFolderContents(parents[i], std::span(&folders[i]->element_id_, 1));
+  }
 }
 
 auto ElementStore::GetElementsInFolderByFilter(const std::shared_ptr<FilterCombo> filter,

@@ -1,7 +1,7 @@
 # Import Lightroom Classic Catalog
 
 - Date — 2026-11-29
-- Status — Phases 1–3 complete on Windows. Phases 4 and 5 are planned.
+- Status — Phases 1–4 complete on Windows. Phase 5 is planned.
 - Branch — `feature/lightroom-catalog-import`, created from `feature/photo-pick-flag` at `d08e258e2`
 
 ## Product decisions
@@ -517,7 +517,96 @@ Verify `PreservesExistingRatingsPicksAndDeleteMarks`, `ImportsMatchedLinksWithou
 `StackWriteFailureRollsBackRatingFlagCollectionAndIdentity`. Verify save and reopen through the
 project package owner as part of the integration test.
 
-Completion record — pending.
+#### Phase 4 completion record (2026-11-29)
+
+Implementation is based on `ed9ba2030` on `feature/lightroom-catalog-import`.
+
+- `LightroomCatalogImportService` reads the selected catalog once. Its review owns the source
+  facts, destination write descriptions, counts, and omission details. Apply recalculates the
+  proposal under the project locks and returns a revised review if the actions differ. The
+  caller gives Apply exclusive access to the review until the operation returns.
+- The import takes the Sleeve lock, the image pool lock, and the storage session in that order.
+  The normal rating and flag paths take the pool before storage. Mount and Library writes
+  release their owner lock before working with the other owner. The import keeps both locks
+  through commit and cache publication.
+- Pending Sleeve changes are visible through the same transaction used for planning. On success
+  the import commits the folder links, photo marks, stack order and cover, and source identities
+  together. The image pool publishes only the committed fields and retains its earlier dirty
+  state. The returned changed IDs are available to the Library controller.
+- Sleeve records the inverse of each newly created Collection edge. Its rollback removes only
+  those edges and restores the parents' earlier sync flags. Existing owner objects remain live
+  with their pending changes. Assigned folder IDs stay consumed.
+- The store writes Lightroom member positions and covers independently. Exact same-scope stacks
+  get a source identity. Other overlaps are reported. An incomplete Collection stack is omitted
+  while its matched Collection links can still import.
+
+**Success call chain**
+
+```text
+ProjectService → LightroomCatalogImportService::Inspect → catalog reader → locked proposal
+Apply → Sleeve and image pool locks → storage transaction → recompute proposal
+  → stage Collection rows and links, marks, scoped stacks, and identities
+  → commit → update live owners → return counts and changed IDs
+```
+
+**Failure call chains**
+
+```text
+Changed proposal → roll back the pending destination read → return revised review
+Failed write → roll back storage → undo newly created Collection edges → report actual error
+```
+
+**Verification**
+
+- `LightroomCatalogImportTest` covers preservation of ratings, Picks, and Delete marks, path
+  matching and Collection links without new File or Image rows, independent stack scopes and
+  covers, a partial folder stack, and an omitted Collection stack. The link test saves and
+  reopens the packed project and checks the imported state and identities.
+- The integration tests change a live rating or stored path after inspection and require a new
+  review. Repeat import preserves a rating and flag cleared locally and a Collection deleted
+  locally. The rollback test requires the injected stack constraint error, checks persisted
+  marks, Collections, links, stacks, and identities against their prior contents, and verifies
+  that pending Sleeve and image changes remain available before retry.
+- The Windows Release CTest run passed all 88 selected cases. These include eight import,
+  six reader, four path matching, ten Library marks, 28 stack store, and 32 stack lifecycle
+  cases. The direct Sleeve run passed all 52 cases. All eight import cases passed again after
+  adding assertions on returned counts and changed IDs.
+- `ElementStore` is 1,629 lines. Its new scoped methods delegate to the existing element-row and
+  folder-edge operations. A future split would separate album queries from element persistence
+  with their own APIs. Splitting just the import methods would separate them from the row
+  operations they reuse. The test CMake file adds one registration to the existing app tests.
+- Verification uses Windows Release and disposable catalogs and projects. The full suite,
+  manual application interaction, and macOS were outside this run.
+  Phase 5 owns the menu, dialog, Library refresh, and project-close handling.
+
+**Windows Release verification commands**
+
+```powershell
+$phaseTemp = Join-Path $PWD 'build/tmp/lightroom_phase4'
+[void][IO.Directory]::CreateDirectory((Join-Path $phaseTemp 'compiler'))
+$env:VCVARS_USER_VERSION = '14.44.35207'
+$env:TEMP = Join-Path $phaseTemp 'compiler'
+$env:TMP = $env:TEMP
+$env:Path = "$(Join-Path $PWD 'vcpkg/installed/x64-windows/bin');$env:Path"
+$phaseTargets = @(
+  'LightroomCatalogImportTest', 'LightroomCatalogReaderTest', 'LightroomPathMatchTest',
+  'PhotoStackStoreTest', 'PhotoStackLifecycleTest', 'SleeveServiceTest', 'AlbumBackendLibraryMarksTest'
+)
+cmd /c scripts\msvc_env.cmd --build --preset win_release --parallel 4 --target $phaseTargets
+$env:TEMP = $phaseTemp
+$env:TMP = $env:TEMP
+$env:QT_QPA_PLATFORM = 'offscreen'
+$phaseTests = '^(' + (($phaseTargets | Where-Object { $_ -ne 'SleeveServiceTest' }) -join '|') + ')\.'
+ctest --test-dir build/release -j 1 --output-on-failure -R $phaseTests
+& .\build\release\alcedo_studio\tests\app\SleeveServiceTest_runtime\SleeveServiceTest.exe
+```
+
+For the last import-only run, build the `LightroomCatalogImportTest` target with the same
+environment and run the following selection.
+
+```powershell
+ctest --test-dir build/release/alcedo_studio/tests/app -j 1 --output-on-failure -R '^LightroomCatalogImportTest\.'
+```
 
 ### Phase 5 — Add the File menu flow
 

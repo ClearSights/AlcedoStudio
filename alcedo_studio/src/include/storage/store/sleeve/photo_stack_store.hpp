@@ -77,6 +77,16 @@ class PhotoStackStore {
       -> PhotoStackScope;
   /// Bind a predicate against the stack header alias s.
   static auto ScopePredicate(PhotoStackScope scope) -> duckorm::SqlFragment;
+  /// Compare same-scope memberships for an import. A present empty ID indicates overlap.
+  /// A present nonempty ID identifies an exact cover and saved-order match.
+  [[nodiscard]] static auto FindImportOverlap(duckdb_connection&               connection,
+                                              std::span<const sl_element_id_t> members,
+                                              sl_element_id_t cover, PhotoStackScope scope)
+      -> std::optional<std::string>;
+  /// Insert the source's independent order and cover. The caller owns the transaction.
+  static void InsertImportedStack(duckdb_connection& connection, const std::string& stack_id,
+                                  std::span<const sl_element_id_t> members, sl_element_id_t cover,
+                                  PhotoStackScope scope);
   /// Validate every stored stack and detect orphan memberships under one read transaction.
   /// Project open calls this before exposing services. Throws the persisted-data diagnostic;
   /// never repairs damaged data or changes covers, memberships, or positions.

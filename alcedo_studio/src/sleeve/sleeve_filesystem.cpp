@@ -379,6 +379,14 @@ auto FileSystem::CreateFolderIn(sl_element_id_t parent_id, const file_name_t& na
   return folder;
 }
 
+void FileSystem::UndoFolderCreation(sl_element_id_t parent_id, SleeveFolder& folder,
+                                    SyncFlag prior_parent_state) {
+  LiveFolder(parent_id)->UndoNewChild(folder.element_name_, prior_parent_state);
+  folder.DecrementRefCount();
+  nodes_.Erase(folder.element_id_);
+  resolver_.InvalidateAll();
+}
+
 void FileSystem::RenameFile(sl_element_id_t file_id, const file_name_t& name) {
   if (name.empty()) {
     throw std::runtime_error("Filesystem: file name cannot be empty");

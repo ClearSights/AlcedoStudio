@@ -357,6 +357,45 @@ auto PhotoStackStore::ScopePredicate(PhotoStackScope scope) -> duckorm::SqlFragm
                : expr::raw("s.collection_id IS NULL");
 }
 
+auto PhotoStackStore::FindImportOverlap(duckdb_connection&               connection,
+                                        std::span<const sl_element_id_t> members,
+                                        sl_element_id_t cover, PhotoStackScope scope)
+    -> std::optional<std::string> {
+  const auto stacks = SourceStacks(connection, members, ScopePredicate(scope));
+  if (stacks.empty()) return std::nullopt;
+  if (stacks.size() != 1) return std::string{};
+  const auto& id          = stacks.front();
+  const auto  saved_cover = duckorm::select_int64(
+      connection, {"SELECT cover_file_id FROM PhotoStack WHERE stack_id = ?", {id}});
+  if (saved_cover != cover) return std::string{};
+  const auto saved = duckorm::query<FileIdRow>(
+      connection,
+      {"SELECT file_id FROM PhotoStackMember WHERE stack_id = ? ORDER BY member_order", {id}});
+  if (std::ranges::equal(saved, members, {}, &FileIdRow::file_id)) return id;
+  return std::string{};
+}
+
+void PhotoStackStore::InsertImportedStack(duckdb_connection&               connection,
+                                          const std::string&               stack_id,
+                                          std::span<const sl_element_id_t> members,
+                                          sl_element_id_t cover, PhotoStackScope scope) {
+  ValidateStackId(stack_id);
+  if (members.size() < 2 || UniqueFiles(members).size() != members.size() ||
+      std::ranges::find(members, cover) == members.end()) {
+    throw std::invalid_argument("Invalid imported photo stack");
+  }
+  ValidateCollection(connection, scope);
+  ValidateFiles(connection, members, scope);
+  if (FindImportOverlap(connection, members, cover, scope)) {
+    throw std::invalid_argument("An imported photo already belongs to a stack in this scope");
+  }
+  PhotoStackMapper(connection).Insert(stack_id, cover, scope);
+  PhotoStackMemberMapper mapper(connection);
+  for (std::size_t i = 0; i < members.size(); ++i) {
+    mapper.Insert(members[i], stack_id, static_cast<std::int64_t>(i));
+  }
+}
+
 auto PhotoStackStore::ReadAlbumStackScope(duckdb_connection connection, AlbumScope album)
     -> PhotoStackScope {
   const auto folder = album.FolderId();

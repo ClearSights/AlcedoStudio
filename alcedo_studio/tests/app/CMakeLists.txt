@@ -406,6 +406,15 @@ target_link_libraries(LightroomPathMatchTest PRIVATE LightroomPathMatch GTest::g
 gtest_discover_tests(LightroomPathMatchTest TEST_PREFIX "LightroomPathMatchTest.")
 alcedo_register_test_target(LightroomPathMatchTest app ci_core)
 
+add_executable(LightroomCatalogImportTest ${ALCEDO_TEST_ROOT}/app/lightroom_catalog_import_test.cpp)
+target_include_directories(LightroomCatalogImportTest PRIVATE ${ALCEDO_TEST_DIR})
+target_link_libraries(LightroomCatalogImportTest PRIVATE
+  ProjectService PipelineMgmtService SQLite3::SQLite3 GTest::gtest_main)
+gtest_discover_tests(LightroomCatalogImportTest TEST_PREFIX "LightroomCatalogImportTest."
+  PROPERTIES LABELS "ci_core_flow")
+alcedo_copy_duckdb_fts_extension(LightroomCatalogImportTest)
+alcedo_register_test_target(LightroomCatalogImportTest app ci_core)
+
 # Benchmark only: reads ALCEDO_IMPORT_BENCH_DIRS and is not registered with ctest.
 add_executable(ImportThroughputBenchmark ${ALCEDO_TEST_ROOT}/app/import_throughput_benchmark.cpp)
 target_include_directories(ImportThroughputBenchmark PUBLIC ${ALCEDO_INCLUDE_DIR} ${ALCEDO_TEST_DIR})

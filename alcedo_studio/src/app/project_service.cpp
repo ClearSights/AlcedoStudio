@@ -325,6 +325,8 @@ ProjectService::ProjectService(const std::filesystem::path& db_path,
     RegisterSemanticSearchProvider();
     browse_service_  = std::make_shared<AlbumBrowseService>(sleeve_service_, filter_service_);
     photo_stack_service_ = std::make_shared<PhotoStackService>(storage_);
+    lightroom_import_service_ =
+        std::make_shared<LightroomCatalogImportService>(storage_, sleeve_service_, pool_service_);
     package_service_ = std::make_shared<ProjectPackageService>();
     mount_service_   = std::make_shared<MountService>(storage_, sleeve_service_, pool_service_);
 
@@ -369,6 +371,7 @@ void ProjectService::StopAiSidecarRuntime() {
 ProjectService::~ProjectService() {
   mount_service_.reset();
   photo_stack_service_.reset();
+  lightroom_import_service_.reset();
   package_service_.reset();
   StopAiSidecarRuntime();
   browse_service_.reset();
@@ -572,6 +575,8 @@ void ProjectService::LoadProject(const std::filesystem::path& meta_path) {
   RegisterSemanticSearchProvider();
   browse_service_  = std::make_shared<AlbumBrowseService>(sleeve_service_, filter_service_);
   photo_stack_service_ = std::make_shared<PhotoStackService>(storage_);
+  lightroom_import_service_ =
+      std::make_shared<LightroomCatalogImportService>(storage_, sleeve_service_, pool_service_);
   package_service_ = std::make_shared<ProjectPackageService>();
   mount_service_   = std::make_shared<MountService>(storage_, sleeve_service_, pool_service_);
 }

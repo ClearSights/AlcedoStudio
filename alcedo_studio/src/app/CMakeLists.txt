@@ -434,6 +434,16 @@ def_library(PhotoStackService
     PRIVATE_DEPS Qt6::Core
 )
 
+def_library(LightroomCatalogImportService
+    SOURCES
+        "${ALCEDO_APP_ROOT}/lightroom_catalog_import_service.cpp"
+        "${ALCEDO_APP_ROOT}/lightroom_import_proposal.cpp"
+        "${ALCEDO_APP_ROOT}/lightroom_import_proposal.hpp"
+        "${ALCEDO_INCLUDE_ROOT}/app/lightroom_catalog_import_service.hpp"
+    PUBLIC_DEPS ImagePoolService FSService LightroomCatalogReader
+    PRIVATE_DEPS LightroomPathMatch Storage Qt6::Core StrConv
+)
+
 def_library(ProjectService
     SOURCES
         "${ALCEDO_APP_ROOT}/project_service.cpp"
@@ -441,7 +451,7 @@ def_library(ProjectService
         "${ALCEDO_APP_ROOT}/project_package_service.cpp"
         "${ALCEDO_SRC_ROOT}/ui/alcedo_main/album_backend/path_utils.cpp"
     PUBLIC_DEPS FSService Storage ImagePoolService AlbumBrowseService SleeveFilterService MountService
-                PhotoStackService
+                PhotoStackService LightroomCatalogImportService
                 AiSidecarRuntimeService ModelDownloadService SemanticQueryEmbeddingCache
                 StrConv JSON xxHash stduuid EditMaskCore
     PRIVATE_DEPS

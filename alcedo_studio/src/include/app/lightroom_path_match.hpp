@@ -5,6 +5,7 @@
 #pragma once
 
 #include <optional>
+#include <span>
 #include <unordered_map>
 
 #include "app/lightroom_catalog_reader.hpp"
@@ -39,5 +40,9 @@ struct LightroomPathMatches {
 /// This operation compares stored paths. It does not access originals or update either database.
 [[nodiscard]] auto MatchLightroomCatalogPaths(const LightroomCatalog& catalog,
                                               const ElementStore& elements) -> LightroomPathMatches;
+/// Compare against the path rows already read on a shared transaction.
+[[nodiscard]] auto MatchLightroomCatalogPaths(const LightroomCatalog&           catalog,
+                                              std::span<const FileOriginalPath> project_files)
+    -> LightroomPathMatches;
 
 }  // namespace alcedo

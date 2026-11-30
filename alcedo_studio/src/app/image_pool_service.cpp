@@ -121,6 +121,37 @@ void ImagePoolService::SetPhotoFlag(image_id_t id, PhotoFlag flag,
   });
 }
 
+auto ImagePoolService::PhotoMarks::Read(StoredPhotoMarks stored) const
+    -> std::optional<StoredPhotoMarks> {
+  const auto& pool  = pool_.GetPool();
+  const auto  entry = pool.find(stored.image_id);
+  if (entry == pool.end()) return stored;
+  const auto& image = entry->second;
+  const auto  state = image->GetSyncState();
+  if (state == ImageSyncState::DELETED) return std::nullopt;
+  if (state != ImageSyncState::MODIFIED) return stored;
+  return StoredPhotoMarks{stored.image_id, image->exif_display_.rating_, image->photo_flag_};
+}
+
+void ImagePoolService::PhotoMarks::Publish(std::span<const PhotoMarkWrite> changes) {
+  const auto& pool = pool_.GetPool();
+  for (const auto& change : changes) {
+    const auto entry = pool.find(change.image_id);
+    if (entry == pool.end()) continue;
+    auto&      image = *entry->second;
+    const auto state = image.GetSyncState();
+    if (change.rating) image.SetRating(*change.rating);
+    if (change.flag) image.SetPhotoFlag(*change.flag);
+    image.MarkSyncState(state);
+  }
+}
+
+void ImagePoolService::WithPhotoMarks(const std::function<void(PhotoMarks&)>& operation) {
+  std::unique_lock lock(pool_lock_);
+  PhotoMarks       marks(*pool_manager_);
+  operation(marks);
+}
+
 auto ImagePoolService::SyncWithStorage() -> ImagePoolSyncStatus {
   std::unique_lock lock(pool_lock_);
   auto&            img_ctrl = storage_->GetImageStore();
