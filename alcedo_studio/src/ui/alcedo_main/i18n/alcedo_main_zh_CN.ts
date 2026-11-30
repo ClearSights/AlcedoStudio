@@ -1408,6 +1408,10 @@
         <translation>已暂停</translation>
     </message>
     <message>
+        <source>Waiting</source>
+        <translation>等待中</translation>
+    </message>
+    <message>
         <source>%1 file(s) are already in a mounted folder and will not be imported this time.</source>
         <translation>%1 个文件已在挂载的文件夹中，本次不会导入。</translation>
     </message>
@@ -1570,6 +1574,29 @@ Alcedo will use %1 instead.</source>
         <translation>本机未检测到 NVIDIA 显卡，因此不支持 CUDA 加速。
 
 Alcedo 将改用 %1。</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>CUDA (Deprecated)</source>
+        <translation>CUDA（即将弃用）</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>OpenCL (Deprecated)</source>
+        <translation>OpenCL（即将弃用）</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Vulkan cannot start on this computer.
+
+%1
+
+Alcedo uses OpenCL instead.</source>
+        <translation>本机无法启动 Vulkan。
+
+%1
+
+Alcedo 改用 OpenCL。</translation>
     </message>
     <message>
         <location line="+3"/>

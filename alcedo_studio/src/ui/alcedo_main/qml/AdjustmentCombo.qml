@@ -24,7 +24,6 @@ Item {
     // Panels may expose a stable object name for behavior tests and
     // accessibility tooling without changing the shared wrapper name.
     property string controlObjectName: "adjustmentCombo"
-    // Leave Qt's automatic popup stacking in use unless the caller specifies a level.
     property var popupZ: undefined
     // Entry key whose text heads each run of entries with the same value (for
     // example Scene / Display). Empty: the popup lists entries without headings.
@@ -137,7 +136,8 @@ Item {
             }
 
             popup: Popup {
-                z: root.popupZ
+                // Keep the list above dialogs and the window caption by default.
+                z: root.popupZ === undefined ? 1100 : root.popupZ
                 y: combo.height + 2
                 width: combo.width
                 implicitHeight: root.fitPopupToWindow
