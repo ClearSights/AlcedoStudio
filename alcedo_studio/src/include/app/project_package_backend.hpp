@@ -39,7 +39,7 @@ constexpr uint64_t kMaxPackedMetadataBytes = 256ULL * 1024ULL * 1024ULL;
 // metadata is rejected at the versioned read boundary with no migration. 0.11.0 adds the
 // library mark columns and 0.12.0 adds mounted folder records. 0.16.0 combines the photo stack
 // tables and duplicate file names. 0.17.0 adds support for the geometry document revisions.
-// 0.18.0 adds photo flags to that schema.
+// 0.18.0 adds photo flags. 0.19.0 adds Collection-scoped stacks and Lightroom import identities.
 // See pipeline_history_format.hpp for the individual revisions.
 constexpr std::string_view kProjectFileVersion = ::alcedo::kProjectFileVersion;
 constexpr std::string_view kMinSupportedProjectFileVersion =

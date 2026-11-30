@@ -4,15 +4,31 @@
 
 #pragma once
 
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
-#include "type/type.hpp"
+#include "type/album_scope.hpp"
 
 namespace alcedo {
 
 /// Direction in persisted member order, independent of Library filters.
 enum class PhotoStackMove { kEarlier, kLater };
+
+/// Empty for a Library stack. A value identifies the owning Collection.
+using PhotoStackScope = std::optional<sl_element_id_t>;
+
+/// Clicked File and displayed stack in an Album. The caller owns stack_id for the synchronous
+/// call. An empty ID also describes the ordinary photo layout, which omits stack identities.
+struct PhotoStackOccurrence {
+  AlbumScope       album;
+  sl_element_id_t  file_id;
+  std::string_view stack_id;
+};
+
+/// Choose whether creation moves existing members or requires them to be available.
+enum class PhotoStackCreateMode { kMoveMembers, kPreserveStacks };
 
 /// Read-only command availability, computed under a storage read transaction. No membership cache.
 struct PhotoStackActionOptions {

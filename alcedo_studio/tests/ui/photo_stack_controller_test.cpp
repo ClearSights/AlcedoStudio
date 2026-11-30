@@ -7,6 +7,7 @@
 #include <QSignalSpy>
 #include <QThread>
 #include <algorithm>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <optional>
@@ -21,6 +22,36 @@ namespace alcedo::ui::test {
 namespace {
 class PhotoStackControllerTest : public PhotoStackProjectFixture {
  protected:
+  /// Create a linked Collection and publish it through the existing folder controller.
+  void OpenImportedCollection() {
+    constexpr auto name   = "Imported photos";
+    const auto     folder = host->folders()->CreateFolderIn(0, name);
+    ASSERT_NE(folder, 0);
+    const auto project = host->project()->handler().project();
+    for (auto file : files)
+      ASSERT_TRUE(project->GetSleeveService()->LinkFileToFolder(file, folder).success_);
+    {
+      auto connection =
+          alcedo::StorageTestAccess::GetDatabase(*project->GetStorage()).GetConnectionGuard();
+      auto               lock = connection.Lock();
+      duckorm::Statement statement(connection.conn_,
+                                   std::format("INSERT INTO LightroomImportIdentity VALUES "
+                                               "('catalog', 'collection', 'source', '{}')",
+                                               folder));
+      statement.Execute();
+    }
+    const auto folder_ui_id = WaitForFolderUiId(folder);
+    ASSERT_TRUE(folder_ui_id);
+    host->library()->SetStackDisplayEnabled(true);
+    host->folders()->SelectFolder(*folder_ui_id);
+    ASSERT_TRUE(WaitForLibraryQuery(*host));
+    ASSERT_EQ(host->folders()->CurrentFolderElementId(), folder);
+  }
+
+  auto Item(sl_element_id_t file) -> QVariantMap {
+    return host->library_display()->getItemAt(host->library_display()->rowByElementId(file));
+  }
+
   /// Wait for the split's asynchronous fragment read and accepted expanded publication.
   bool WaitForExpandedStacks(std::span<const std::string> stacks) {
     for (int attempt = 0; attempt < 500; ++attempt) {
@@ -240,6 +271,73 @@ TEST_F(PhotoStackControllerTest, MenuActionNamesApplyEverySavedOrganizationComma
   ASSERT_TRUE(run("stack-ungroup", files[0])) << controller->Error().toStdString();
   EXPECT_EQ(host->library_display()->DisplayCount(), 4);
   for (const auto file : files) EXPECT_TRUE(item(file).value("stackId").toString().isEmpty());
+}
+
+TEST_F(PhotoStackControllerTest, CollectionMenuCommandsUseItsOwnMembershipAndOrder) {
+  const auto project       = host->project()->handler().project();
+  const auto service       = project->GetPhotoStackService();
+  const auto library_stack = service->CreateStack(files, files[0]).stack_id;
+  ASSERT_NO_FATAL_FAILURE(OpenImportedCollection());
+  auto* library    = host->library();
+  auto* controller = host->photo_stacks();
+  ASSERT_EQ(host->library_display()->DisplayCount(), 4);
+  const auto run = [&](const QString& action, sl_element_id_t file) {
+    result.reset();
+    controller->RunAction(action, Item(file).value("occurrenceKey").toString());
+    if (!controller->Busy()) return false;
+    Wait();
+    return result && result->outcome == PhotoStackCommandResult::Outcome::kSaved &&
+           WaitForLibraryQuery(*host);
+  };
+
+  library->selection()->Replace(QVariantList{Item(files[0]), Item(files[1]), Item(files[2])});
+  ASSERT_TRUE(run("stack-group", files[2])) << controller->Error().toStdString();
+  const auto collection_stack = result->change.stack_id;
+  ASSERT_NE(collection_stack, library_stack);
+  EXPECT_EQ(service->ReadMemberIds(collection_stack), (std::vector{files[2], files[0], files[1]}));
+  ASSERT_EQ(Item(files[2]).value("savedCoverId").toUInt(), files[2]);
+  library->selection()->Replace(QVariantList{Item(files[2])});
+  library->SelectStack(Item(files[2]).value("occurrenceKey").toString(), true);
+  for (int i = 0; i < 200 && library->selection()->SelectedCount() != 3; ++i) ProcessEvents(10);
+  EXPECT_EQ(library->selection()->SelectedElementIds().size(), 3);
+  EXPECT_FALSE(library->selection()->IsSelected(files[3]));
+  library->ToggleStack(Item(files[2]).value("occurrenceKey").toString());
+  ASSERT_TRUE(WaitForLibraryQuery(*host));
+  library->selection()->Replace(QVariantList{Item(files[0])});
+  controller->PrepareMenu(Item(files[0]).value("occurrenceKey").toString());
+  for (int i = 0; i < 200 && !controller->MenuOptions().value("ready").toBool(); ++i)
+    ProcessEvents(10);
+  ASSERT_TRUE(controller->MenuOptions().value("earlier").toBool());
+  ASSERT_TRUE(run("stack-earlier", files[0])) << controller->Error().toStdString();
+  EXPECT_EQ(service->ReadMemberIds(collection_stack), (std::vector{files[0], files[2], files[1]}));
+  ASSERT_TRUE(run("stack-remove", files[0])) << controller->Error().toStdString();
+  EXPECT_EQ(service->ReadMemberIds(collection_stack), (std::vector{files[2], files[1]}));
+  EXPECT_EQ(service->ReadMemberIds(library_stack), files);
+}
+
+TEST_F(PhotoStackControllerTest, StaleCollectionOccurrenceReportsErrorAndLeavesLibraryStackAlone) {
+  const auto project       = host->project()->handler().project();
+  const auto service       = project->GetPhotoStackService();
+  const auto library_stack = service->CreateStack(files, files[0]).stack_id;
+  ASSERT_NO_FATAL_FAILURE(OpenImportedCollection());
+  const auto folder = host->folders()->CurrentFolderElementId();
+  ASSERT_TRUE(folder);
+  const PhotoStackOccurrence occurrence{*folder, files[0], {}};
+  const auto                 scoped = service->CreateStack(files, files[0], &occurrence);
+  ASSERT_TRUE(scoped.Changed());
+  host->library()->RequestLibraryContentRefresh();
+  ASSERT_TRUE(WaitForLibraryQuery(*host));
+  const auto old_key = Item(files[0]).value("occurrenceKey").toString();
+  ASSERT_EQ(Item(files[0]).value("stackId").toString().toStdString(), scoped.stack_id);
+  // Simulate an owner write before the queued command runs, with the old occurrence still visible.
+  ASSERT_TRUE(project->GetSleeveService()->DeleteFileFromFolder(files[0], *folder).success_);
+  host->photo_stacks()->RunAction("stack-later", old_key);
+  ASSERT_TRUE(host->photo_stacks()->Busy());
+  Wait();
+  ASSERT_EQ(result->outcome, PhotoStackCommandResult::Outcome::kFailed);
+  EXPECT_TRUE(result->error.contains("no longer in this album"));
+  EXPECT_EQ(service->ReadMemberIds(library_stack), files);
+  EXPECT_EQ(service->ReadMemberIds(scoped.stack_id), (std::vector{files[1], files[2], files[3]}));
 }
 
 TEST_F(PhotoStackControllerTest,

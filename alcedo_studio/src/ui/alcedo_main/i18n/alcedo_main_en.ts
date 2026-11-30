@@ -1441,6 +1441,14 @@ Alcedo uses OpenCL instead.</translation>
         <source>AI Denoise could not be turned off: %1</source>
         <translation type="unfinished"></translation>
     </message>
+    <message>
+        <source>Please wait for the Lightroom catalog operation to finish.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Save the Lightroom import or close the project with Discard before opening another project.</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 <context>
     <name>AgentSessionCard</name>
@@ -1539,6 +1547,14 @@ Alcedo uses OpenCL instead.</translation>
     </message>
     <message>
         <source>Supported images (%1)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Select Lightroom Catalog</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Lightroom catalogs (*.lrcat)</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -5316,6 +5332,10 @@ Create a new layer above it and draw the Mask there?</source>
         <source>Could not save edits. Resolve the save error, then quit again.</source>
         <translation>Could not save edits. Resolve the save error, then quit again.</translation>
     </message>
+    <message>
+        <source>Please wait for the Lightroom catalog operation to finish.</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 <context>
     <name>NikonHeRecoveryDialog</name>
@@ -6138,6 +6158,10 @@ CLIP / SigLIP 这类视觉语言模型会把图像和文字映射到同一语义
         <location line="+12"/>
         <location line="+7"/>
         <source>Update available</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Import Lightroom Catalog…</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -7481,6 +7505,315 @@ The verified backup was restored and reopened.</translation>
     <message>
         <source>Reset view</source>
         <translation>Reset view</translation>
+    </message>
+</context>
+<context>
+    <name>LightroomCatalogImportDialog</name>
+    <message>
+        <source>Matched photos</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Unmatched photos</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Star ratings</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Picks</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Delete marks</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Existing ratings kept</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Existing flags kept</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Ambiguous paths</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Collections</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Collection sets</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Collection links</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Folder stacks</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Collection stacks</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Partial folder stacks</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Skipped stacks</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Existing stacks reused</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Reading Lightroom catalog…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Importing Lightroom catalog…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Lightroom import complete</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Could not read the Lightroom catalog</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Lightroom import failed</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Review Lightroom import</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Catalog: %1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Project: %1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>A first import can fill unrated and unflagged photos, including values previously cleared in Alcedo.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The project changed. Review the updated counts before importing.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>There are no changes to import.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Use Save Project to keep these changes in the project file.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The import was rolled back. You can review the catalog again.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Hide details</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Show details (%1)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>%1 %2, photo %3: %4</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>%1 %2: %3</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Close</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Choose Catalog</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Review Again</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Show Collections</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Import</source>
+        <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
+    <name>alcedo::ui::LightroomCatalogImportController</name>
+    <message>
+        <source>Reading Lightroom catalog…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Importing Lightroom catalog…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Unknown Lightroom import error.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Photo</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Collection</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Folder stack</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Collection stack</source>
+        <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
+    <name>LightroomCatalogImportOmissions</name>
+    <message>
+        <source>Invalid photo or master identity</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Lightroom virtual copy</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Missing or invalid Lightroom original path</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Invalid Lightroom rating or flag</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Invalid Lightroom collection identity, name, or parent</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Lightroom collection type is outside the import scope</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Missing, invalid, or cyclic Lightroom collection parent</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Invalid Lightroom collection member IDs</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Lightroom collection membership has no collection</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Unexpected Lightroom collection membership</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Missing or invalid Lightroom stack ID</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Invalid or duplicate Lightroom stack member or position</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Invalid Lightroom stack header, cover, or member list</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Stack members must belong to the same regular collection</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Lightroom stack members have no stack header</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>No Alcedo original has this path</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>More than one Lightroom original claims this path</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>More than one Alcedo File claims this path</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Invalid Lightroom photo</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Lightroom photo is missing</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Matched original</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Alcedo Image is pending deletion</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Previously imported Collection was deleted</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Destination Collection parent is unavailable</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Invalid Collection name</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Lightroom original appears in several stacks in this scope</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Fewer than two stack members match</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Collection stack requires all members and its cover to be linked</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Overlaps an existing Alcedo stack in this scope</source>
+        <translation type="unfinished"></translation>
     </message>
 </context>
 </TS>

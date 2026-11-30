@@ -508,7 +508,7 @@ TEST(ProjectCompatibilityTest, StackMetadataIsRejectedByTheVersion012Reader) {
   EXPECT_TRUE(test::version_012::ProjectVersionIsSupported("0.11.0"));
   EXPECT_TRUE(test::version_012::ProjectVersionIsSupported("0.12.0"));
   EXPECT_FALSE(test::version_012::ProjectVersionIsSupported("0.13.0"));
-  EXPECT_EQ(kProjectFileVersion, "0.18.0");
+  EXPECT_EQ(kProjectFileVersion, "0.19.0");
   EXPECT_FALSE(test::version_012::ProjectVersionIsSupported(kProjectFileVersion));
   EXPECT_EQ(kPackedProjectFormatVersion, 7);
   EXPECT_EQ(kPipelineDocumentFormatVersion, 11);
@@ -584,6 +584,15 @@ TEST(ProjectCompatibilityTest, LegacyDeleteMarksMapToFlagsAndPreserveOtherImageD
                 "SELECT COUNT(*) FROM information_schema.columns WHERE table_name = 'Image' "
                 "AND column_name = 'delete_mark'"),
             0);
+}
+
+TEST(ProjectCompatibilityTest, ScopedStackReaderAcceptsGeometryProjectVersions) {
+  EXPECT_TRUE(project_pack::ProjectVersionIsSupported("0.16.1"));
+  EXPECT_TRUE(project_pack::ProjectVersionIsSupported("0.17.0"));
+  EXPECT_TRUE(project_pack::ProjectVersionIsSupported("0.18.0"));
+  EXPECT_TRUE(project_pack::ProjectVersionIsSupported("0.19.0"));
+  EXPECT_FALSE(project_pack::ProjectVersionIsSupported("0.20.0"));
+  EXPECT_EQ(kPipelineDocumentFormatVersion, 11);
 }
 
 /// Element ids of the comma-separated text of kElementIdsSql.

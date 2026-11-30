@@ -6,7 +6,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <format>
+#include <initializer_list>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -19,6 +21,17 @@ namespace alcedo {
 namespace {
 class PhotoStackLifecycleTest : public test::PhotoStackProjectTest {
  protected:
+  static constexpr const char* kCollectionStack      = "00000000-0000-4000-8000-000000000101";
+  static constexpr const char* kOtherCollectionStack = "00000000-0000-4000-8000-000000000102";
+
+  void CreateCollectionStack(const std::string& id, sl_element_id_t collection,
+                             std::initializer_list<std::size_t> indices, std::size_t cover) {
+    ASSERT_TRUE(project->GetStorage()
+                    ->GetPhotoStackStore()
+                    .CreateStack(id, Files(indices), files.at(cover), collection)
+                    .Changed());
+  }
+
   auto FirstFile() -> std::shared_ptr<SleeveElement> {
     return project->GetSleeveService()->Read<std::shared_ptr<SleeveElement>>(
         [this](FileSystem& fs) { return fs.Get(files[0]); });
@@ -73,12 +86,102 @@ TEST_F(PhotoStackLifecycleTest, AlbumUnlinkKeepsProjectStackMembership) {
   EXPECT_EQ(StackRows(), before);
 }
 
+TEST_F(PhotoStackLifecycleTest, CollectionUnlinkRepairsOnlyItsStack) {
+  const auto library    = Create({0, 1, 2}, 0);
+  const auto collection = Album();
+  const auto other      = Album(L"Other");
+  CreateCollectionStack(kCollectionStack, collection, {0, 3, 2}, 0);
+  CreateCollectionStack(kOtherCollectionStack, other, {0, 3, 4}, 0);
+
+  const auto result = project->GetSleeveService()->DeleteFileFromFolder(files[0], collection);
+
+  ASSERT_TRUE(result.success_) << result.message_;
+  EXPECT_FALSE(AlbumContainsFirstFile(collection));
+  EXPECT_TRUE(AlbumContainsFirstFile(other));
+  EXPECT_EQ(Stacks().ReadMemberIds(library), Files({0, 1, 2}));
+  EXPECT_EQ(Stacks().ReadMemberIds(kCollectionStack), Files({3, 2}));
+  EXPECT_EQ(Cover(kCollectionStack), files[3]);
+  EXPECT_EQ(Stacks().ReadMemberIds(kOtherCollectionStack), Files({0, 3, 4}));
+  Reopen();
+  EXPECT_EQ(Stacks().ReadMemberIds(kCollectionStack), Files({3, 2}));
+  EXPECT_EQ(Stacks().ReadMemberIds(kOtherCollectionStack), Files({0, 3, 4}));
+}
+
+TEST_F(PhotoStackLifecycleTest, DeletingFileRepairsOrDissolvesItsStacksInEveryScope) {
+  const auto library    = Create({0, 1, 2}, 0);
+  const auto collection = Album();
+  const auto other      = Album(L"Other");
+  CreateCollectionStack(kCollectionStack, collection, {0, 3}, 0);
+  CreateCollectionStack(kOtherCollectionStack, other, {4, 0, 5}, 0);
+
+  const auto result = project->GetSleeveService()->DeleteFileEverywhere(files[0]);
+
+  ASSERT_TRUE(result.success_) << result.message_;
+  EXPECT_EQ(Stacks().ReadMemberIds(library), Files({1, 2}));
+  EXPECT_EQ(Stacks().ReadMemberIds(kOtherCollectionStack), Files({4, 5}));
+  EXPECT_THROW(Stacks().ReadMemberIds(kCollectionStack), std::invalid_argument);
+  EXPECT_EQ(
+      Number({"SELECT COUNT(*) FROM PhotoStackMember WHERE file_id = ?", {std::int64_t(files[0])}}),
+      0);
+  Reopen();
+  EXPECT_EQ(Stacks().ReadMemberIds(kOtherCollectionStack), Files({4, 5}));
+}
+
+TEST_F(PhotoStackLifecycleTest, DeletingCollectionRemovesItsStacksAndKeepsImportIdentity) {
+  const auto library    = Create({0, 1, 2}, 0);
+  const auto collection = Album();
+  const auto other      = Album(L"Other");
+  CreateCollectionStack(kCollectionStack, collection, {0, 3}, 0);
+  CreateCollectionStack(kOtherCollectionStack, other, {0, 4}, 4);
+  Execute(std::format(
+      "INSERT INTO LightroomImportIdentity VALUES ('catalog', 'collection', '12', '{}')",
+      collection));
+
+  const auto result = project->GetSleeveService()->DeletePath(L"/Album");
+
+  ASSERT_TRUE(result.success_) << result.message_;
+  EXPECT_EQ(Stacks().ReadMemberIds(library), Files({0, 1, 2}));
+  EXPECT_EQ(Stacks().ReadMemberIds(kOtherCollectionStack), Files({4, 0}));
+  EXPECT_THROW(Stacks().ReadMemberIds(kCollectionStack), std::invalid_argument);
+  EXPECT_TRUE(AlbumContainsFirstFile(other));
+  Reopen();
+  EXPECT_EQ(Number({"SELECT COUNT(*) FROM LightroomImportIdentity WHERE catalog_id = 'catalog' "
+                    "AND object_kind = 'collection' AND source_id = '12'",
+                    {}}),
+            1);
+}
+
+TEST_F(PhotoStackLifecycleTest, FailedCollectionLinkDeleteRollsBackStackRepairAndRestoresLink) {
+  const auto library    = Create({0, 1, 2}, 0);
+  const auto collection = Album();
+  CreateCollectionStack(kCollectionStack, collection, {0, 3, 2}, 0);
+  Execute(
+      "CREATE TABLE ProtectedCollectionLink (folder_id BIGINT, element_id BIGINT, "
+      "FOREIGN KEY (folder_id, element_id) REFERENCES FolderContent(folder_id, element_id))");
+  Execute(std::format("INSERT INTO ProtectedCollectionLink VALUES ({}, {})", collection, files[0]));
+  const auto before = OrganizationRows();
+
+  const auto result = project->GetSleeveService()->DeleteFileFromFolder(files[0], collection);
+
+  EXPECT_FALSE(result.success_);
+  EXPECT_EQ(result.elements_synced_, 0);
+  EXPECT_NE(result.message_.find("Constraint"), std::string::npos);
+  EXPECT_EQ(OrganizationRows(), before);
+  EXPECT_TRUE(AlbumContainsFirstFile(collection));
+  EXPECT_EQ(Stacks().ReadMemberIds(kCollectionStack), Files({0, 3, 2}));
+  EXPECT_EQ(Stacks().ReadMemberIds(library), Files({0, 1, 2}));
+  Execute("DROP TABLE ProtectedCollectionLink");
+  ASSERT_TRUE(project->GetSleeveService()->DeleteFileFromFolder(files[0], collection).success_);
+  EXPECT_EQ(Stacks().ReadMemberIds(kCollectionStack), Files({3, 2}));
+}
+
 TEST_F(PhotoStackLifecycleTest, FailureAfterFolderUnlinkRestoresFolderFileAndStackRows) {
   const auto stack = Create({0, 1, 2}, 0);
   const auto album = Album();
   Execute(
-      "CREATE TABLE ProtectedStackMember (file_id BIGINT REFERENCES PhotoStackMember(file_id))");
-  Execute(std::format("INSERT INTO ProtectedStackMember VALUES ({})", files[0]));
+      "CREATE TABLE ProtectedStackMember (stack_id VARCHAR, file_id BIGINT, "
+      "FOREIGN KEY (stack_id, file_id) REFERENCES PhotoStackMember(stack_id, file_id))");
+  Execute(std::format("INSERT INTO ProtectedStackMember VALUES ('{}', {})", stack, files[0]));
   const auto before = OrganizationRows();
   const auto result = project->GetSleeveService()->DeleteFileEverywhere(files[0]);
   EXPECT_FALSE(result.success_);

@@ -39,6 +39,8 @@ void RegisterApplicationModuleTypes() {
                                                   "Owned by LibraryModule");
   qmlRegisterUncreatableType<PhotoStackController>("Alcedo.Main", 1, 0, "PhotoStackController",
                                                    "Owned by ApplicationModuleHost");
+  qmlRegisterUncreatableType<LightroomCatalogImportController>(
+      "Alcedo.Main", 1, 0, "LightroomCatalogImportController", "Owned by ApplicationModuleHost");
   qmlRegisterUncreatableType<SearchController>("Alcedo.Main", 1, 0, "SearchController",
                                                "Owned by ApplicationModuleHost");
   qmlRegisterUncreatableType<ImportExportHandler>("Alcedo.Main", 1, 0, "ImportExportHandler",

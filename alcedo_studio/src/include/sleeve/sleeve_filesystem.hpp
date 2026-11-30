@@ -145,6 +145,10 @@ class FileSystem {
    */
   auto CreateFolderIn(sl_element_id_t parent_id, const file_name_t& name)
       -> std::shared_ptr<SleeveFolder>;
+  /// Undo one uncommitted folder creation after its children have been undone. Keeps assigned
+  /// IDs consumed and preserves the parent's earlier dirty state. Caller holds the Sleeve lock.
+  void UndoFolderCreation(sl_element_id_t parent_id, SleeveFolder& folder,
+                          SyncFlag prior_parent_state);
   /**
    * @brief Gives the file @p file_id the name @p name. A file name is a label: other files can
    *        hold it. The file keeps its id and its links. No change when the file holds the name.

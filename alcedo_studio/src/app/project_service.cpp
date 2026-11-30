@@ -11,7 +11,6 @@
 #include <QSettings>
 #include <QThread>
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -276,47 +275,6 @@ class ProjectSemanticSearchProvider final : public SemanticSearchProvider {
   SemanticQueryEmbeddingCache                               cache_;
 };
 
-auto ParseSemVer(std::string_view version, std::array<int, 3>* out) -> bool {
-  std::array<int, 3> parts{};
-  size_t             begin = 0;
-  for (size_t index = 0; index < parts.size(); ++index) {
-    const size_t end = version.find('.', begin);
-    const auto   token =
-        version.substr(begin, end == std::string_view::npos ? version.size() - begin : end - begin);
-    if (token.empty()) {
-      return false;
-    }
-    int value = 0;
-    for (const char ch : token) {
-      if (ch < '0' || ch > '9') {
-        return false;
-      }
-      value = value * 10 + (ch - '0');
-    }
-    parts[index] = value;
-    if (index + 1 < parts.size()) {
-      if (end == std::string_view::npos) {
-        return false;
-      }
-      begin = end + 1;
-    } else if (end != std::string_view::npos) {
-      return false;
-    }
-  }
-  *out = parts;
-  return true;
-}
-
-auto IsSupportedProjectVersion(std::string_view version) -> bool {
-  std::array<int, 3> parsed{};
-  std::array<int, 3> min_supported{};
-  std::array<int, 3> max_supported{};
-  return ParseSemVer(version, &parsed) &&
-         ParseSemVer(project_pack::kMinSupportedProjectFileVersion, &min_supported) &&
-         ParseSemVer(project_pack::kMaxSupportedProjectFileVersion, &max_supported) &&
-         parsed >= min_supported && parsed <= max_supported;
-}
-
 auto GenerateProjectUUID() -> std::string {
   std::random_device random_device;
   std::seed_seq      seed{random_device(), random_device(), random_device(), random_device()};
@@ -386,6 +344,8 @@ ProjectService::ProjectService(const std::filesystem::path& db_path,
     RegisterSemanticSearchProvider();
     browse_service_  = std::make_shared<AlbumBrowseService>(sleeve_service_, filter_service_);
     photo_stack_service_ = std::make_shared<PhotoStackService>(storage_);
+    lightroom_import_service_ =
+        std::make_shared<LightroomCatalogImportService>(storage_, sleeve_service_, pool_service_);
     package_service_ = std::make_shared<ProjectPackageService>();
     mount_service_   = std::make_shared<MountService>(storage_, sleeve_service_, pool_service_);
 
@@ -430,6 +390,7 @@ void ProjectService::StopAiSidecarRuntime() {
 ProjectService::~ProjectService() {
   mount_service_.reset();
   photo_stack_service_.reset();
+  lightroom_import_service_.reset();
   package_service_.reset();
   StopAiSidecarRuntime();
   browse_service_.reset();
@@ -636,6 +597,8 @@ void ProjectService::LoadProject(const std::filesystem::path& meta_path) {
   RegisterSemanticSearchProvider();
   browse_service_  = std::make_shared<AlbumBrowseService>(sleeve_service_, filter_service_);
   photo_stack_service_ = std::make_shared<PhotoStackService>(storage_);
+  lightroom_import_service_ =
+      std::make_shared<LightroomCatalogImportService>(storage_, sleeve_service_, pool_service_);
   package_service_ = std::make_shared<ProjectPackageService>();
   mount_service_   = std::make_shared<MountService>(storage_, sleeve_service_, pool_service_);
   // An edit can reach the recovery journal before the packed project is saved. Advance the

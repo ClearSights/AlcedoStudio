@@ -447,6 +447,11 @@ ApplicationWindow {
     }
 
     onClosing: function(close) {
+        if (appModules.lightroomImport.busy) {
+            close.accepted = false
+            root.showSnackbar(qsTr("Please wait for the Lightroom catalog operation to finish."))
+            return
+        }
         if (!root.editorCloseNeedsConfirm()) {
             if (root.updateInstallPending) {
                 root.updateInstallPending = false
@@ -467,7 +472,7 @@ ApplicationWindow {
         }
         const router = appModules.workspaceRouter
         const inEditor = !!(router && String(router.workspace || "") === "editor")
-        if (!inEditor && !appModules.project.hasUnsavedStackChanges
+        if (!inEditor && !appModules.project.hasUnsavedProjectChanges
                 && appModules.applicationClose.EditorPersistBusy()) {
             appModules.applicationClose.BeginPersistWait()
             return
@@ -745,6 +750,9 @@ ApplicationWindow {
             Layout.rightMargin: windowCaptionLayer.reservedWidth
             theme: root
             host: root
+            onImportLightroomCatalogRequested: function(focusReturnTarget) {
+                appDialogs.openLightroomPicker(focusReturnTarget)
+            }
         }
 
         Item {

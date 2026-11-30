@@ -81,7 +81,7 @@ auto Identity(const AlbumScope& scope, AlbumGroupField field, AlbumGroupKey grou
 /// existing group/sort/relevance rule. A unit takes its displayed cover's rank, so no second
 /// photo comparator is needed. The relation holds IDs/counts, never whole Image objects.
 auto Projection(const AlbumQueryOptions& options, const std::string& model, bool relevance,
-                sql::EditStateProjection               metadata,
+                sql::EditStateProjection metadata, PhotoStackScope stack_scope,
                 std::span<const AlbumStackFragmentKey> expanded = {}) -> SqlFragment {
   auto query = sql::RelationsPrefix(options, model, metadata);
   query.sql_.append(query.empty() ? "WITH " : ", ");
@@ -110,24 +110,27 @@ auto Projection(const AlbumQueryOptions& options, const std::string& model, bool
   query.sql_.append(") - 1 AS photo_position ");
   query.append(sql::OccurrenceSource(options, sql::EditStateProjection::kNotRead));
   query.sql_.append(
+      "), scoped_members AS (SELECT m.file_id, m.stack_id, m.member_order, s.cover_file_id "
+      "FROM PhotoStackMember m JOIN PhotoStack s USING (stack_id) WHERE ");
+  query.append(PhotoStackStore::ScopePredicate(stack_scope));
+  query.sql_.append(
       "), query_stack_counts AS (SELECT m.stack_id, COUNT(*) AS query_count "
-      "FROM PhotoStackMember m JOIN SearchMatchSet s ON s.file_id = m.file_id GROUP BY "
+      "FROM scoped_members m JOIN SearchMatchSet s ON s.file_id = m.file_id GROUP BY "
       "m.stack_id), "
       "stack_counts AS (SELECT m.stack_id, COUNT(*) AS total_count FROM PhotoStackMember m "
       "WHERE m.stack_id IN (SELECT stack_id FROM query_stack_counts) GROUP BY m.stack_id), "
-      "unit_members AS (SELECT b.*, m.stack_id, m.member_order, h.cover_file_id, "
+      "unit_members AS (SELECT b.*, m.stack_id, m.member_order, m.cover_file_id, "
       "COALESCE(t.total_count, 1) AS total_count, COALESCE(q.query_count, 1) AS query_count, "
       "COUNT(*) OVER fragment AS fragment_count, "
       "ROW_NUMBER() OVER fragment AS fragment_position, "
       "FIRST_VALUE(b.file_id) OVER fragment AS displayed_cover, "
       "FIRST_VALUE(b.photo_position) OVER fragment AS unit_position "
-      "FROM base_occurrences b LEFT JOIN PhotoStackMember m ON m.file_id = b.file_id "
-      "LEFT JOIN PhotoStack h ON h.stack_id = m.stack_id "
+      "FROM base_occurrences b LEFT JOIN scoped_members m ON m.file_id = b.file_id "
       "LEFT JOIN stack_counts t ON t.stack_id = m.stack_id "
       "LEFT JOIN query_stack_counts q ON q.stack_id = m.stack_id "
       "WINDOW fragment AS (PARTITION BY b.group_key, m.stack_id, "
       "CASE WHEN m.stack_id IS NULL THEN b.file_id END "
-      "ORDER BY (b.file_id = h.cover_file_id) DESC NULLS LAST, m.member_order, b.file_id "
+      "ORDER BY (b.file_id = m.cover_file_id) DESC NULLS LAST, m.member_order, b.file_id "
       "ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)), "
       "expanded_members AS (SELECT u.*, ");
   query.sql_.append(expanded.empty()
@@ -243,15 +246,19 @@ auto FileIds(duckorm::Connection connection, const SqlFragment& query)
   return result;
 }
 /// Reuse the saved-stack owner's validation on the caller's read transaction.
-void ValidateStacks(duckorm::Connection connection) {
-  PhotoStackStore::ValidateFileStacks(connection, expr::raw("SELECT file_id FROM SearchMatchSet"));
+void ValidateStacks(duckorm::Connection connection, PhotoStackScope stack_scope) {
+  PhotoStackStore::ValidateFileStacks(connection, expr::raw("SELECT file_id FROM SearchMatchSet"),
+                                      stack_scope);
 }
 }  // namespace
 
-bool HasMemberships(duckorm::Connection connection) {
-  return duckorm::scalar<bool>(connection,
-                               {"SELECT EXISTS(SELECT 1 FROM PhotoStackMember LIMIT 1)", {}})
-      .value();
+bool HasMemberships(duckorm::Connection connection, PhotoStackScope stack_scope) {
+  auto query = expr::raw(
+      "SELECT EXISTS(SELECT 1 FROM PhotoStackMember m LEFT JOIN PhotoStack s "
+      "USING (stack_id) WHERE ");
+  query.append(PhotoStackStore::ScopePredicate(stack_scope));
+  query.sql_.append(")");
+  return duckorm::scalar<bool>(connection, query).value();
 }
 
 void ValidateExpansion(const AlbumScope& scope, const AlbumQueryOptions& options,
@@ -293,12 +300,13 @@ void ProjectUnstackedPage(const AlbumScope& scope, const AlbumQueryOptions& opti
 
 void ReadDisplay(duckorm::Connection connection, const AlbumScope& scope,
                  const AlbumQueryOptions& options, const std::string& model,
-                 const AlbumQueryRead& read, bool has_relevance, AlbumQueryResult& result) {
-  ValidateStacks(connection);
+                 const AlbumQueryRead& read, bool has_relevance, PhotoStackScope stack_scope,
+                 bool stacked, AlbumQueryResult& result) {
+  if (stacked) ValidateStacks(connection, stack_scope);
   result.first_display = read.display_offset;
-  const bool stacked    = HasMemberships(connection);
   const auto projection = [&](sql::EditStateProjection metadata) {
-    return stacked ? Projection(options, model, has_relevance, metadata, read.expanded_fragments)
+    return stacked ? Projection(options, model, has_relevance, metadata, stack_scope,
+                                read.expanded_fragments)
                    : UnstackedProjection(options, model, has_relevance, metadata);
   };
   auto counts = projection(sql::EditStateProjection::kNotRead);
@@ -359,12 +367,14 @@ auto ReadPosition(duckorm::Connection connection, const AlbumScope& scope,
                   std::span<const AlbumStackFragmentKey> expanded_fragments, bool has_relevance,
                   sl_element_id_t file_id, const std::optional<AlbumGroupKey>& preferred_group)
     -> std::optional<AlbumDisplayPosition> {
-  ValidateStacks(connection);
-  const bool stacked = HasMemberships(connection);
-  auto       query   = stacked ? Projection(options, model, has_relevance,
-                                            sql::EditStateProjection::kNotRead, expanded_fragments)
-                               : UnstackedProjection(options, model, has_relevance,
-                                                     sql::EditStateProjection::kNotRead);
+  const auto stack_scope = PhotoStackStore::ReadAlbumStackScope(connection, scope);
+  const bool stacked     = HasMemberships(connection, stack_scope);
+  if (stacked) ValidateStacks(connection, stack_scope);
+  auto query =
+      stacked
+          ? Projection(options, model, has_relevance, sql::EditStateProjection::kNotRead,
+                       stack_scope, expanded_fragments)
+          : UnstackedProjection(options, model, has_relevance, sql::EditStateProjection::kNotRead);
   if (stacked)
     query.sql_.append(
         "SELECT d.display_position, d.group_key, d.stack_id, d.file_id, d.displayed_cover, "
@@ -392,15 +402,17 @@ auto ReadPosition(duckorm::Connection connection, const AlbumScope& scope,
       row->hidden};
 }
 
-auto ReadFileIds(duckorm::Connection connection, const AlbumQueryOptions& options,
-                 const std::string&                     model,
+auto ReadFileIds(duckorm::Connection connection, const AlbumScope& scope,
+                 const AlbumQueryOptions& options, const std::string& model,
                  std::span<const AlbumStackFragmentKey> expanded_fragments, bool has_relevance,
                  int64_t begin, int64_t end) -> std::vector<sl_element_id_t> {
-  ValidateStacks(connection);
+  const auto stack_scope = PhotoStackStore::ReadAlbumStackScope(connection, scope);
+  const bool stacked     = HasMemberships(connection, stack_scope);
+  if (stacked) ValidateStacks(connection, stack_scope);
   auto query =
-      HasMemberships(connection)
+      stacked
           ? Projection(options, model, has_relevance, sql::EditStateProjection::kNotRead,
-                       expanded_fragments)
+                       stack_scope, expanded_fragments)
           : UnstackedProjection(options, model, has_relevance, sql::EditStateProjection::kNotRead);
   query.sql_.append("SELECT file_id FROM display WHERE display_position >= ");
   query.append(expr::param(begin));
@@ -413,8 +425,11 @@ auto ReadFileIds(duckorm::Connection connection, const AlbumQueryOptions& option
 auto ReadFragmentIds(duckorm::Connection connection, const AlbumQueryOptions& options,
                      const std::string& model, bool has_relevance,
                      const AlbumStackFragmentKey& fragment) -> std::vector<sl_element_id_t> {
-  ValidateStacks(connection);
-  auto query = Projection(options, model, has_relevance, sql::EditStateProjection::kNotRead);
+  const auto stack_scope = PhotoStackStore::ReadAlbumStackScope(connection, fragment.scope);
+  if (!HasMemberships(connection, stack_scope)) return {};
+  ValidateStacks(connection, stack_scope);
+  auto query =
+      Projection(options, model, has_relevance, sql::EditStateProjection::kNotRead, stack_scope);
   query.sql_.append("SELECT file_id FROM unit_members WHERE stack_id = ");
   query.append(expr::param(fragment.stack_id));
   query.sql_.append(" AND group_key IS NOT DISTINCT FROM CAST(");
@@ -426,8 +441,11 @@ auto ReadFragmentIds(duckorm::Connection connection, const AlbumQueryOptions& op
 auto ReadFragmentKeys(duckorm::Connection connection, const AlbumScope& scope,
                       const AlbumQueryOptions& options, const std::string& model, bool relevance)
     -> std::vector<AlbumStackFragmentKey> {
-  ValidateStacks(connection);
-  auto query = Projection(options, model, relevance, sql::EditStateProjection::kNotRead);
+  const auto stack_scope = PhotoStackStore::ReadAlbumStackScope(connection, scope);
+  if (!HasMemberships(connection, stack_scope)) return {};
+  ValidateStacks(connection, stack_scope);
+  auto query =
+      Projection(options, model, relevance, sql::EditStateProjection::kNotRead, stack_scope);
   query.sql_.append(
       "SELECT DISTINCT group_key, stack_id FROM unit_members WHERE stack_id IS NOT NULL");
   struct KeyRow {

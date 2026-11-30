@@ -40,6 +40,7 @@ constexpr SummaryTable kSummaryTables[] = {
     {"FileImage", "file_id"},
     {"PhotoStack", "stack_id"},
     {"PhotoStackMember", "file_id"},
+    {"LightroomImportIdentity", nullptr},
     {"ComboFolder", "combo_id"},
     {"Filter", "combo_id"},
     {"VersionRef", "version_id"},

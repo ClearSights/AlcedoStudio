@@ -256,6 +256,13 @@ void Image::SetExifDisplayMetaData(ExifDisplayMetaData&& exif_display) {
   }
 }
 
+void Image::SetRating(int rating) noexcept {
+  exif_display_.rating_ = ExifDisplayMetaData::NormalizeRating(rating);
+  has_exif_display_     = true;
+  has_exif_json_        = false;
+  if (sync_state_.load() == ImageSyncState::SYNCED) sync_state_ = ImageSyncState::MODIFIED;
+}
+
 void Image::SetColorLabel(ColorLabel code, bool on) {
   const ColorLabelMask next = WithColorLabel(color_labels_, code, on);
   if (next == color_labels_) {

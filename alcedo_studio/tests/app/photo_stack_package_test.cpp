@@ -2,6 +2,7 @@
 //  SPDX-License-Identifier: GPL-3.0-only
 //  Additional permission under GPLv3 section 7 applies; see the LICENSE file.
 
+#include <duckdb.h>
 #include <gtest/gtest.h>
 
 #include <QString>
@@ -25,35 +26,218 @@
 #include "image/image.hpp"
 #include "json.hpp"
 #include "sleeve/sleeve_element/sleeve_folder.hpp"
+#include "storage/mapper/duckorm/duckdb_orm.hpp"
 #include "storage/store/mount/mount_store.hpp"
+#include "storage/store/store_types.hpp"
 #include "support/non_raw_import_files.hpp"
 #include "support/photo_stack_test_library.hpp"
 #include "support/storage_invariants.hpp"
 #include "type/mount_records.hpp"
 #include "type/source_file_record.hpp"
 #include "type/type.hpp"
+#include "utils/string/convert.hpp"
 
 namespace alcedo {
 namespace {
 class PhotoStackPackageTest : public test::PhotoStackProjectTest {
  protected:
-  void ReopenWithPreStackSchema(std::string_view version) {
-    project->SaveProject(meta_path);
-    Execute("DROP INDEX idx_photo_stack_member_stack");
-    Execute("DROP TABLE PhotoStackMember");
-    Execute("DROP TABLE PhotoStack");
+  void WriteLegacyMetadata(std::string_view version) {
     auto metadata = nlohmann::json::parse(std::ifstream(meta_path, std::ios::binary));
     metadata["project_file_version"] = std::string(version);
     metadata["project_file_max_supported_version"] = std::string(version);
-    metadata["data_summary"]["tables"].erase("PhotoStack");
-    metadata["data_summary"]["tables"].erase("PhotoStackMember");
-    {
-      std::ofstream out(meta_path, std::ios::binary | std::ios::trunc);
-      out << metadata.dump(2);
-    }
-    Reopen();
+    metadata.erase("data_summary");
+    std::ofstream out(meta_path, std::ios::binary | std::ios::trunc);
+    out << metadata.dump(2);
+  }
+
+  void RemoveStackTables() {
+    Execute("DROP TABLE PhotoStackMember");
+    Execute("DROP TABLE PhotoStack");
+    Execute("DROP TABLE LightroomImportIdentity");
+  }
+
+  void ReopenWithPreStackSchema(std::string_view version) {
+    project->SaveProject(meta_path);
+    RemoveStackTables();
+    WriteLegacyMetadata(version);
+    project.reset();
+    project = std::make_shared<ProjectService>(db_path, meta_path, ProjectOpenMode::kLoadExisting);
+  }
+
+  /// Recreate the old key and columns so the production loader must migrate the fixture.
+  void UseLegacyStackSchema() {
+    Execute("DROP TABLE LightroomImportIdentity");
+    Execute("DROP INDEX idx_photo_stack_collection");
+    Execute("ALTER TABLE PhotoStack DROP COLUMN collection_id");
+    Execute("DROP INDEX idx_photo_stack_member_stack");
+    Execute("DROP INDEX idx_photo_stack_member_file");
+    Execute("ALTER TABLE PhotoStackMember RENAME TO ScopedMembers");
+    Execute(
+        "CREATE TABLE PhotoStackMember(file_id BIGINT PRIMARY KEY, stack_id VARCHAR NOT NULL, "
+        "member_order BIGINT NOT NULL CHECK (member_order >= 0), UNIQUE(stack_id, member_order))");
+    Execute(
+        "INSERT INTO PhotoStackMember SELECT file_id, stack_id, member_order FROM ScopedMembers");
+    Execute("DROP TABLE ScopedMembers");
+    Execute("CREATE INDEX idx_photo_stack_member_stack ON PhotoStackMember(stack_id)");
+  }
+
+  void ReopenPackedProject() {
+    const auto snapshot = temp / "packed-copy.db";
+    const auto packed   = temp / "project.alcd";
+    QString    error;
+    ASSERT_TRUE(project_pack::CreateLiveDbSnapshot(project, snapshot, &error))
+        << error.toStdString();
+    ASSERT_TRUE(project_pack::WritePackedProject(packed, meta_path, snapshot, &error))
+        << error.toStdString();
+    project.reset();
+    ASSERT_TRUE(project_pack::UnpackProjectToWorkspace(
+        packed, temp / "unpacked", QStringLiteral("Stacks"), &db_path, &meta_path, &error))
+        << error.toStdString();
+    project = std::make_shared<ProjectService>(db_path, meta_path, ProjectOpenMode::kLoadExisting);
   }
 };
+
+TEST_F(PhotoStackPackageTest, LegacyLibraryStackKeepsMemberOrderAndCover) {
+  const auto stack = Create({2, 0, 1}, 2);
+  Execute(std::format("UPDATE PhotoStack SET cover_file_id = {}", files[1]));
+  Execute("UPDATE PhotoStackMember SET member_order = member_order + 10");
+  Execute(
+      std::format("UPDATE Image SET photo_flag = 1 WHERE id = "
+                  "(SELECT image_id FROM FileImage WHERE file_id = {})",
+                  files[1]));
+  const auto before = StackRows();
+  project->SaveProject(meta_path);
+  UseLegacyStackSchema();
+  WriteLegacyMetadata("0.16.1");
+
+  ASSERT_NO_FATAL_FAILURE(ReopenPackedProject());
+
+  EXPECT_EQ(StackRows(), before);
+  EXPECT_EQ(Stacks().ReadMemberIds(stack), Files({1, 2, 0}));
+  EXPECT_EQ(Cover(stack), files[1]);
+  EXPECT_EQ(Number({"SELECT COUNT(*) FROM PhotoStack WHERE collection_id IS NULL", {}}), 1);
+  EXPECT_EQ(Number({"SELECT COUNT(*) FROM LightroomImportIdentity", {}}), 0);
+  const auto rows = project->GetAlbumBrowseService()->ReadAlbumFileRows(Files({1}));
+  ASSERT_EQ(rows.size(), 1);
+  EXPECT_EQ(rows.front().rating_, 1);
+  EXPECT_EQ(rows.front().photo_flag_, PhotoFlag::kPicked);
+  Reopen();
+  EXPECT_EQ(StackRows(), before);
+}
+
+TEST_F(PhotoStackPackageTest, PackedStackVersion016KeepsLibraryStacksAndMigratesDeleteMarks) {
+  const auto stack  = Create({0, 1}, 0);
+  const auto before = StackRows();
+  project->SaveProject(meta_path);
+  UseLegacyStackSchema();
+  Execute("ALTER TABLE Image ALTER COLUMN photo_flag DROP DEFAULT");
+  Execute("ALTER TABLE Image ALTER COLUMN photo_flag SET DATA TYPE BOOLEAN USING false");
+  Execute("ALTER TABLE Image RENAME COLUMN photo_flag TO delete_mark");
+  Execute("ALTER TABLE Image ALTER COLUMN delete_mark SET DEFAULT FALSE");
+  Execute(
+      std::format("UPDATE Image SET delete_mark = TRUE WHERE id = "
+                  "(SELECT image_id FROM FileImage WHERE file_id = {})",
+                  files[1]));
+  WriteLegacyMetadata("0.16.0");
+
+  ASSERT_NO_FATAL_FAILURE(ReopenPackedProject());
+
+  EXPECT_EQ(StackRows(), before);
+  EXPECT_EQ(Stacks().ReadMemberIds(stack), Files({0, 1}));
+  const auto rows = project->GetAlbumBrowseService()->ReadAlbumFileRows(Files({1}));
+  ASSERT_EQ(rows.size(), 1);
+  EXPECT_EQ(rows.front().rating_, 1);
+  EXPECT_EQ(rows.front().photo_flag_, PhotoFlag::kMarkedForDeletion);
+}
+
+TEST_F(PhotoStackPackageTest, PackedPickVersion016GainsEmptyStackTablesAndKeepsPicks) {
+  Execute(
+      std::format("UPDATE Image SET photo_flag = 1 WHERE id = "
+                  "(SELECT image_id FROM FileImage WHERE file_id = {})",
+                  files[1]));
+  project->SaveProject(meta_path);
+  RemoveStackTables();
+  WriteLegacyMetadata("0.16.0");
+
+  ASSERT_NO_FATAL_FAILURE(ReopenPackedProject());
+
+  EXPECT_TRUE(StackRows().empty());
+  EXPECT_EQ(Number({"SELECT COUNT(*) FROM LightroomImportIdentity", {}}), 0);
+  const auto rows = project->GetAlbumBrowseService()->ReadAlbumFileRows(Files({1}));
+  ASSERT_EQ(rows.size(), 1);
+  EXPECT_EQ(rows.front().rating_, 1);
+  EXPECT_EQ(rows.front().photo_flag_, PhotoFlag::kPicked);
+}
+
+TEST_F(PhotoStackPackageTest, InvalidLegacyCoverRollsBackStackAndIdentitySchemaMigration) {
+  Create({0, 1}, 0);
+  Execute(std::format("UPDATE PhotoStack SET cover_file_id = {}", files[5]));
+  const auto before = StackRows();
+  project->SaveProject(meta_path);
+  UseLegacyStackSchema();
+  WriteLegacyMetadata("0.16.1");
+  project.reset();
+
+  try {
+    ProjectService rejected(db_path, meta_path, ProjectOpenMode::kLoadExisting);
+    FAIL() << "Expected the saved cover check to reject the migration";
+  } catch (const std::runtime_error& error) {
+    EXPECT_NE(std::string(error.what()).find("Invalid persisted photo stack relation"),
+              std::string::npos)
+        << error.what();
+  }
+
+  // Read the rejected database directly so inspection cannot start another migration.
+  struct DatabaseFile {
+    duckdb_database handle{};
+    ~DatabaseFile() { duckdb_close(&handle); }
+  } saved;
+  ASSERT_EQ(duckdb_open(conv::ToBytes(db_path.wstring()).c_str(), &saved.handle), DuckDBSuccess);
+  ConnectionGuard connection(nullptr);
+  ASSERT_EQ(duckdb_connect(saved.handle, &connection.conn_), DuckDBSuccess);
+  const auto count = [&](const char* sql) {
+    return duckorm::select_int64(connection.conn_, {sql, {}}).value();
+  };
+  EXPECT_EQ(StackRows(connection.conn_), before);
+  EXPECT_EQ(count("SELECT COUNT(*) FROM duckdb_columns() WHERE table_name = 'PhotoStack' "
+                  "AND column_name = 'collection_id'"),
+            0);
+  EXPECT_EQ(count("SELECT COUNT(*) FROM duckdb_constraints() WHERE table_name = 'PhotoStackMember' "
+                  "AND constraint_type = 'PRIMARY KEY' AND constraint_column_names = ['file_id']"),
+            1);
+  EXPECT_EQ(count("SELECT COUNT(*) FROM duckdb_tables() WHERE table_name IN "
+                  "('LegacyPhotoStackMember', 'LightroomImportIdentity')"),
+            0);
+}
+
+TEST_F(PhotoStackPackageTest, ScopedStacksAndImportIdentitiesSurvivePackedProjectReopen) {
+  const auto        library    = Create({0, 1, 2}, 0);
+  const auto        collection = Album();
+  const std::string scoped     = "00000000-0000-4000-8000-000000000101";
+  ASSERT_TRUE(project->GetStorage()
+                  ->GetPhotoStackStore()
+                  .CreateStack(scoped, Files({0, 3}), files[3], collection)
+                  .Changed());
+  Execute(
+      std::format("INSERT INTO LightroomImportIdentity VALUES "
+                  "('catalog','collection','12','{}'), ('catalog','collection_stack','uuid','{}'), "
+                  "('catalog','rating','photo-uuid',NULL), ('catalog','flag','photo-uuid',NULL)",
+                  collection, scoped));
+  const auto identities = TextRows(
+      "SELECT to_json(i)::VARCHAR FROM LightroomImportIdentity i "
+      "ORDER BY object_kind, source_id");
+  project->SaveProject(meta_path);
+
+  ASSERT_NO_FATAL_FAILURE(ReopenPackedProject());
+
+  EXPECT_EQ(Stacks().ReadMemberIds(library), Files({0, 1, 2}));
+  EXPECT_EQ(Stacks().ReadMemberIds(scoped), Files({3, 0}));
+  EXPECT_EQ(Number({"SELECT collection_id FROM PhotoStack WHERE stack_id = ?", {scoped}}),
+            collection);
+  EXPECT_EQ(TextRows("SELECT to_json(i)::VARCHAR FROM LightroomImportIdentity i "
+                     "ORDER BY object_kind, source_id"),
+            identities);
+}
 
 TEST_F(PhotoStackPackageTest, Version011ProjectGainsEmptyStackTablesAndKeepsRootIds) {
   const auto roots = TextRows("SELECT root_id FROM PipelineRoot ORDER BY element_id");
@@ -61,7 +245,7 @@ TEST_F(PhotoStackPackageTest, Version011ProjectGainsEmptyStackTablesAndKeepsRoot
       project->GetAlbumBrowseService()->ReadAlbumFileRows(Files({0})).at(0).image_id_;
   project->GetImagePoolService()->Write_NoSync<void>(image_id, [](std::shared_ptr<Image> image) {
     image->SetColorLabel(ColorLabel::kGreen, true);
-    image->SetDeleteMark(true);
+    image->SetPhotoFlag(PhotoFlag::kMarkedForDeletion);
   });
   ASSERT_TRUE(project->GetImagePoolService()->SyncWithStorage().failed_images_.empty());
   ReopenWithPreStackSchema("0.11.0");
@@ -247,7 +431,8 @@ TEST_F(PhotoStackPackageTest, OrphanMembershipStopsProjectOpenWithoutDiscardingT
   EXPECT_THROW(ProjectService(db_path, meta_path, ProjectOpenMode::kLoadExisting),
                std::runtime_error);
   EXPECT_EQ(StackRows(), before);
-  Execute(std::format("INSERT INTO PhotoStack VALUES ('{}', {})", stack, files[0]));
+  Execute(std::format("INSERT INTO PhotoStack (stack_id, cover_file_id) VALUES ('{}', {})", stack,
+                      files[0]));
 }
 
 TEST_F(PhotoStackPackageTest, ImportAndMetadataWritesPreserveExistingStackMembership) {
@@ -257,7 +442,7 @@ TEST_F(PhotoStackPackageTest, ImportAndMetadataWritesPreserveExistingStackMember
       project->GetAlbumBrowseService()->ReadAlbumFileRows(Files({0})).at(0).image_id_;
   project->GetImagePoolService()->Write_NoSync<void>(image, [](std::shared_ptr<Image> value) {
     value->SetColorLabel(ColorLabel::kBlue, true);
-    value->SetDeleteMark(true);
+    value->SetPhotoFlag(PhotoFlag::kMarkedForDeletion);
   });
   ASSERT_TRUE(project->GetImagePoolService()->SyncWithStorage().failed_images_.empty());
   const auto input = temp / "new-photo.jpg";

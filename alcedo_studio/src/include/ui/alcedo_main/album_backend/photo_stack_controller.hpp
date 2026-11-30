@@ -7,6 +7,7 @@
 #include <QVariantMap>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "app/photo_stack_service.hpp"
@@ -27,6 +28,8 @@ struct PhotoStackCommand {
   sl_element_id_t              file_id = 0;  ///< Cover for create/set-cover; member for move/split.
   PhotoStackMove               direction = PhotoStackMove::kEarlier;
   bool order_by_display = false;  ///< UI commands resolve explicit targets on the worker.
+  std::optional<AlbumScope> album;      ///< Scope of the displayed occurrence for menu commands.
+  sl_element_id_t clicked_file_id = 0;  ///< May differ from the chosen cover when grouping.
 };
 
 /// Terminal result distinguishes transaction failure from failure to save committed rows.

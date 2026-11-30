@@ -18,6 +18,7 @@ Item {
     property Item blurSource: null
     // A Save as Preset of the Copy dialog waits for the write of its preset file.
     property bool pendingDialogPresetSave: false
+    property Item lightroomFocusReturnTarget: null
 
     property alias importDialog: importDialogObj
     property alias importFolderFlow: importFolderFlowObj
@@ -47,6 +48,61 @@ Item {
     // (ImportExportHandler::SupportedImportPatterns). The dialog filter ignores case on
     // Windows and macOS.
     readonly property string supportedImagePatterns: appModules.importExport.supportedImportPatterns
+
+    FileDialog {
+        id: lightroomCatalogPicker
+        title: qsTr("Select Lightroom Catalog")
+        fileMode: FileDialog.OpenFile
+        nameFilters: [qsTr("Lightroom catalogs (*.lrcat)")]
+        onAccepted: {
+            if (appModules.lightroomImport.Inspect(selectedFile))
+                lightroomCatalogReview.open()
+            else
+                root.restoreLightroomFocus()
+        }
+        onRejected: root.restoreLightroomFocus()
+    }
+
+    LightroomCatalogImportDialog {
+        id: lightroomCatalogReview
+        parent: Overlay.overlay
+        controller: appModules.lightroomImport
+        onChooseCatalogRequested: {
+            pendingPicker = true
+            close()
+        }
+        onCollectionsRequested: {
+            appModules.workspaceRouter.OpenLibrary()
+            root.host.setCollectionsSidebarExpanded(true, true)
+        }
+        onClosed: {
+            controller.Dismiss()
+            if (pendingPicker) {
+                pendingPicker = false
+                Qt.callLater(function() {
+                    if (appModules.lightroomImport.canPick)
+                        lightroomCatalogPicker.open()
+                    else
+                        root.restoreLightroomFocus()
+                })
+            } else {
+                root.restoreLightroomFocus()
+            }
+        }
+    }
+
+    function openLightroomPicker(focusReturnTarget) {
+        if (!appModules.lightroomImport.canPick)
+            return
+        lightroomFocusReturnTarget = focusReturnTarget
+        lightroomCatalogPicker.open()
+    }
+
+    function restoreLightroomFocus() {
+        if (lightroomFocusReturnTarget)
+            lightroomFocusReturnTarget.forceActiveFocus()
+        lightroomFocusReturnTarget = null
+    }
 
     FileDialog {
         id: importDialogObj
@@ -444,7 +500,7 @@ Item {
     // while they are open, and the Save / Discard question must show on top.
     EditorCloseConfirmDialog {
         id: editorCloseConfirmDialogObj
-        pendingStackSave: appModules.project.hasUnsavedStackChanges
+        pendingProjectSave: appModules.project.hasUnsavedProjectChanges
         stackSaveError: appModules.project.stackSaveError
         parent: Overlay.overlay
         z: 40
@@ -516,6 +572,7 @@ Item {
                  || projectMaintenanceDialogObj.opened
                || deleteConfirmDialogObj.opened
                || importFolderFlowObj.opened
+               || lightroomCatalogReview.visible
                || editorCloseConfirmDialogObj.opened
                || welcomeDialogObj.opened
     }

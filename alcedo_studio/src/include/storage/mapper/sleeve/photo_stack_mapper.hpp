@@ -10,6 +10,7 @@
 #include <span>
 #include <string>
 
+#include "sleeve/photo_stack.hpp"
 #include "type/type.hpp"
 
 namespace alcedo {
@@ -23,7 +24,7 @@ class PhotoStackMapper {
  public:
   explicit PhotoStackMapper(duckdb_connection& connection) : connection_(connection) {}
   /// Insert a new stack header; the caller must also insert its members before commit.
-  void Insert(const std::string& stack_id, sl_element_id_t cover_file_id);
+  void Insert(const std::string& stack_id, sl_element_id_t cover_file_id, PhotoStackScope scope);
   /// Change only the saved cover. Membership validation belongs to the store.
   void SetCover(const std::string& stack_id, sl_element_id_t cover_file_id);
   /// Delete a stack header; the caller must also remove its memberships before commit.
@@ -40,7 +41,8 @@ class PhotoStackMemberMapper {
   /// Insert one membership with a nonnegative, unique saved position.
   void Insert(sl_element_id_t file_id, const std::string& stack_id, std::int64_t member_order);
   /// Remove exactly these memberships; never remove Files or album links.
-  void RemoveFiles(std::span<const sl_element_id_t> file_ids);
+  void RemoveFiles(std::span<const sl_element_id_t> file_ids,
+                   std::span<const std::string>     stack_ids);
   /// Remove every membership of one stack.
   void RemoveStack(const std::string& stack_id);
 

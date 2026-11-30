@@ -344,12 +344,15 @@ void LibraryModule::ChangeStackExpansion(std::optional<bool>      expanded,
         Qt::QueuedConnection);
   });
 }
-auto LibraryModule::StackCommandOrder(std::vector<sl_element_id_t> ids) const
+auto LibraryModule::StackCommandOrder(std::vector<sl_element_id_t> ids,
+                                      std::optional<AlbumScope>    album) const
     -> std::function<std::vector<sl_element_id_t>()> {
   auto input   = AcceptedReadInput({});
   auto service = project_->handler().project()->GetPhotoStackService();
-  return [input = std::move(input), service = std::move(service), ids = std::move(ids)] {
-    auto outside = service->OrderCommandFiles(ids);
+  return [input = std::move(input), service = std::move(service), ids = std::move(ids), album] {
+    if (album && (!input || input->Scope() != *album))
+      throw std::invalid_argument("The selected photo occurrence is no longer in the active album");
+    auto outside = service->OrderCommandFiles(ids, album.value_or(AlbumScope{}));
     if (!input) return outside;
     const auto displayed = input->browse_->ReadAlbumDisplayFileIds(
         input->Scope(), MergeFilterNodes(input->stats_filter_, input->search_.filter_),

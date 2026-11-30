@@ -300,7 +300,8 @@ class LibraryModule final : public QObject, public IAlbumCatalog {
   /// Select exact fragment or entire saved stack from a loaded occurrence; no implicit selection.
   Q_INVOKABLE void       SelectStack(const QString& occurrence_key, bool entire);
   /// Capture minimal query input and explicit IDs for command ordering on a worker. No GUI SQL.
-  auto                   StackCommandOrder(std::vector<sl_element_id_t> ids) const
+  auto                   StackCommandOrder(std::vector<sl_element_id_t> ids,
+                                           std::optional<AlbumScope>    album = {}) const
       -> std::function<std::vector<sl_element_id_t>()>;
   /// Replace selection with this fragment's matching Files on the worker. GUI entry; failure
   /// keeps selection and reports the diagnostic through the query owner.

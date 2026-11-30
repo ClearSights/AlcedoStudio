@@ -28,7 +28,9 @@ void LibrarySelectionOperations::SelectFragment(std::shared_ptr<const LibraryQue
 void LibrarySelectionOperations::SelectEntireStack(std::shared_ptr<const LibraryQueryInput> input,
                                                    std::shared_ptr<PhotoStackService>       service,
                                                    const std::string&                       stack) {
-  Select(input, [service = std::move(service), stack] { return service->ReadMemberIds(stack); });
+  Select(input, [scope = input->Scope(), service = std::move(service), stack] {
+    return service->ReadMemberIds(stack, scope);
+  });
 }
 
 void LibrarySelectionOperations::Select(std::shared_ptr<const LibraryQueryInput>      input,

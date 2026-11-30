@@ -67,6 +67,7 @@ LUT 包解压依赖带 LZMA（7z）支持的 libarchive，经典模式 vcpkg 需
 
 ```powershell
 .\vcpkg\vcpkg.exe install "libarchive[lzma]:x64-windows"
+.\vcpkg\vcpkg.exe install sqlite3:x64-windows
 ```
 
 ### 3.2 Debug build (`win_debug`) / 调试构建（`win_debug`）

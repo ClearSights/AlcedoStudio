@@ -44,6 +44,15 @@ class PhotoStackProjectFixture : public ApplicationModuleHostTestFixture {
     while (host->photo_stacks()->Busy()) ASSERT_TRUE(spy.wait(30000));
     ASSERT_TRUE(result);
   }
+  /// Folder edits publish their tree row asynchronously. Wait for its actual UI ID.
+  auto WaitForFolderUiId(sl_element_id_t folder_id) -> std::optional<uint> {
+    auto ui_id = host->folders()->FolderUiIdForElementId(folder_id);
+    for (int i = 0; i < 200 && !ui_id; ++i) {
+      ProcessEvents(10);
+      ui_id = host->folders()->FolderUiIdForElementId(folder_id);
+    }
+    return ui_id;
+  }
   auto Bytes() -> std::string {
     std::ifstream file(host->project()->handler().package_path(), std::ios::binary);
     return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};

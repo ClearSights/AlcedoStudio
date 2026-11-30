@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <exception>
 #include <format>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -135,6 +136,13 @@ constexpr const char* kSearchResultColumns =
 using album_query_rows::kMatchSetResultColumns;
 using album_query_rows::SearchResultDbRow;
 using album_query_rows::ToSearchResultRow;
+
+/// Original path columns for a Library File, before conversion to a native path.
+struct FileOriginalPathRow {
+  std::int64_t file_id;
+  std::string  path;
+  using Columns = duckorm::RowColumns<&FileOriginalPathRow::file_id, &FileOriginalPathRow::path>;
+};
 
 /// A search result row followed by `COUNT(*) OVER ()`: the rows that match before LIMIT.
 struct SearchResultPageDbRow : SearchResultDbRow {
@@ -834,7 +842,10 @@ void ElementStore::AddFolderContent(sl_element_id_t folder_id, sl_element_id_t c
 void ElementStore::RemoveFolderContent(sl_element_id_t folder_id, sl_element_id_t content_id) {
   auto guard   = database_.GetConnectionGuard();
   auto db_lock = guard.Lock();
+  duckorm::Transaction transaction(guard.conn_);
+  PhotoStackStore::RemoveCollectionMemberships(guard.conn_, folder_id, std::span(&content_id, 1));
   FolderMapper(guard.conn_).RemoveFolderContent(folder_id, content_id);
+  transaction.commit();
 }
 
 /**
@@ -895,6 +906,30 @@ auto ElementStore::GetFolderChildren(const sl_element_id_t folder_id)
     child->SetSyncFlag(SyncFlag::SYNCED);
   }
   return children;
+}
+
+auto ElementStore::ReadOriginalFilePaths() const -> std::vector<FileOriginalPath> {
+  auto guard = database_.GetConnectionGuard();
+  auto lock  = guard.Lock();
+  return ReadOriginalFilePaths(guard.conn_);
+}
+
+auto ElementStore::ReadOriginalFilePaths(duckdb_connection& connection)
+    -> std::vector<FileOriginalPath> {
+  const auto scope = BuildScopedFileQuery(
+      AlbumScope{}, duckorm::expr::raw("i.image_path IS NOT NULL AND i.image_path <> ''"));
+  const auto rows = duckorm::query<FileOriginalPathRow>(
+      connection, {"SELECT e.id, i.image_path " + scope.from_where_, scope.binds_.binds_});
+  std::vector<FileOriginalPath> paths;
+  paths.reserve(rows.size());
+  for (const auto& row : rows) {
+    if (row.file_id <= 0 || row.file_id > std::numeric_limits<sl_element_id_t>::max()) {
+      throw std::runtime_error("Invalid Library File ID in original path lookup");
+    }
+    paths.push_back({static_cast<sl_element_id_t>(row.file_id),
+                     std::filesystem::path(std::u8string(row.path.begin(), row.path.end()))});
+  }
+  return paths;
 }
 
 /**
@@ -967,6 +1002,7 @@ void ElementStore::RemoveElementBatchRows(
   }
 
   FolderMapper folder_mapper(conn);
+  PhotoStackStore::RemoveCollectionStacks(conn, folder_ids);
   if (!file_ids.empty()) {
     PhotoStackStore::RemoveFileMemberships(conn, file_ids);
     DeleteSemanticAndAiRowsForFiles(conn, file_ids);
@@ -1011,8 +1047,9 @@ void ElementStore::UpdateElementRows(duckorm::Connection&                  conn,
     // grow with the number of children the folder already has.
     auto         folder = std::static_pointer_cast<SleeveFolder>(element);
     FolderMapper folder_mapper(conn);
-    folder_mapper.RemoveFolderContents(folder->element_id_,
-                                       SortedIds(folder->ContentRemovedSinceSync()));
+    const auto   removed_ids = SortedIds(folder->ContentRemovedSinceSync());
+    PhotoStackStore::RemoveCollectionMemberships(conn, folder->element_id_, removed_ids);
+    folder_mapper.RemoveFolderContents(folder->element_id_, removed_ids);
     folder_mapper.InsertFolderContents(folder->element_id_,
                                        SortedIds(folder->ContentAddedSinceSync()));
   }
@@ -1054,6 +1091,42 @@ void ElementStore::WriteSync(std::span<const std::shared_ptr<SleeveElement>> ins
     RemoveElementBatchRows(guard.conn_, deletes);
   }
   transaction.commit();
+}
+
+void ElementStore::StageSync(duckdb_connection&                              connection,
+                             std::span<const std::shared_ptr<SleeveElement>> dirty) {
+  std::vector<std::shared_ptr<SleeveElement>> inserts;
+  std::vector<std::shared_ptr<SleeveElement>> updates;
+  std::vector<std::shared_ptr<SleeveElement>> deletes;
+  for (const auto& element : dirty) {
+    switch (element->SyncState()) {
+      case SyncFlag::UNSYNC:
+        inserts.push_back(element);
+        break;
+      case SyncFlag::MODIFIED:
+        updates.push_back(element);
+        break;
+      case SyncFlag::DELETED:
+        deletes.push_back(element);
+        break;
+      case SyncFlag::SYNCED:
+        break;
+    }
+  }
+  InsertElementBatchRows(connection, inserts);
+  for (const auto& element : updates) UpdateElementRows(connection, element);
+  if (!deletes.empty()) RemoveElementBatchRows(connection, deletes);
+}
+
+void ElementStore::StageNewFolders(duckdb_connection&                              connection,
+                                   std::span<const std::shared_ptr<SleeveElement>> folders,
+                                   std::span<const sl_element_id_t>                parents) {
+  if (folders.size() != parents.size()) throw std::invalid_argument("Missing Collection parent");
+  InsertElementBatchRows(connection, folders);
+  FolderMapper mapper(connection);
+  for (std::size_t i = 0; i < folders.size(); ++i) {
+    mapper.InsertFolderContents(parents[i], std::span(&folders[i]->element_id_, 1));
+  }
 }
 
 auto ElementStore::GetElementsInFolderByFilter(const std::shared_ptr<FilterCombo> filter,
@@ -1116,11 +1189,18 @@ auto ElementStore::ReadAlbumQuery(
   album_stack_query::ValidateExpansion(album_scope, options, read.expanded_fragments);
   return WithAlbumMatchSet(database_, album_scope, extra_filter, options, semantic_relevance,
                            [&](duckorm::Connection connection, bool relevance) {
+                             PhotoStackScope stack_scope;
+                             bool            stacked = false;
+                             if (read.mode == AlbumReadMode::kDisplay) {
+                               stack_scope =
+                                   PhotoStackStore::ReadAlbumStackScope(connection, album_scope);
+                               stacked = album_stack_query::HasMemberships(connection, stack_scope);
+                             }
                              // With no saved memberships, each photo is exactly one display
                              // occurrence. Use the existing indexed photo ordering under this
                              // same read transaction; full identity reads retain their SQL path.
                              if (read.mode == AlbumReadMode::kDisplay && !read.read_display_items &&
-                                 !album_stack_query::HasMemberships(connection)) {
+                                 !stacked) {
                                const AlbumQueryRead photos{
                                    .offset_                   = read.display_offset,
                                    .limit_                    = read.limit_,
@@ -1138,9 +1218,9 @@ auto ElementStore::ReadAlbumQuery(
                              auto result = ReadAlbumQueryFromMatchSet(
                                  connection, options, active_semantic_model_key, read, relevance);
                              if (read.mode == AlbumReadMode::kDisplay) {
-                               album_stack_query::ReadDisplay(connection, album_scope, options,
-                                                              active_semantic_model_key, read,
-                                                              relevance, result);
+                               album_stack_query::ReadDisplay(
+                                   connection, album_scope, options, active_semantic_model_key,
+                                   read, relevance, stack_scope, stacked, result);
                              }
                              return result;
                            });
@@ -1177,8 +1257,8 @@ auto ElementStore::ReadAlbumDisplayFileIds(
   return WithAlbumMatchSet(database_, scope, extra_filter, options, semantic_relevance,
                            [&](duckorm::Connection connection, bool relevance) {
                              return album_stack_query::ReadFileIds(
-                                 connection, options, active_semantic_model_key, expanded_fragments,
-                                 relevance, display_begin, display_end);
+                                 connection, scope, options, active_semantic_model_key,
+                                 expanded_fragments, relevance, display_begin, display_end);
                            });
 }
 

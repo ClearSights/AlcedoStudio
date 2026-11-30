@@ -81,6 +81,13 @@ class AlbumStackTestLibrary : public PhotoStackProjectTest {
         files.at(index), key, label));
   }
 
+  /// Store the provenance a Lightroom import would save for this existing fixture Collection.
+  void MarkCollectionImported() {
+    Execute(std::format(
+        "INSERT INTO LightroomImportIdentity VALUES ('catalog', 'collection', 'source', '{}')",
+        scope));
+  }
+
   auto Read(const AlbumQueryOptions&         options = {},
             const std::optional<FilterNode>& filter = std::nullopt, sl_element_id_t folder = 0,
             int64_t offset = 0, int64_t limit = 1000) -> AlbumQueryResult {

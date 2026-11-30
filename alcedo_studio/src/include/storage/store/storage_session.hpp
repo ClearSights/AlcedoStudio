@@ -49,6 +49,8 @@ class StorageSession {
 
   /// AI Segmentation Mask R8 assets (MaskAsset).
   auto MaskAssets() -> MaskAssetStore&;
+  /// Borrow the locked connection for a write shared by several storage owners.
+  auto Connection() -> duckdb_connection& { return guard_.conn_; }
 
   /// Locations of library files with a stored image and edit history root. An incomplete import
   /// without a root cannot match a later import.

@@ -13,6 +13,7 @@ Rectangle {
     objectName: "topToolbar"
     property var theme: null
     property var host: null
+    signal importLightroomCatalogRequested(Item focusReturnTarget)
     readonly property bool nativeTrafficLightsEnabled: host
                                                        && host.nativeTrafficLightsEnabled === true
     readonly property bool collectionsSidebarExpanded: !host
@@ -103,6 +104,8 @@ Rectangle {
                 objectName: "fileMenu"
                 x: 0
                 y: fileMenuButton.height + 4
+                width: Math.max(background.implicitWidth,
+                                lightroomCatalogItem.implicitWidth + leftPadding + rightPadding)
 
                 AppMenuItem {
                     objectName: "fileMenuLoadProject"
@@ -119,6 +122,15 @@ Rectangle {
                     onTriggered: appModules.projectLaunch.BeginPromptCreate()
                 }
                 AppMenuSeparator {
+                }
+                AppMenuItem {
+                    id: lightroomCatalogItem
+                    objectName: "fileMenuImportLightroomCatalog"
+                    text: qsTr("Import Lightroom Catalog…")
+                    singleLine: true
+                    enabled: root.host && root.host.backendInteractive && !root.host.projectLaunchBusy
+                             && appModules.lightroomImport.canPick
+                    onTriggered: root.importLightroomCatalogRequested(fileMenuButton)
                 }
                 AppMenuItem {
                     objectName: "fileMenuSaveProject"

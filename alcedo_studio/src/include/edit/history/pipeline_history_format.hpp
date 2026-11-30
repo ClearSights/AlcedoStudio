@@ -49,9 +49,12 @@ namespace alcedo {
  * a project with a legacy Delete mark migrates it to a photo flag. Readers through 0.17.0
  * reject a 0.18.0 project before writing project data.
  *
+ * Project metadata 0.19.0 adds Collection-scoped stacks and Lightroom import identities.
+ * Its reader also supports the previous Lightroom schema with revision 7 documents.
+ *
  * | Identity | Constant | Value |
  * | --- | --- | --- |
- * | Project metadata | @ref kProjectFileVersion | 0.18.0 |
+ * | Project metadata | @ref kProjectFileVersion | 0.19.0 |
  * | Packed project header | @ref kPackedProjectFormatVersion | 7 |
  * | Pipeline document JSON | @ref kPipelineDocumentFormatVersion | 11 |
  * | Image edit schema | @ref kImageEditSchemaVersion | 5 |
@@ -65,7 +68,7 @@ namespace alcedo {
  */
 
 /// Project metadata version written by SaveProject and required on open.
-inline constexpr std::string_view kProjectFileVersion = "0.18.0";
+inline constexpr std::string_view kProjectFileVersion = "0.19.0";
 /// Inclusive lower bound of accepted project metadata: 0.10.0 opens and gains the mark columns
 /// and the mounted folder records and stack tables.
 inline constexpr std::string_view kMinSupportedProjectFileVersion = "0.10.0";

@@ -95,6 +95,8 @@ class Image {
 
   void                  SetId(image_id_t image_id);
   void                  SetExifDisplayMetaData(ExifDisplayMetaData&& exif_display);
+  /// Change only display rating under the image pool lock.
+  void                  SetRating(int rating) noexcept;
   void                  SetHdrDisplayMetadata(bool is_hdr);
   /// Set (@p on) or clear @p code; the other codes stay. A change marks the image MODIFIED.
   void                  SetColorLabel(ColorLabel code, bool on);

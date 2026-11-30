@@ -21,6 +21,7 @@
 #include "app/photo_stack_service.hpp"
 #include "app/pipeline_service.hpp"
 #include "app/project_service.hpp"
+#include "app/sleeve_service.hpp"
 #include "edit/graph/pipeline_document.hpp"
 #include "edit/history/commit_types.hpp"
 #include "image/color_label.hpp"
@@ -86,6 +87,18 @@ class PhotoStackStoreTest : public ::testing::Test {
   }
 
   auto Stacks() -> PhotoStackService& { return *project->GetPhotoStackService(); }
+  auto Store() -> PhotoStackStore& { return project->GetStorage()->GetPhotoStackStore(); }
+  auto Collection(std::initializer_list<std::size_t> indices) -> sl_element_id_t {
+    const auto service          = project->GetSleeveService();
+    const auto [folder, result] = service->CreateFolder(L"/", L"Collection");
+    EXPECT_TRUE(result.success_) << result.message_;
+    for (const auto id : Files(indices)) {
+      const auto linked = service->LinkFileToFolder(id, folder->element_id_);
+      EXPECT_TRUE(linked.success_) << linked.message_;
+    }
+    return folder->element_id_;
+  }
+
   auto Create(std::initializer_list<std::size_t> indices, std::size_t cover) -> std::string {
     const auto result = Stacks().CreateStack(Files(indices), files.at(cover));
     EXPECT_TRUE(result.Changed());
@@ -121,7 +134,8 @@ class PhotoStackStoreTest : public ::testing::Test {
     for (const auto& row : duckorm::query<TextRow>(
              guard.conn_,
              duckorm::expr::raw(
-                 "SELECT stack_id || '/cover/' || cover_file_id AS text FROM PhotoStack UNION ALL "
+                 "SELECT stack_id || '/scope/' || coalesce(collection_id::VARCHAR, 'Library') "
+                 "|| '/cover/' || cover_file_id AS text FROM PhotoStack UNION ALL "
                  "SELECT stack_id || '/member/' || file_id || '/' || member_order "
                  "FROM PhotoStackMember ORDER BY text"))) {
       result.push_back(row.text);
@@ -136,6 +150,89 @@ class PhotoStackStoreTest : public ::testing::Test {
     project = std::make_unique<ProjectService>(db_path, meta_path, ProjectOpenMode::kLoadExisting);
   }
 };
+
+constexpr const char* kCollectionStack       = "00000000-0000-4000-8000-000000000101";
+constexpr const char* kSecondCollectionStack = "00000000-0000-4000-8000-000000000102";
+
+TEST_F(PhotoStackStoreTest, SameFileCanBelongToLibraryAndCollectionStacks) {
+  const auto collection = Collection({0, 1, 2, 3, 4});
+  const auto library    = Create({0, 1, 2}, 0);
+  ASSERT_TRUE(
+      Store().CreateStack(kCollectionStack, Files({1, 2, 0, 3}), files[1], collection).Changed());
+  ASSERT_TRUE(Store().SetCover(kCollectionStack, files[2]).Changed());
+  ASSERT_TRUE(Store().MoveMember(files[0], PhotoStackMove::kEarlier, collection).Changed());
+  EXPECT_EQ(Stacks().ReadMemberIds(library), Files({0, 1, 2}));
+  EXPECT_EQ(Stacks().ReadMemberIds(kCollectionStack), Files({2, 0, 1, 3}));
+  EXPECT_EQ(Stacks().OrderCommandFiles(Files({2, 1, 3, 0})), Files({0, 1, 2, 3}));
+
+  ASSERT_TRUE(Store().SplitStack(kCollectionStack, kSecondCollectionStack, files[1]).Changed());
+  ASSERT_TRUE(Store().AddMembers(kSecondCollectionStack, Files({4})).Changed());
+  const auto rows = StackRows();
+  Reopen();
+  EXPECT_EQ(StackRows(), rows);
+  EXPECT_EQ(Stacks().ReadMemberIds(library), Files({0, 1, 2}));
+  EXPECT_EQ(Stacks().ReadMemberIds(kCollectionStack), Files({2, 0}));
+  EXPECT_EQ(Stacks().ReadMemberIds(kSecondCollectionStack), Files({1, 3, 4}));
+  EXPECT_EQ(Number({"SELECT COUNT(*) FROM PhotoStack WHERE collection_id = ?",
+                    {std::int64_t(collection)}}),
+            2);
+}
+
+TEST_F(PhotoStackStoreTest, RejectsASecondStackInTheSameScope) {
+  const auto     collection = Collection({0, 1, 2});
+  constexpr auto preserve   = PhotoStackCreateMode::kPreserveStacks;
+  ASSERT_TRUE(Store()
+                  .CreateStack(kCollectionStack, Files({0, 1}), files[0], collection, preserve)
+                  .Changed());
+  const auto before = StackRows();
+  const auto exact =
+      Store().CreateStack(kSecondCollectionStack, Files({0, 1}), files[0], collection, preserve);
+  EXPECT_FALSE(exact.Changed());
+  EXPECT_EQ(exact.stack_id, kCollectionStack);
+  EXPECT_THROW(
+      Store().CreateStack(kSecondCollectionStack, Files({1, 2}), files[1], collection, preserve),
+      std::invalid_argument);
+  EXPECT_THROW(
+      Store().CreateStack(kSecondCollectionStack, Files({0, 1}), files[1], collection, preserve),
+      std::invalid_argument);
+  EXPECT_EQ(StackRows(), before);
+  EXPECT_TRUE(
+      Store().CreateStack(kSecondCollectionStack, Files({1, 2}), files[1], {}, preserve).Changed());
+}
+
+TEST_F(PhotoStackStoreTest, ValidationReportsDuplicateFilesInTheSameScopeWithoutRepairingRows) {
+  const auto first  = Create({0, 1}, 0);
+  const auto second = Create({2, 3}, 2);
+  Execute(std::format("INSERT INTO PhotoStackMember VALUES ({}, '{}', 2)", files[0], second));
+  const auto damaged = StackRows();
+
+  EXPECT_THROW(Store().ValidateAll(), std::runtime_error);
+  EXPECT_THROW(Stacks().ReadMemberIds(first), std::runtime_error);
+  EXPECT_EQ(StackRows(), damaged);
+
+  Execute(std::format("DELETE FROM PhotoStackMember WHERE stack_id = '{}' AND file_id = {}", second,
+                      files[0]));
+  EXPECT_EQ(Stacks().ReadMemberIds(first), Files({0, 1}));
+}
+
+TEST_F(PhotoStackStoreTest, CollectionStackRequiresAnEditableCollectionAndDirectFileLinks) {
+  const auto collection      = Collection({0, 1});
+  const auto service         = project->GetSleeveService();
+  const auto [mount, result] = service->CreateMountRootFolder(L"Mount", 1);
+  ASSERT_TRUE(result.success_) << result.message_;
+  const auto rows = StackRows();
+  EXPECT_THROW(Store().CreateStack(kCollectionStack, Files({0, 1}), files[0], kLibraryRootFolderId),
+               std::invalid_argument);
+  EXPECT_THROW(Store().CreateStack(kCollectionStack, Files({0, 1}), files[0], mount->element_id_),
+               std::invalid_argument);
+  EXPECT_THROW(Store().CreateStack(kCollectionStack, Files({0, 2}), files[0], collection),
+               std::invalid_argument);
+  EXPECT_EQ(StackRows(), rows);
+  ASSERT_TRUE(service->RemoveMountTree(mount->element_id_, 1, {}).success_);
+  ASSERT_TRUE(Store().CreateStack(kCollectionStack, Files({0, 1}), files[0], collection).Changed());
+  EXPECT_THROW(Store().AddMembers(kCollectionStack, Files({2})), std::invalid_argument);
+  EXPECT_EQ(Stacks().ReadMemberIds(kCollectionStack), Files({0, 1}));
+}
 
 TEST_F(PhotoStackStoreTest, CreateStackPersistsCoverFirstAndOtherMembersInInputOrder) {
   const auto stack = Create({2, 0, 2, 1}, 0);
@@ -245,15 +342,18 @@ TEST_F(PhotoStackStoreTest, FailureAfterSourceRemovalRestoresAllMemberships) {
   // A real destination INSERT fails after Detach removes source cover 0 and promotes cover 1.
   // Test-only schema writes use the existing StorageTestAccess; production has no failure hook.
   Execute("DROP INDEX idx_photo_stack_member_stack");
+  Execute("DROP INDEX idx_photo_stack_member_file");
   Execute("ALTER TABLE PhotoStackMember RENAME TO MembersBeforeFailure");
   Execute(std::format(
-      "CREATE TABLE PhotoStackMember (file_id BIGINT PRIMARY KEY, stack_id VARCHAR NOT NULL, "
-      "member_order BIGINT NOT NULL CHECK (member_order >= 0), UNIQUE(stack_id, member_order), "
+      "CREATE TABLE PhotoStackMember (file_id BIGINT NOT NULL, stack_id VARCHAR NOT NULL, "
+      "member_order BIGINT NOT NULL CHECK (member_order >= 0), PRIMARY KEY(stack_id, file_id), "
+      "UNIQUE(stack_id, member_order), "
       "CHECK (NOT (file_id = {} AND stack_id = '{}')))",
       files[0], destination));
   Execute("INSERT INTO PhotoStackMember SELECT * FROM MembersBeforeFailure");
   Execute("DROP TABLE MembersBeforeFailure");
   Execute("CREATE INDEX idx_photo_stack_member_stack ON PhotoStackMember(stack_id)");
+  Execute("CREATE INDEX idx_photo_stack_member_file ON PhotoStackMember(file_id)");
   const auto rows = StackRows();
   try {
     Stacks().AddMembers(destination, Files({5, 0}));
@@ -284,7 +384,7 @@ TEST_F(PhotoStackStoreTest, CoverAndMemberMovePreserveImageHistoryMarksAndAlbumL
   project->GetImagePoolService()->Write_NoSync<void>(photo_rows[0].image_id_,
                                                      [](std::shared_ptr<Image> image) {
                                                        image->SetColorLabel(ColorLabel::kRed, true);
-                                                       image->SetDeleteMark(true);
+                                                       image->SetPhotoFlag(PhotoFlag::kMarkedForDeletion);
                                                      });
   project->GetImagePoolService()->SyncWithStorage();
   const auto stack        = Create({0, 1, 2}, 0);
@@ -459,10 +559,9 @@ TEST_F(PhotoStackStoreTest, DamagedMemberBindingIsReportedBeforeAnyAffectedStack
 
 TEST_F(PhotoStackStoreTest, StackSchemaRejectsDuplicateMembershipAndInvalidPositions) {
   const auto stack = Create({0, 1}, 0);
-  const auto other = Create({2, 3}, 2);
   const auto rows  = StackRows();
   EXPECT_THROW(
-      Execute(std::format("INSERT INTO PhotoStackMember VALUES ({}, '{}', 2)", files[0], other)),
+      Execute(std::format("INSERT INTO PhotoStackMember VALUES ({}, '{}', 2)", files[0], stack)),
       duckorm::StatementError);
   EXPECT_THROW(
       Execute(std::format("INSERT INTO PhotoStackMember VALUES ({}, '{}', 0)", files[4], stack)),
@@ -615,10 +714,11 @@ TEST_F(PhotoStackStoreTest, OlderIndependentCoverReadsFirstWithoutWritesAndMoves
 
 TEST_F(PhotoStackStoreTest, CoverWriteFailureRollsBackBothShortcutAndNeighborReordering) {
   const auto stack = Create({0, 1, 2, 3}, 0);
+  Execute("DROP INDEX idx_photo_stack_collection");
   Execute("ALTER TABLE PhotoStack RENAME TO HeadersBeforeFailure");
   Execute(
       std::format("CREATE TABLE PhotoStack (stack_id VARCHAR PRIMARY KEY, "
-                  "cover_file_id BIGINT NOT NULL CHECK (cover_file_id = {}))",
+                  "cover_file_id BIGINT NOT NULL CHECK (cover_file_id = {}), collection_id BIGINT)",
                   files[0]));
   Execute("INSERT INTO PhotoStack SELECT * FROM HeadersBeforeFailure");
   Execute("DROP TABLE HeadersBeforeFailure");

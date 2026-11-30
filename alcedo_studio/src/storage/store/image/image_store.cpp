@@ -4,6 +4,7 @@
 
 #include "storage/store/image/image_store.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <format>
 #include <span>
@@ -24,6 +25,15 @@ namespace {
 struct PhotoFlagUpdateResult {
   int64_t image_id = 0;
   using Columns    = duckorm::RowColumns<&PhotoFlagUpdateResult::image_id>;
+};
+
+struct PhotoMarkRow {
+  int64_t file_id;
+  int64_t image_id;
+  int32_t rating;
+  int32_t flag;
+  using Columns = duckorm::RowColumns<&PhotoMarkRow::file_id, &PhotoMarkRow::image_id,
+                                      &PhotoMarkRow::rating, &PhotoMarkRow::flag>;
 };
 
 }  // namespace
@@ -146,6 +156,53 @@ void ImageStore::SetPhotoFlag(image_id_t id, PhotoFlag flag) {
   query.sql_.append(" RETURNING id");
   if (!duckorm::query_one<PhotoFlagUpdateResult>(guard_.conn_, query)) {
     throw std::runtime_error("Cannot set the photo flag of a missing image");
+  }
+}
+
+auto ImageStore::ReadPhotoMarks(duckdb_connection& connection)
+    -> std::unordered_map<sl_element_id_t, StoredPhotoMarks> {
+  std::unordered_map<sl_element_id_t, StoredPhotoMarks> result;
+  for (const auto& row : duckorm::query<PhotoMarkRow>(
+           connection, {"SELECT f.file_id, i.id, i.rating, i.photo_flag "
+                        "FROM FileImage f JOIN Image i ON i.id = f.image_id",
+                        {}})) {
+    const auto flag = PhotoFlagFromCode(row.flag);
+    if (!flag || row.rating < 0 || row.rating > 5 || !std::in_range<sl_element_id_t>(row.file_id) ||
+        !std::in_range<image_id_t>(row.image_id)) {
+      throw std::runtime_error("Invalid stored Library photo marks");
+    }
+    result.emplace(static_cast<sl_element_id_t>(row.file_id),
+                   StoredPhotoMarks{static_cast<image_id_t>(row.image_id), row.rating, *flag});
+  }
+  return result;
+}
+
+void ImageStore::StagePhotoMarks(duckdb_connection&              connection,
+                                 std::span<const PhotoMarkWrite> marks) {
+  constexpr std::size_t chunk_size = duckorm::kMultiRowStatementRows;
+  for (std::size_t begin = 0; begin < marks.size(); begin += chunk_size) {
+    const auto  batch = marks.subspan(begin, std::min(chunk_size, marks.size() - begin));
+    std::string sql =
+        "UPDATE Image SET rating = COALESCE(v.rating, Image.rating), "
+        "photo_flag = COALESCE(v.flag, Image.photo_flag), "
+        "metadata = CASE WHEN v.rating IS NULL THEN Image.metadata ELSE "
+        "json_merge_patch(COALESCE(Image.metadata, '{}'::JSON), "
+        "json_object('Rating', v.rating)) END FROM (VALUES ";
+    for (std::size_t i = 0; i < batch.size(); ++i)
+      sql += i == 0 ? "(?::BIGINT, ?::INTEGER, ?::UTINYINT)"
+                    : ", (?::BIGINT, ?::INTEGER, ?::UTINYINT)";
+    sql += ") v(id, rating, flag) WHERE Image.id = v.id RETURNING Image.id";
+    duckorm::Statement statement(connection, sql);
+    idx_t              parameter = 1;
+    for (const auto& change : batch) {
+      statement.Bind(parameter++, static_cast<int64_t>(change.image_id));
+      statement.Bind(parameter++, std::optional<int64_t>(change.rating));
+      statement.Bind(parameter++, change.flag
+                                      ? std::optional<int64_t>(static_cast<int64_t>(*change.flag))
+                                      : std::nullopt);
+    }
+    const auto& updated = statement.Execute();
+    if (updated.RowCount() != batch.size()) throw std::runtime_error("A Library Image is missing");
   }
 }
 
