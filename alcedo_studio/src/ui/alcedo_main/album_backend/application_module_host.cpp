@@ -742,6 +742,14 @@ ApplicationModuleHost::ApplicationModuleHost(QObject* parent, LifecycleObserver 
   application_close_ = std::make_unique<ApplicationCloseCoordinator>(
       editor_session_.get(), workspace_router_.get(), project_.get(), this);
   RecordConstruction("ApplicationCloseCoordinator", application_close_.get());
+  lightroom_import_ = std::make_unique<LightroomCatalogImportController>(
+      *project_, *library_, *folders_, *background_tasks_, *interaction_policy_,
+      *application_close_, this);
+  RecordConstruction("LightroomCatalogImportController", lightroom_import_.get());
+  connect(import_export_.get(), &ImportExportHandler::ImportStateChanged, lightroom_import_.get(),
+          &LightroomCatalogImportController::StateChanged);
+  connect(import_export_.get(), &ImportExportHandler::ExportStateChanged, lightroom_import_.get(),
+          &LightroomCatalogImportController::StateChanged);
   library_mutations_ = std::make_unique<LibraryMutationOperations>(
       images_.get(), library_->selection(), folders_.get(), editor_session_.get(),
       workspace_router_.get(), this);
@@ -812,6 +820,9 @@ ApplicationModuleHost::ApplicationModuleHost(QObject* parent, LifecycleObserver 
   ProjectLifecycleHooks lifecycle_hooks;
   lifecycle_hooks.stack_command_busy = [stacks = photo_stacks_.get()] {
     return stacks && stacks->Busy();
+  };
+  lifecycle_hooks.lightroom_import_busy = [this] {
+    return lightroom_import_ && lightroom_import_->Busy();
   };
   lifecycle_hooks.project_switch_block_reason = [import_export = import_export_.get(),
                                                  stacks        = photo_stacks_.get()] {
@@ -1068,6 +1079,9 @@ void ApplicationModuleHost::ShutdownModules() {
     if (mount_scans_) {
       mount_scans_->Stop();
     }
+    if (lightroom_import_) {
+      lightroom_import_->Shutdown();
+    }
     // The runtime workspace is removed in the destructor, after ProjectModule closes the
     // project database (RemovePendingWorkspace).
     if (project_) {
@@ -1109,6 +1123,7 @@ ApplicationModuleHost::~ApplicationModuleHost() {
   };
   destroy(mount_scans_, "MountScanCoordinator");
   destroy(library_mutations_, "LibraryMutationOperations");
+  destroy(lightroom_import_, "LightroomCatalogImportController");
   destroy(application_close_, "ApplicationCloseCoordinator");
   destroy(project_launch_, "ProjectLaunchCoordinator");
   destroy(log_folder_, "LogFolderController");

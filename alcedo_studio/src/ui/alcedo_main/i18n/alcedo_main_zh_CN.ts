@@ -2110,6 +2110,14 @@ Alcedo 将改用 %1。</translation>
         <source>The project changed, so the folder was not imported.</source>
         <translation>项目已切换，因此未导入该文件夹。</translation>
     </message>
+    <message>
+        <source>Please wait for the Lightroom catalog operation to finish.</source>
+        <translation>请等待 Lightroom 目录操作完成。</translation>
+    </message>
+    <message>
+        <source>Save the Lightroom import or close the project with Discard before opening another project.</source>
+        <translation>请先保存 Lightroom 导入的更改，或关闭项目并选择放弃更改，再打开另一个项目。</translation>
+    </message>
 </context>
 <context>
     <name>AgentSessionCard</name>
@@ -2235,6 +2243,14 @@ Alcedo 将改用 %1。</translation>
     <message>
         <source>Supported images (%1)</source>
         <translation>支持的图像 (%1)</translation>
+    </message>
+    <message>
+        <source>Select Lightroom Catalog</source>
+        <translation>选择 Lightroom 目录</translation>
+    </message>
+    <message>
+        <source>Lightroom catalogs (*.lrcat)</source>
+        <translation>Lightroom 目录 (*.lrcat)</translation>
     </message>
 </context>
 <context>
@@ -7829,6 +7845,10 @@ Create a new layer above it and draw the Mask there?</source>
         <source>资</source>
         <translation>料</translation>
     </message>
+    <message>
+        <source>Please wait for the Lightroom catalog operation to finish.</source>
+        <translation>请等待 Lightroom 目录操作完成。</translation>
+    </message>
 </context>
 <context>
     <name>NikonHeRecoveryDialog</name>
@@ -8951,6 +8971,10 @@ CLIP / SigLIP 这类视觉语言模型会把图像和文字映射到同一语义
         <location line="+7"/>
         <source>Update available</source>
         <translation>有可用更新</translation>
+    </message>
+    <message>
+        <source>Import Lightroom Catalog…</source>
+        <translation>导入 Lightroom 目录…</translation>
     </message>
 </context>
 <context>
@@ -10854,5 +10878,314 @@ CLIP / SigLIP 这类视觉语言模型会把图像和文字映射到同一语义
     <message><source>Pick photo and advance</source><translation>选片并前进</translation></message>
     <message><source>Clear photo flag and advance</source><translation>清除旗标并前进</translation></message>
     <message><source>Mark photo for deletion and advance</source><translation>标记删除并前进</translation></message>
+</context>
+<context>
+    <name>LightroomCatalogImportDialog</name>
+    <message>
+        <source>Matched photos</source>
+        <translation>匹配的照片</translation>
+    </message>
+    <message>
+        <source>Unmatched photos</source>
+        <translation>未匹配的照片</translation>
+    </message>
+    <message>
+        <source>Star ratings</source>
+        <translation>星级评分</translation>
+    </message>
+    <message>
+        <source>Picks</source>
+        <translation>选中的照片</translation>
+    </message>
+    <message>
+        <source>Delete marks</source>
+        <translation>删除标记</translation>
+    </message>
+    <message>
+        <source>Existing ratings kept</source>
+        <translation>保留的现有评分</translation>
+    </message>
+    <message>
+        <source>Existing flags kept</source>
+        <translation>保留的现有标记</translation>
+    </message>
+    <message>
+        <source>Ambiguous paths</source>
+        <translation>存在歧义的路径</translation>
+    </message>
+    <message>
+        <source>Collections</source>
+        <translation>收藏集</translation>
+    </message>
+    <message>
+        <source>Collection sets</source>
+        <translation>收藏集组</translation>
+    </message>
+    <message>
+        <source>Collection links</source>
+        <translation>收藏集中的照片链接</translation>
+    </message>
+    <message>
+        <source>Folder stacks</source>
+        <translation>文件夹堆叠</translation>
+    </message>
+    <message>
+        <source>Collection stacks</source>
+        <translation>收藏集堆叠</translation>
+    </message>
+    <message>
+        <source>Partial folder stacks</source>
+        <translation>仅匹配部分成员的文件夹堆叠</translation>
+    </message>
+    <message>
+        <source>Skipped stacks</source>
+        <translation>跳过的堆叠</translation>
+    </message>
+    <message>
+        <source>Existing stacks reused</source>
+        <translation>复用的现有堆叠</translation>
+    </message>
+    <message>
+        <source>Reading Lightroom catalog…</source>
+        <translation>正在读取 Lightroom 目录…</translation>
+    </message>
+    <message>
+        <source>Importing Lightroom catalog…</source>
+        <translation>正在导入 Lightroom 目录…</translation>
+    </message>
+    <message>
+        <source>Lightroom import complete</source>
+        <translation>Lightroom 导入完成</translation>
+    </message>
+    <message>
+        <source>Could not read the Lightroom catalog</source>
+        <translation>无法读取 Lightroom 目录</translation>
+    </message>
+    <message>
+        <source>Lightroom import failed</source>
+        <translation>Lightroom 导入失败</translation>
+    </message>
+    <message>
+        <source>Review Lightroom import</source>
+        <translation>检查 Lightroom 导入内容</translation>
+    </message>
+    <message>
+        <source>Catalog: %1</source>
+        <translation>目录：%1</translation>
+    </message>
+    <message>
+        <source>Project: %1</source>
+        <translation>项目：%1</translation>
+    </message>
+    <message>
+        <source>A first import can fill unrated and unflagged photos, including values previously cleared in Alcedo.</source>
+        <translation>首次导入可为未评分或未标记的照片补充相应信息，包括之前在 Alcedo 中清除的评分或标记。</translation>
+    </message>
+    <message>
+        <source>The project changed. Review the updated counts before importing.</source>
+        <translation>项目已更改。请检查更新后的数量，再执行导入。</translation>
+    </message>
+    <message>
+        <source>There are no changes to import.</source>
+        <translation>没有可导入的更改。</translation>
+    </message>
+    <message>
+        <source>Use Save Project to keep these changes in the project file.</source>
+        <translation>使用「保存项目」将这些更改写入项目文件。</translation>
+    </message>
+    <message>
+        <source>The import was rolled back. You can review the catalog again.</source>
+        <translation>导入已回滚。你可以重新检查目录。</translation>
+    </message>
+    <message>
+        <source>Hide details</source>
+        <translation>隐藏详细信息</translation>
+    </message>
+    <message>
+        <source>Show details (%1)</source>
+        <translation>显示详细信息（%1）</translation>
+    </message>
+    <message>
+        <source>%1 %2, photo %3: %4</source>
+        <translation>%1 %2，照片 %3：%4</translation>
+    </message>
+    <message>
+        <source>%1 %2: %3</source>
+        <translation>%1 %2：%3</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>取消</translation>
+    </message>
+    <message>
+        <source>Close</source>
+        <translation>关闭</translation>
+    </message>
+    <message>
+        <source>Choose Catalog</source>
+        <translation>选择目录</translation>
+    </message>
+    <message>
+        <source>Review Again</source>
+        <translation>重新检查</translation>
+    </message>
+    <message>
+        <source>Show Collections</source>
+        <translation>显示收藏集</translation>
+    </message>
+    <message>
+        <source>Import</source>
+        <translation>导入</translation>
+    </message>
+</context>
+<context>
+    <name>alcedo::ui::LightroomCatalogImportController</name>
+    <message>
+        <source>Reading Lightroom catalog…</source>
+        <translation>正在读取 Lightroom 目录…</translation>
+    </message>
+    <message>
+        <source>Importing Lightroom catalog…</source>
+        <translation>正在导入 Lightroom 目录…</translation>
+    </message>
+    <message>
+        <source>Unknown Lightroom import error.</source>
+        <translation>Lightroom 导入发生未知错误。</translation>
+    </message>
+    <message>
+        <source>Photo</source>
+        <translation>照片</translation>
+    </message>
+    <message>
+        <source>Collection</source>
+        <translation>收藏集</translation>
+    </message>
+    <message>
+        <source>Folder stack</source>
+        <translation>文件夹堆叠</translation>
+    </message>
+    <message>
+        <source>Collection stack</source>
+        <translation>收藏集堆叠</translation>
+    </message>
+</context>
+<context>
+    <name>LightroomCatalogImportOmissions</name>
+    <message>
+        <source>Invalid photo or master identity</source>
+        <translation>照片或原始照片的标识无效</translation>
+    </message>
+    <message>
+        <source>Lightroom virtual copy</source>
+        <translation>Lightroom 虚拟副本</translation>
+    </message>
+    <message>
+        <source>Missing or invalid Lightroom original path</source>
+        <translation>Lightroom 原始文件路径缺失或无效</translation>
+    </message>
+    <message>
+        <source>Invalid Lightroom rating or flag</source>
+        <translation>Lightroom 评分或标记无效</translation>
+    </message>
+    <message>
+        <source>Invalid Lightroom collection identity, name, or parent</source>
+        <translation>Lightroom 收藏集的标识、名称或上级无效</translation>
+    </message>
+    <message>
+        <source>Lightroom collection type is outside the import scope</source>
+        <translation>此类型的 Lightroom 收藏集不在导入范围内</translation>
+    </message>
+    <message>
+        <source>Missing, invalid, or cyclic Lightroom collection parent</source>
+        <translation>Lightroom 收藏集的上级缺失、无效或存在循环引用</translation>
+    </message>
+    <message>
+        <source>Invalid Lightroom collection member IDs</source>
+        <translation>Lightroom 收藏集的成员标识无效</translation>
+    </message>
+    <message>
+        <source>Lightroom collection membership has no collection</source>
+        <translation>Lightroom 收藏集成员没有所属收藏集</translation>
+    </message>
+    <message>
+        <source>Unexpected Lightroom collection membership</source>
+        <translation>Lightroom 收藏集包含异常成员</translation>
+    </message>
+    <message>
+        <source>Missing or invalid Lightroom stack ID</source>
+        <translation>Lightroom 堆叠标识缺失或无效</translation>
+    </message>
+    <message>
+        <source>Invalid or duplicate Lightroom stack member or position</source>
+        <translation>Lightroom 堆叠的成员或位置无效或重复</translation>
+    </message>
+    <message>
+        <source>Invalid Lightroom stack header, cover, or member list</source>
+        <translation>Lightroom 堆叠的基本信息、封面或成员列表无效</translation>
+    </message>
+    <message>
+        <source>Stack members must belong to the same regular collection</source>
+        <translation>堆叠成员必须属于同一个常规收藏集</translation>
+    </message>
+    <message>
+        <source>Lightroom stack members have no stack header</source>
+        <translation>Lightroom 堆叠成员缺少对应的堆叠记录</translation>
+    </message>
+    <message>
+        <source>No Alcedo original has this path</source>
+        <translation>Alcedo 中没有此路径的原始文件</translation>
+    </message>
+    <message>
+        <source>More than one Lightroom original claims this path</source>
+        <translation>此路径对应多个 Lightroom 原始文件</translation>
+    </message>
+    <message>
+        <source>More than one Alcedo File claims this path</source>
+        <translation>此路径对应多个 Alcedo 文件</translation>
+    </message>
+    <message>
+        <source>Invalid Lightroom photo</source>
+        <translation>Lightroom 照片无效</translation>
+    </message>
+    <message>
+        <source>Lightroom photo is missing</source>
+        <translation>找不到 Lightroom 照片</translation>
+    </message>
+    <message>
+        <source>Matched original</source>
+        <translation>已匹配原始文件</translation>
+    </message>
+    <message>
+        <source>Alcedo Image is pending deletion</source>
+        <translation>Alcedo 图像待删除</translation>
+    </message>
+    <message>
+        <source>Previously imported Collection was deleted</source>
+        <translation>之前导入的收藏集已删除</translation>
+    </message>
+    <message>
+        <source>Destination Collection parent is unavailable</source>
+        <translation>目标收藏集的上级不可用</translation>
+    </message>
+    <message>
+        <source>Invalid Collection name</source>
+        <translation>收藏集名称无效</translation>
+    </message>
+    <message>
+        <source>Lightroom original appears in several stacks in this scope</source>
+        <translation>同一范围内的多个堆叠包含同一个 Lightroom 原始文件</translation>
+    </message>
+    <message>
+        <source>Fewer than two stack members match</source>
+        <translation>匹配的堆叠成员少于两个</translation>
+    </message>
+    <message>
+        <source>Collection stack requires all members and its cover to be linked</source>
+        <translation>收藏集堆叠要求其全部成员与封面均已链接</translation>
+    </message>
+    <message>
+        <source>Overlaps an existing Alcedo stack in this scope</source>
+        <translation>与此范围内的现有 Alcedo 堆叠有共同成员</translation>
+    </message>
 </context>
 </TS>

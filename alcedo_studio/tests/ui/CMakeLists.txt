@@ -578,6 +578,10 @@ alcedo_register_test_target(AlbumBackendRatingTest ui)
 def_ui_test(AlbumBackendLibraryMarksTest album_backend_library_marks_test.cpp)
 alcedo_register_test_target(AlbumBackendLibraryMarksTest ui)
 
+def_ui_test(LightroomCatalogImportControllerTest lightroom_catalog_import_controller_test.cpp)
+target_link_libraries(LightroomCatalogImportControllerTest PRIVATE SQLite3::SQLite3)
+alcedo_register_test_target(LightroomCatalogImportControllerTest ui)
+
 def_ui_test(AlbumBackendThumbnailTest album_backend_thumbnail_test.cpp)
 # display_destination_test_support.hpp builds the P3 test profile with LittleCMS.
 target_link_libraries(AlbumBackendThumbnailTest PRIVATE lcms2::lcms2)

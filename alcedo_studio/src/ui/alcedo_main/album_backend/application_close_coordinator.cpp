@@ -52,7 +52,8 @@ void ApplicationCloseCoordinator::BindMountScans(MountScanCoordinator* mount_sca
 }
 
 bool ApplicationCloseCoordinator::CloseNeedsConfirmation() const {
-  if ((project_ && (project_->HasUnsavedStackChanges() || project_->StackCommandBusy())) ||
+  if ((project_ && (project_->HasUnsavedProjectChanges() || project_->StackCommandBusy() ||
+                    project_->LightroomImportBusy())) ||
       waiting()) {
     return true;
   }
@@ -74,6 +75,10 @@ void ApplicationCloseCoordinator::BeginSave() {
   if (waiting()) {
     return;
   }
+  if (project_ && project_->LightroomImportBusy()) {
+    emit ApplicationCloseAborted(project_->ProjectCloseBlockReason());
+    return;
+  }
   if (project_ && project_->StackCommandBusy()) {
     emit ApplicationCloseAborted(tr("A photo stack command is running."));
     return;
@@ -92,6 +97,10 @@ void ApplicationCloseCoordinator::BeginSave() {
 
 void ApplicationCloseCoordinator::BeginDiscard() {
   if (waiting()) {
+    return;
+  }
+  if (project_ && project_->LightroomImportBusy()) {
+    emit ApplicationCloseAborted(project_->ProjectCloseBlockReason());
     return;
   }
   if (project_ && project_->StackCommandBusy()) {
@@ -178,6 +187,10 @@ void ApplicationCloseCoordinator::EvaluateEditorClose() {
   if (!waiting()) {
     return;
   }
+  if (project_ && project_->LightroomImportBusy()) {
+    Abort(project_->ProjectCloseBlockReason());
+    return;
+  }
   if (editor_session_ == nullptr) {
     Finish();
     return;
@@ -212,9 +225,9 @@ void ApplicationCloseCoordinator::Finish() {
       return;
     }
   }
-  if (mode_ == Mode::kApplicationExit && project_ && project_->HasUnsavedStackChanges()) {
+  if (mode_ == Mode::kApplicationExit && project_ && project_->HasUnsavedProjectChanges()) {
     const bool persisted =
-        application_save_ ? project_->RetryStackSave() : project_->DiscardUnsavedProject();
+        application_save_ ? project_->SavePendingProjectChanges() : project_->DiscardUnsavedProject();
     if (!persisted) {
       Abort(project_->StackSaveError().isEmpty() ? project_->ServiceMessage()
                                                  : project_->StackSaveError());

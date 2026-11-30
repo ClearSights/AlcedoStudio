@@ -16,7 +16,7 @@ Popup {
     property var host: null
     property Item blurSource: null
     property bool busy: false
-    property bool pendingStackSave: false
+    property bool pendingProjectSave: false
     property string stackSaveError: ""
 
     signal saveRequested()
@@ -85,7 +85,7 @@ Popup {
             objectName: "editorCloseConfirmTitle"
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
-            text: root.pendingStackSave ? qsTr("Unsaved Project Changes") : qsTr("Unsaved Edits")
+            text: root.pendingProjectSave ? qsTr("Unsaved Project Changes") : qsTr("Unsaved Edits")
             font.family: root.theme ? root.theme.headlineFontFamily : appTheme.headlineFontFamily
             font.pixelSize: appTheme.fontSizeSection
             font.weight: appTheme.fontWeightHeading
@@ -98,7 +98,7 @@ Popup {
             wrapMode: Text.WordWrap
             text: root.busy
                   ? qsTr("Saving current edits…")
-                  : root.pendingStackSave
+                  : root.pendingProjectSave
                     ? qsTr("Save the project before quitting, or discard all changes since the last project save.")
                     : qsTr("Save edits for the current image before quitting, or discard them.")
             color: root.theme ? root.theme.colTextMuted : appTheme.textMutedColor
@@ -109,7 +109,7 @@ Popup {
         AlertBadge {
             objectName: "editorCloseStackSaveError"
             Layout.fillWidth: true
-            text: root.pendingStackSave ? root.stackSaveError : ""
+            text: root.pendingProjectSave ? root.stackSaveError : ""
         }
 
         RowLayout {
@@ -155,7 +155,7 @@ Popup {
 
             DialogActionButton {
                 objectName: "editorCloseSaveButton"
-                text: root.pendingStackSave ? qsTr("Retry Save") : qsTr("Save")
+                text: root.stackSaveError.length > 0 ? qsTr("Retry Save") : qsTr("Save")
                 kind: "accent"
                 enabled: !root.busy
                 buttonWidth: appTheme.spaceXl * 4

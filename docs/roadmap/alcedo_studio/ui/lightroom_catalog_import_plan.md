@@ -1,7 +1,7 @@
 # Import Lightroom Classic Catalog
 
 - Date — 2026-11-29
-- Status — Phases 1–4 complete on Windows. Phase 5 is planned.
+- Status — Phases 1–5 complete on Windows.
 - Branch — `feature/lightroom-catalog-import`, created from `feature/photo-pick-flag` at `d08e258e2`
 
 ## Product decisions
@@ -628,7 +628,102 @@ Build `alcedo_main` and run `LightroomCatalogImportControllerTest`. Verify
 `WriteFailureReturnsErrorAndClearsActiveTask`. Check menu, keyboard, and dialog layout manually
 in the application. Record manual confirmation separately from controller evidence.
 
-Completion record — pending.
+#### Phase 5 completion record (2026-11-29)
+
+Implementation is based on `266a96074` on `feature/lightroom-catalog-import`.
+
+- `TopToolbar.qml` opens the native single-file picker through `AppDialogs.qml`. The modal
+  review keeps the source and project names visible, shows the proposed counts and expandable
+  omission details, and returns keyboard focus to File when dismissed.
+- `LightroomCatalogImportController` owns the review and runs one inspection or write at a time.
+  Both display in the background task registry. A confirmed write holds the existing project
+  and Library interaction locks until the GUI receives its completion. The project lifecycle
+  refuses save, close, and replacement during either operation. Application shutdown joins
+  the worker and processes its completion before project persistence.
+- The result uses the committed counts. It refreshes the Collection tree and current Library
+  view in place. Show Collections selects the new group by its saved folder ID after the tree
+  loads. Other result actions leave the current Library selection in place.
+- A committed import marks the working project as changed. Save Project packs the result and
+  clears the pending flag. The application close confirmation uses the same save path. An
+  automatic save completion from another feature cannot clear the pending Lightroom flag.
+
+**Success call chain**
+
+```text
+File menu → native picker → LightroomCatalogImportController::Inspect → project import service
+  → review dialog → Apply → project transaction → mark project as changed → Library refresh
+  → result dialog → Save Project → packed project
+```
+
+**Failure call chains**
+
+```text
+Read failure → finish background task → show the diagnostic → choose another catalog
+Changed destination → finish write task → show the revised review → require confirmation
+Write failure → rollback → finish background task → show the diagnostic → inspect again
+```
+
+**Windows desktop verification**
+
+- The GUI test host loaded the production QML with a disposable copy of `Photos.alcd`.
+  File opened the native catalog picker with its `*.lrcat` filter. The review showed
+  9,407 matched photos, nine unmatched, and 30 details. Expand details kept Cancel and
+  Import visible.
+- Applying the reviewed changes displayed a running background task. The committed result
+  showed 6,811 new ratings, 1,736 Picks, 89 Delete marks, four Collections, and 666 links.
+  Show Collections opened the catalog group with its four child Collections. Save Project
+  packed the disposable copy.
+- A read of the saved database found 819 folder stacks and seven Collection stacks. Three of
+  the Collection stacks shared members with a folder stack and kept a different cover.
+  Every original nonzero rating stayed the same. The photo count stayed at 9,677 from
+  review through save. A mounted folder scan had already added 120 photos to the copy before
+  catalog inspection.
+- Reopening the saved copy showed all four Collections and the stored photo marks. A repeat
+  review showed no changes and disabled Import. Escape dismissed the review with the same
+  Collection selected and returned keyboard focus to File.
+- The final review focused its heading after the picker closed. Tab moved through Details,
+  Cancel, and enabled Import in order. Space opened the details. The controls stayed visible
+  with details expanded at 1,200 × 760. The application's minimum-size layout was untested.
+- The original project kept its before-test SHA-256. The catalog kept its SHA-256 across
+  the repeat and keyboard checks. The importer opens it using SQLite's read-only mode.
+
+**Automated verification**
+
+- All five controller cases passed. They cover cancellation, committed result counts and
+  changed-project state, preservation of the current Library selection, save and close
+  restrictions during a write, write failure and task completion, changed review, and an
+  invalid catalog followed by a valid selection.
+- The initial targeted run passed 31 of 32 cases. The lifecycle test reproduced an existing
+  LUT and preset teardown-order failure. The rerun passed all 31 selected cases with that
+  case excluded. [GitHub issue #1172](https://github.com/zidage/AlcedoStudio/issues/1172)
+- The Qt build compiled the English and Simplified Chinese catalogs. Inspection of the
+  generated Chinese catalog verified the localized menu command, picker filter, review
+  heading, omission reason, and task title.
+- The application host and Main edit only composition and lifecycle wiring. The new
+  controller owns the import stages and worker. The separate QML dialog owns its layout
+  and focus order.
+
+```powershell
+$phaseTemp = Join-Path $PWD 'build/tmp/lightroom_phase5'
+[void][IO.Directory]::CreateDirectory((Join-Path $phaseTemp 'compiler'))
+$env:VCVARS_USER_VERSION = '14.44.35207'
+$env:TEMP = Join-Path $phaseTemp 'compiler'
+$env:TMP = $env:TEMP
+$env:Path = "$(Join-Path $PWD 'vcpkg/installed/x64-windows/bin');$env:Path"
+$phaseTests = @(
+  'LightroomCatalogImportControllerTest', 'LightroomCatalogImportTest',
+  'ApplicationCloseCoordinatorTest', 'ApplicationModuleHostLifecycleTest',
+  'AlbumBackendLibraryMarksTest'
+)
+cmd /c scripts\msvc_env.cmd --build --preset win_release --parallel 4 --target alcedo_main alcedo_studio_test_host $phaseTests
+$env:TEMP = $phaseTemp
+$env:TMP = $env:TEMP
+$env:QT_QPA_PLATFORM = 'offscreen'
+ctest --test-dir build/release/alcedo_studio/tests/ui -j 1 --output-on-failure -R '^LightroomCatalogImportControllerTest\.'
+ctest --test-dir build/release -j 1 --output-on-failure -R ('^(' + ($phaseTests -join '|') + ')\.') -E 'ApplicationModuleHostConstructsAndDestroysModulesInDependencyOrder'
+```
+
+The full suite and macOS were outside this run.
 
 ## Verification commands
 

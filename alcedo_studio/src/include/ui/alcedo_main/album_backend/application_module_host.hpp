@@ -56,6 +56,7 @@ class QQmlEngine;
 #include "ui/alcedo_main/album_backend/mount_scan_coordinator.hpp"
 #include "ui/alcedo_main/album_backend/nikon_he_recovery_controller.hpp"
 #include "ui/alcedo_main/album_backend/photo_stack_controller.hpp"
+#include "ui/alcedo_main/album_backend/lightroom_catalog_import_controller.hpp"
 #include "ui/alcedo_main/album_backend/preset_controller.hpp"
 #include "ui/alcedo_main/album_backend/preset_preview_controller.hpp"
 #include "ui/alcedo_main/album_backend/project_launch_coordinator.hpp"
@@ -77,6 +78,7 @@ class ApplicationModuleHost final : public QObject {
   Q_PROPERTY(LibraryModule* library READ library CONSTANT)
   Q_PROPERTY(LibraryDisplayModel* libraryDisplayModel READ library_display CONSTANT)
   Q_PROPERTY(PhotoStackController* photoStacks READ photo_stacks CONSTANT)
+  Q_PROPERTY(LightroomCatalogImportController* lightroomImport READ lightroom_import CONSTANT)
   Q_PROPERTY(FolderController* folders READ folders CONSTANT)
   Q_PROPERTY(ImageController* images READ images CONSTANT)
   Q_PROPERTY(StatsEngine* stats READ stats CONSTANT)
@@ -177,6 +179,9 @@ class ApplicationModuleHost final : public QObject {
   [[nodiscard]] auto project() const -> const ProjectModule* { return project_.get(); }
   /// C++ command owner; QML stack controls remain unavailable until all layouts are complete.
   [[nodiscard]] auto photo_stacks() -> PhotoStackController* { return photo_stacks_.get(); }
+  [[nodiscard]] auto lightroom_import() -> LightroomCatalogImportController* {
+    return lightroom_import_.get();
+  }
   [[nodiscard]] auto library() -> LibraryModule* { return library_.get(); }
   [[nodiscard]] auto library() const -> const LibraryModule* { return library_.get(); }
   /// The library-owned display model, registered once for all layouts.
@@ -358,6 +363,7 @@ class ApplicationModuleHost final : public QObject {
   std::unique_ptr<LogFolderController>                 log_folder_;
   std::unique_ptr<ProjectLaunchCoordinator>            project_launch_;
   std::unique_ptr<ApplicationCloseCoordinator>         application_close_;
+  std::unique_ptr<LightroomCatalogImportController>    lightroom_import_;
   std::unique_ptr<LibraryMutationOperations>           library_mutations_;
   // Holds the mount service and the import service of the project while a scan runs, so it
   // stops before the project closes and is destroyed before the modules above.

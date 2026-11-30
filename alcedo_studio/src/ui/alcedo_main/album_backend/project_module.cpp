@@ -646,6 +646,9 @@ bool ProjectModule::PreviewProject(const QString& projectUrlOrPath) {
 bool ProjectModule::EnterLoadedProject() { return handler_.RequestEnterLoadedProject(); }
 
 auto ProjectModule::ProjectCloseBlockReason() const -> QString {
+  if (LightroomImportBusy()) {
+    return PL_TEXT("Please wait for the Lightroom catalog operation to finish.").Render();
+  }
   if (handler_.project_loading()) {
     return PL_TEXT("Please wait until project loading finishes.").Render();
   }
@@ -687,6 +690,7 @@ bool ProjectModule::CloseProject(bool persist) {
   }
   handler_.CloseProject();
   SetStackSaveState(false);
+  ClearLightroomImportUnsaved();
   welcome_project_path_.clear();
   preview_error_message_.clear();
   SetServiceState(false, PL_TEXT("Project closed."));
@@ -794,16 +798,38 @@ bool ProjectModule::StackCommandBusy() const {
   return lifecycle_hooks_.stack_command_busy && lifecycle_hooks_.stack_command_busy();
 }
 
+bool ProjectModule::LightroomImportBusy() const {
+  return lifecycle_hooks_.lightroom_import_busy && lifecycle_hooks_.lightroom_import_busy();
+}
+
+void ProjectModule::MarkLightroomImportUnsaved() {
+  if (unsaved_lightroom_import_) return;
+  unsaved_lightroom_import_ = true;
+  emit UnsavedProjectChangesChanged();
+}
+
+void ProjectModule::ClearLightroomImportUnsaved() {
+  if (!unsaved_lightroom_import_) return;
+  unsaved_lightroom_import_ = false;
+  emit UnsavedProjectChangesChanged();
+}
+
+bool ProjectModule::SavePendingProjectChanges() {
+  return unsaved_lightroom_import_ ? SaveProject() : RetryStackSave();
+}
+
 void ProjectModule::SetStackSaveState(bool pending, const QString& diagnostic) {
   if (pending == unsaved_stack_changes_ && diagnostic == stack_save_error_) return;
   unsaved_stack_changes_ = pending;
   stack_save_error_      = pending ? diagnostic : QString{};
   emit StackSaveStateChanged();
   emit stackSaveStateChanged();
+  emit UnsavedProjectChangesChanged();
 }
 
 bool ProjectModule::RetryStackSave() {
-  if (StackCommandBusy() || handler_.project_loading() || !handler_.project()) return false;
+  if (LightroomImportBusy() || StackCommandBusy() || handler_.project_loading() ||
+      !handler_.project()) return false;
   QString error;
   if (!handler_.MakeSaveAndPackageJob()(&error)) {
     SetStackSaveState(true, error);
@@ -820,10 +846,14 @@ void ProjectModule::NoteProjectSaved() {
 }
 
 bool ProjectModule::DiscardUnsavedProject() {
-  return !HasUnsavedStackChanges() || CloseProject(false);
+  return !HasUnsavedProjectChanges() || CloseProject(false);
 }
 
 bool ProjectModule::SaveProject() {
+  if (LightroomImportBusy()) {
+    SetServiceMessageForCurrentProject(PL_TEXT("Please wait for the Lightroom catalog operation to finish."));
+    return false;
+  }
   if (StackCommandBusy()) {
     SetServiceMessageForCurrentProject(PL_TEXT("A photo stack command is running."));
     return false;
@@ -875,6 +905,7 @@ bool ProjectModule::SaveProject() {
                                                : PL_TEXT("Project saved and packed."),
                100, false);
   SetStackSaveState(false);
+  ClearLightroomImportUnsaved();
   ScheduleIdleTaskStateReset(1200);
   return true;
 }
@@ -937,6 +968,10 @@ void ProjectModule::ClearProjectUiState() {
 }
 
 auto ProjectModule::ProjectSwitchBlockReason() const -> QString {
+  if (LightroomImportBusy())
+    return PL_TEXT("Please wait for the Lightroom catalog operation to finish.").Render();
+  if (unsaved_lightroom_import_)
+    return PL_TEXT("Save the Lightroom import or close the project with Discard before opening another project.").Render();
   if (HasUnsavedStackChanges())
     return PL_TEXT(
                "Save pending photo stack changes or explicitly close the project with Discard "

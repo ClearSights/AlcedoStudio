@@ -34,6 +34,8 @@ struct ProjectLifecycleHooks {
   std::function<void()>               finalize_editor_session;
   /// True until a stack command and its save completion have reached the GUI thread.
   std::function<bool()>               stack_command_busy;
+  /// True until catalog inspection or import completion reaches the GUI thread.
+  std::function<bool()>               lightroom_import_busy;
   /// True while the editor session has an image or runs a close or a persist.
   std::function<bool()>               editor_session_busy;
   std::function<void()>               clear_project_ui_state;
@@ -59,6 +61,7 @@ struct ProjectLifecycleHooks {
 class ProjectModule final : public QObject, public IUiStatusSink {
   Q_OBJECT
   Q_PROPERTY(bool hasUnsavedStackChanges READ HasUnsavedStackChanges NOTIFY StackSaveStateChanged)
+  Q_PROPERTY(bool hasUnsavedProjectChanges READ HasUnsavedProjectChanges NOTIFY UnsavedProjectChangesChanged)
   Q_PROPERTY(QString stackSaveError READ StackSaveError NOTIFY StackSaveStateChanged)
   Q_PROPERTY(bool serviceReady READ ServiceReady NOTIFY ServiceStateChanged)
   Q_PROPERTY(QString serviceMessage READ ServiceMessage NOTIFY ServiceStateChanged)
@@ -156,6 +159,15 @@ class ProjectModule final : public QObject, public IUiStatusSink {
   /// GUI-thread retry of persistence only. Refuses during a stack command; failure keeps pending.
   Q_INVOKABLE bool      RetryStackSave();
   [[nodiscard]] bool    HasUnsavedStackChanges() const { return unsaved_stack_changes_; }
+  /// Changes tracked for the application's Save or Discard confirmation.
+  [[nodiscard]] bool    HasUnsavedProjectChanges() const {
+    return unsaved_stack_changes_ || unsaved_lightroom_import_;
+  }
+  [[nodiscard]] bool    LightroomImportBusy() const;
+  /// The working database has committed. Keep the import pending until Save Project succeeds.
+  void                  MarkLightroomImportUnsaved();
+  /// Saves pending catalog changes or retries the existing stack package save.
+  bool                  SavePendingProjectChanges();
   [[nodiscard]] QString StackSaveError() const { return stack_save_error_; }
   [[nodiscard]] bool    StackCommandBusy() const;
   /// Consume a committed command outcome, or a successful project save. GUI thread only.
@@ -212,6 +224,7 @@ class ProjectModule final : public QObject, public IUiStatusSink {
 
  signals:
   void StackSaveStateChanged();
+  void UnsavedProjectChangesChanged();
   void stackSaveStateChanged();
   void ServiceStateChanged();
   void RecentProjectsChanged();
@@ -225,6 +238,7 @@ class ProjectModule final : public QObject, public IUiStatusSink {
   void WelcomeProjectChanged();
 
  private:
+  void           ClearLightroomImportUnsaved();
   void           StartOpenClPreparationIfNeeded();
   void           SetAcceleratorPreparationState(bool preparing, const i18n::LocalizedText& status);
   void           RebuildAcceleratorOptions();
@@ -241,6 +255,7 @@ class ProjectModule final : public QObject, public IUiStatusSink {
 
   ProjectHandler handler_;
   bool           unsaved_stack_changes_ = false;
+  bool           unsaved_lightroom_import_ = false;
   QString        stack_save_error_;
 
   ProjectLifecycleHooks        lifecycle_hooks_{};
