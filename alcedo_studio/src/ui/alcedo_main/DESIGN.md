@@ -159,6 +159,9 @@ explicitly approved stroke width, but it must not redesign the approved path
 geometry. The pipeline icon added on 2026-09-17 is user-provided and approved.
 The Compare page icon `panel_icons/compare.svg` (Tabler `columns-2`, stroke
 width normalized to 1.5) was approved by the user on 2026-10-01.
+The Project Maintenance icon `panel_icons/database-cog.svg` (Tabler `database-cog`,
+white source stroke normalized to 1.5) was approved by the user on 2026-11-09.
+Its path geometry is unchanged; its source URL and MIT license are recorded in the asset.
 
 ### Text truncation policy
 
@@ -1235,6 +1238,43 @@ the detail is the raw error text in full.
 | `viewportAlertSecondaryTextColor` | `textColor` at 170/255 | Icon, message, Show Details, Copy |
 | `viewportAlertDetailFillColor` | black at 97/255 | Detail well |
 
+### Backend error dialog
+
+An error record with the backend scope (#1299) opens `BackendErrorDialog.qml`
+from `AppDialogs.qml`: a modal popup over the blurred window. ErrorRecordService
+shows one dialog for each category in a session. The dialog blocks the
+application (#1300): it has no Close.
+
+| Part | Tokens |
+| --- | --- |
+| Popup | `viewportAlertWidth` + 2 x `spaceLg` wide, at most the window width less 2 x `spaceLg`; `spaceLg` padding; `bgPanelColor`, `panelRadius`; the modal layer blurs `blurSource` and dims with `overlayColor` |
+| Title | One translated sentence that names the condition: `headlineFontFamily`, `fontSizeHeadline`, `fontWeightHeading`, `textColor`, wraps |
+| Show Details | As the viewport render alert; `spaceMd` above |
+| Detail | The detail well of the viewport render alert without its Copy icon |
+| Buttons | `DialogActionButton`, `viewportAlertButtonHeight`, `controlRadiusSmall`, `fontSizeBody`, at the right, in this order; `spaceLg` above |
+| Copy Details | `normal`; reads "Copied" for `viewportAlertCopiedMs` |
+| Retry | `normal`; only for a record with a possible retry; closes the dialog, and the category can show again |
+| Quit | `normal`; `light` when the session has no other backend; closes the main window through its close check; not for a start record |
+| Use <backend> and Restart | `light`, the main action; only for a session on Vulkan with a fallback backend (`appModules.backendStart.otherBackendName`); writes the Vulkan start override, closes the main window through its close check, and starts the application again; not for a start record |
+| Try Vulkan Again | `normal`; only for a start record (`backendErrorAtStart`); removes the Vulkan start override, closes the main window through its close check, and starts the application again |
+| Continue | `light`, the main action; only for a start record; closes the dialog, and the session goes on on the fallback backend |
+
+A start record is a record that the start reports after it chose the fallback
+backend instead of Vulkan (`IsStartFallbackCategory`): `start_check_failed`
+(#1302) and `previous_session_crashed` (#1303). The session of such a record
+runs, so the dialog has Continue in place of Quit.
+
+Settings > Acceleration shows a stored Vulkan start override as one row under
+the backend list: "Vulkan", the title of the error category that wrote it, and
+a `normal` Try Vulkan Again button (36 px high). After Try Vulkan Again the row
+goes away and the restart line of the backend list shows.
+
+An error record of the function scope that no task entry shows reaches the user
+as the error notice: `NotificationSnackbar.showError` puts the message in an
+`AlertBadge` inside the snackbar. A record of the photo scope shows on the
+photo: the thumbnail error state, or a `ViewportRenderAlert` in the editor with
+the title of the record and its detail.
+
 ### Viewport render progress
 
 A render of the open photo that reads the RAW file or runs the AI Denoise model
@@ -1771,6 +1811,7 @@ acknowledgements and components of README.md "Acknowledgments": the subject on o
 | `AlcedoScrollBar.qml` | Shared vertical scroll bar (#1028): the bar of the Inspector pages, the Basic style bar (6 px round thumb, shown while the view moves or the bar is hovered or dragged, then fades out). It names the Basic style, so a file that imports the Material controls still gets the thin bar. The Collections tree, the Library grid, the grouped view, and the folder section use it. Give it its own column or a z above an input layer that covers the view, so it takes its own drags |
 | `LoadingSpinner.qml` | Busy mark: a 270 degree arc (muted text color, round caps) turned by a GUI-thread RotationAnimation (900 ms per turn; still under `reduceMotion`). Use it instead of the Material `BusyIndicator`, whose render-thread animator requests a render-only frame on every vsync and halves the GUI frame rate while it runs. The editor render marks use it |
 | `ThemedProgressBar.qml` | Shared determinate / indeterminate progress track (Background Tasks, Export, Settings tiles); detail text in Manrope with tabular figures |
+| `ImportProgressRing.qml` | Counted import/removal work; rotates a waiting arc during stages without measurable entry progress. Project Maintenance reuses it with the working-task color and stops rotation under reduced motion |
 | `BentoTile.qml` | Settings bento surface (radius 14, `cardSurfaceColor`, `cardBorderColor`, 22 px padding) |
 | `CountTile.qml` | Bento tile with one large count; optional short form for large counts with the exact count below |
 | `SplitBar.qml` / `LegendItem.qml` | Two-part count bar and its legend entries (swatch, name, grouped count) |
@@ -1818,3 +1859,22 @@ framework-provided selection items as well as Alcedo-painted chrome. Existing
 accent tokens do not count as an exception to these acceptance checks.
 
 DPR coverage: inspect icon optical/source sizing at logical 1.0, 1.5, and 2.0.
+
+### Project Maintenance review and removal (2026-11-09)
+
+The Collections launcher shares the Search and Background Tasks delegate: compact hit height,
+compact optical/source sizes, `spaceSm` icon-to-label gap, and vertically centered title text.
+The approved database-cog icon is used by the sole launcher in the project/library sidebar.
+
+The review dialog uses one aligned title/X row, a divider, and one `spaceLg` body inset. The
+compact transparent X uses the same close asset and IconActionButton settings as Search.
+Fields share a control height. Full paths wrap above a wrapping metadata row. Three equal-width
+selection actions sit above the selected count; backup location and final actions have stable
+left and right edges. The actual destructive confirmation may use DialogActionButton's danger style.
+
+During a removal, the same dialog shows the import-style compact progress card. It reuses
+ImportProgressRing and RotatingTaskBorder with `backgroundTaskWorkingColor`. Progress is measured
+as processed entries while the checked storage transaction runs. Backup, package verification,
+publication, reopening, and restoration use an indeterminate ring and the current stage text.
+Only activation can publish the final removed count. Hiding never cancels removal. Recovery errors
+return to the review/error surface. All new geometry uses existing AppTheme tokens.

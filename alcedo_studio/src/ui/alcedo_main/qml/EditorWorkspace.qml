@@ -387,8 +387,8 @@ Item {
                         id: aiDenoiseErrorCard
                         anchors.fill: parent
                         blurSource: editorViewportItem
-                        error: root.hasImage && root.editorSession
-                               ? root.editorSession.aiDenoiseError : ({})
+                        record: root.hasImage && root.editorSession
+                                ? root.editorSession.renderError : ({})
                         controlsEnabled: root.editorEditControlsEnabled
                         z: 4
                         onManageRequested: {
@@ -399,6 +399,24 @@ Item {
                             if (root.aiDenoise)
                                 root.aiDenoise.turnOff()
                         }
+                    }
+
+                    // A render error record of the photo scope (#1299): the frame of the open
+                    // photo cannot be rendered. The AI Denoise card above shows the ai_denoise_*
+                    // records; a record of the backend or the function scope shows in the backend
+                    // error dialog or the notice. It stays until a frame of the photo is ready.
+                    ViewportRenderAlert {
+                        id: renderErrorAlert
+                        objectName: "editorRenderErrorAlert"
+                        readonly property var record: root.hasImage && root.editorSession
+                                                      ? root.editorSession.renderError : ({})
+                        readonly property bool shown: !aiDenoiseErrorCard.visible
+                                                      && record.scope === "photo"
+                        anchors.fill: parent
+                        blurSource: editorViewportItem
+                        title: shown && record.title !== undefined ? String(record.title) : ""
+                        detail: shown && record.detail !== undefined ? String(record.detail) : ""
+                        z: 4
                     }
 
                     // Crop rotation label (text overlay, not QSG).
@@ -858,11 +876,14 @@ Item {
                             if (!root.viewportInputEnabled) {
                                 return
                             }
-                            if (event.key === Qt.Key_0 || event.key === Qt.Key_Home) {
+                            // The bare digits rate the open photo (editor.rate1 and the others
+                            // in Main), so the zoom keys are Home and Ctrl+1.
+                            if (event.key === Qt.Key_Home) {
                                 editorInteraction.resetView()
                                 event.accepted = true
-                            } else if (event.key === Qt.Key_1) {
-                                // 1:1 (actual pixels). Pro-editor convention.
+                            } else if (event.key === Qt.Key_1
+                                       && (event.modifiers & Qt.ControlModifier)) {
+                                // 1:1 (actual pixels).
                                 editorInteraction.zoomToActualPixels()
                                 event.accepted = true
                             } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {

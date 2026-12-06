@@ -322,6 +322,7 @@ ApplicationWindow {
         objectName: "imageActionsController"
         host: root
     }
+    readonly property alias editorImageRatingRevision: imageActionsController.editorImageRatingRevision
     readonly property alias projectLoadingOverlayVisible: projectLaunchController.projectLoadingOverlayVisible
     readonly property alias projectLaunchBusy: projectLaunchController.projectLaunchBusy
 
@@ -348,6 +349,9 @@ ApplicationWindow {
     // install hand-off.
     property bool allowApplicationClose: false
     property bool updateInstallPending: false
+    // "Use <backend> and Restart" of the backend error dialog (#1300): the accepted close asks
+    // main() to start the application again.
+    property bool backendRestartPending: false
 
     // A scroll anchor names occurrences of one project's result.
     Connections {
@@ -365,6 +369,16 @@ ApplicationWindow {
         function onApplicationCloseRequested() {
             root.updateInstallPending = true
             root.close()
+        }
+    }
+
+    // A function error record that no task entry shows reaches the user as an error notice
+    // (#1299). The backend error dialog of AppDialogs shows the backend records.
+    Connections {
+        target: appModules.errorRecords
+
+        function onFunctionErrorReported(text) {
+            notificationSnackbar.showError(text)
         }
     }
 
@@ -389,6 +403,7 @@ ApplicationWindow {
 
     function cancelEditorCloseConfirm() {
         appModules.applicationClose.Cancel()
+        root.backendRestartPending = false
         if (root.updateInstallPending) {
             root.updateInstallPending = false
             appModules.updates.CancelInstall()
@@ -415,6 +430,7 @@ ApplicationWindow {
     }
 
     function abortEditorCloseSave(messageText) {
+        root.backendRestartPending = false
         if (root.updateInstallPending) {
             root.updateInstallPending = false
             appModules.updates.CancelInstall()
@@ -453,6 +469,10 @@ ApplicationWindow {
                     close.accepted = false
                     root.showSnackbar(appModules.updates.errorText)
                 }
+            }
+            if (close.accepted && root.backendRestartPending) {
+                root.backendRestartPending = false
+                appModules.backendStart.requestRestart()
             }
             return
         }
@@ -532,6 +552,9 @@ ApplicationWindow {
 
     function openBackgroundTasksDialog() {
         appDialogs.openBackgroundTasksDialog()
+    }
+    function openProjectMaintenanceDialog() {
+        appDialogs.openProjectMaintenanceDialog()
     }
 
     // ── Library file drop (issue #757) ──────────────────────────────────────
@@ -668,6 +691,10 @@ ApplicationWindow {
 
     function requestSetCardImageRating(item, rating) {
         imageActionsController.requestSetCardImageRating(item, rating)
+    }
+
+    function requestSetOpenEditorImageRating(rating) {
+        imageActionsController.requestSetOpenEditorImageRating(rating)
     }
 
     function requestSaveFocusedDescription(caption) {
@@ -821,6 +848,8 @@ ApplicationWindow {
                     }
                     onSearchRequested: root.globalSearchDialog.openFromCollection()
                     onBackgroundTasksRequested: root.openBackgroundTasksDialog()
+                    maintenanceController: appModules.maintenance
+                    onProjectMaintenanceRequested: root.openProjectMaintenanceDialog()
                     onHoveredChanged: collectionsPeekCloseTimer.restart()
                     onPopupOpenChanged: collectionsPeekCloseTimer.restart()
                     onBusyChanged: collectionsPeekCloseTimer.restart()
@@ -1033,6 +1062,26 @@ ApplicationWindow {
                         && appModules.editorSession.closeInFlight !== true
         suppressWhileEditing: false
         onActivated: appModules.editorSession.PersistCurrentImage()
+    }
+
+    // Rating of the open photo (#1321): Clear rating, then Rate 1 to 5 stars. The index of a
+    // command is its rating.
+    Repeater {
+        model: ["editor.clearRating", "editor.rate1", "editor.rate2", "editor.rate3",
+                "editor.rate4", "editor.rate5"]
+
+        delegate: RegisteredShortcut {
+            required property int index
+            required property string modelData
+
+            objectName: "editorRatingShortcut" + index
+            commandId: modelData
+            activeScope: root.activeShortcutScope
+            commandEnabled: !appDialogs.anyDialogOpened()
+                            && appModules.editorSession
+                            && appModules.editorSession.hasImage === true
+            onActivated: root.requestSetOpenEditorImageRating(index)
+        }
     }
 
     // ── Accelerator preparation overlay ───────────────────────────────

@@ -6,7 +6,9 @@
 
 #include <QtGui/rhi/qrhi.h>
 
+#include <QMetaObject>
 #include <QQuickRhiItem>
+#include <QQuickWindow>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -28,7 +30,7 @@ namespace alcedo::editor_rhi {
 class EditorViewportItem;
 
 // Scene-graph render-thread half of the production viewport. Owns QRhi wrappers
-// and native target adapters. The fixed three-slot DirectPresentQueue is shared
+// and native target adapters. The fixed four-slot DirectPresentQueue is shared
 // with the producer (DirectFrameSink) and holds ownership state only.
 class EditorViewportRenderer final : public QQuickRhiItemRenderer {
  public:
@@ -74,6 +76,8 @@ class EditorViewportRenderer final : public QQuickRhiItemRenderer {
   void               releaseLayer(LayerState& layer);
   void               releaseResources();
   void               releaseQueuedNatives();
+  /// Connects QQuickWindow::afterFrameEnd of @p window to the adapter (Vulkan frame signal).
+  void               connectFrameEnd(QQuickWindow* window);
   void fulfillTargetRequests();
   void consumeDirectFrames();
   void               consumeHostFrames(QRhiResourceUpdateBatch* updates);
@@ -102,6 +106,10 @@ class EditorViewportRenderer final : public QQuickRhiItemRenderer {
   // Copied from EditorViewportItem::maskCoverageStyle in synchronize().
   MaskCoverageDisplayStyle                              coverage_style_{};
   std::unique_ptr<ILeaseTargetAdapter> adapter_;
+  // afterFrameEnd of the window of the item (render thread, direct): the adapter counts the
+  // submitted QRhi frames (VulkanLeaseAdapter::NoteRendererFrameSubmitted).
+  QMetaObject::Connection                               frame_end_connection_;
+  QQuickWindow*                                         frame_end_window_ = nullptr;
   // Maps adapter_cookie (native_handle) -> last WritableTargetLease for destroy.
   std::vector<WritableTargetLease>     owned_natives_;
   ViewerViewState                      view_state_{};

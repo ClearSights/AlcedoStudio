@@ -5,6 +5,7 @@
 #include "ui/editor_rhi/editor_viewport_renderer.hpp"
 
 #include <QDebug>
+#include <QQuickWindow>
 #include <QSize>
 #include <QString>
 #include <algorithm>
@@ -30,7 +31,15 @@ auto BackendForRhi(QRhi* rhi) -> EditorBackend {
     case QRhi::OpenGLES2:
       return EditorBackend::OpenCl;
     case QRhi::Metal:
+#if defined(__APPLE__)
+      // The Vulkan editor displays with Metal on macOS (#1036, phase VK24).
+      if (ActiveEditorBackend() == EditorBackend::Vulkan) {
+        return EditorBackend::Vulkan;
+      }
+#endif
       return EditorBackend::Metal;
+    case QRhi::Vulkan:
+      return EditorBackend::Vulkan;
     case QRhi::D3D11:
     default:
       return EditorBackend::Cuda;
@@ -92,6 +101,7 @@ EditorViewportRenderer::EditorViewportRenderer() {
 }
 
 EditorViewportRenderer::~EditorViewportRenderer() {
+  QObject::disconnect(frame_end_connection_);
   if (present_queue_) {
     // Renderer lifetime, not QWindow exposure, defines whether native target
     // requests can be serviced.
@@ -133,7 +143,7 @@ void EditorViewportRenderer::releaseLayer(LayerState& layer) {
   // before destroying a layer texture so a view-driven stale-detail release is
   // safe even when no replacement frame is available yet.
   composite_.ForgetTexture(layer.texture);
-  // OpenCL/GL: the three-slot queue recycles this native texture on the next
+  // OpenCL/GL: the slot queue recycles this native texture on the next
   // producer write (second node switch, or Add Mask releasing an auxiliary
   // layer). CompleteRendererRead only drops the CPU import; glFinish waits for
   // the previous scene-graph sample before OpenCL may acquire the texture.
@@ -147,6 +157,10 @@ void EditorViewportRenderer::releaseLayer(LayerState& layer) {
     NativeResourceCounters::Instance().OnDestroyImportedQRhiTexture();
   }
   if (layer.slot_index >= 0 && present_queue_) {
+    if (adapter_ && layer.imported) {
+      // Vulkan: the producer writes the image again only after the frames that sampled it.
+      adapter_->NoteRendererRelease(layer.imported_native_handle);
+    }
     present_queue_->CompleteRendererRead(layer.slot_index);
   }
   // Drop producer-owned Metal (etc.) texture retain after QRhi wrapper is gone.
@@ -170,6 +184,27 @@ void EditorViewportRenderer::releaseQueuedNatives() {
       owned_natives_.erase(it);
     }
   }
+}
+
+void EditorViewportRenderer::connectFrameEnd(QQuickWindow* window) {
+  if (window == frame_end_window_) {
+    return;
+  }
+  QObject::disconnect(frame_end_connection_);
+  frame_end_window_ = window;
+  if (window == nullptr) {
+    return;
+  }
+  // afterFrameEnd is emitted on the render thread after the QRhi frame is submitted; the
+  // renderer lives on that thread, so the direct call needs no lock.
+  frame_end_connection_ = QObject::connect(
+      window, &QQuickWindow::afterFrameEnd, window,
+      [this] {
+        if (adapter_) {
+          adapter_->NoteRendererFrameSubmitted();
+        }
+      },
+      Qt::DirectConnection);
 }
 
 void EditorViewportRenderer::releaseResources() {
@@ -221,6 +256,20 @@ void EditorViewportRenderer::initialize(QRhiCommandBuffer* /*command_buffer*/) {
       target_error_ = std::string("RHI/backend mismatch: active=") + ToString(active) +
                       " rhi=" + ToString(from_rhi);
     }
+#if defined(__APPLE__)
+    // Qt Quick displays the Vulkan frames with Metal on macOS (phase VK24).
+    constexpr QRhi::Implementation kVulkanDisplayRhi = QRhi::Metal;
+#else
+    constexpr QRhi::Implementation kVulkanDisplayRhi = QRhi::Vulkan;
+#endif
+    if (backend_ == EditorBackend::Vulkan && rhi_->backend() != kVulkanDisplayRhi) {
+      qCWarning(editorPresentLog,
+                "[EditorPresent] Vulkan present selected but Qt RHI is not %s (api=%d).",
+                QtGraphicsApiName(EditorBackend::Vulkan), static_cast<int>(rhi_->backend()));
+      target_error_ = std::string("Vulkan present requires a ") +
+                      QtGraphicsApiName(EditorBackend::Vulkan) +
+                      " QRhi; graphics API selection failed";
+    }
     if (backend_ == EditorBackend::OpenCl && rhi_->backend() != QRhi::OpenGLES2) {
       qCWarning(editorPresentLog,
                 "[EditorPresent] OpenCL present selected but Qt RHI is not OpenGL (api=%d). "
@@ -247,6 +296,7 @@ void EditorViewportRenderer::synchronize(QQuickRhiItem* item) {
     qCWarning(editorPresentLog, "[EditorPresent] synchronize received incompatible item");
     return;
   }
+  connectFrameEnd(item_->window());
   if (present_queue_ != item_->present_queue()) {
     present_queue_     = item_->present_queue();
     session_epoch_     = 0;
@@ -297,7 +347,7 @@ void EditorViewportRenderer::synchronize(QQuickRhiItem* item) {
     // The old QRhiWidget presenter kept one active full-frame slot and made the
     // other direct-present slots writable. The first QML port retained one slot
     // for every layer, so Interactive + Quality + Detail could consume all
-    // three slots and force the next FAST_PREVIEW to wait for a scene-graph
+    // three of the slots and force the next FAST_PREVIEW to wait for a scene-graph
     // pass. Keep the currently visible primary but release stale auxiliary
     // layers before the producer starts its next frame.
     const LayerState* visible_primary = selectedPrimaryLayer();
@@ -318,11 +368,11 @@ void EditorViewportRenderer::synchronize(QQuickRhiItem* item) {
   if (next_session_epoch == session_epoch_ && next_image_identity == image_identity_) {
     auto&      detail   = layers_[layerIndex(LayerId::DetailPatch)];
     const auto next_roi = BuildNormalizedRoi(next_view.snapshot.viewport_render_region_cache);
-    // A consumed detail frame owns one of the queue's three slots until its
+    // A consumed detail frame owns one of the queue slots until its
     // layer is released. Once the view ROI changes it can no longer contribute
     // to the image, so release it immediately. Waiting to release it when the
     // replacement DetailPatch is consumed deadlocks: primary + quality + old
-    // detail already occupy all three slots, leaving no writable target for
+    // detail occupy their slots, and a full queue leaves no writable target for
     // that replacement.
     if (detail.valid && (!next_view.allow_detail_patch || !next_roi.has_value() ||
                          !SameRoi(detail.preview_metadata.source_roi_norm, *next_roi))) {
@@ -393,8 +443,10 @@ void EditorViewportRenderer::fulfillTargetRequests() {
 
   for (const auto& request : unique) {
     // Match the proven QRhiWidget path: allocate the selected slot lazily.
+    // The role picks the stale image that the producer chose to replace; no Ready frame is
+    // superseded here.
     auto prepare    = present_queue_->PrepareWrite(request.width, request.height, session_epoch_,
-                                                   image_identity_);
+                                                   image_identity_, request.frame_role, false);
     int  slot_index = prepare.slot_index;
     if (slot_index < 0) {
       slot_index = request.preferred_slot >= 0 ? request.preferred_slot : 0;
@@ -487,10 +539,15 @@ void EditorViewportRenderer::consumeDirectFrames() {
 
     auto& layer = layers_[layerIndex(layerForRole(role))];
     releaseLayer(layer);
-    auto* texture =
+    const int native_layout = adapter_ ? adapter_->ImportedNativeLayout() : 0;
+    auto*     texture =
         rhi_->newTexture(QRhiTexture::RGBA32F, QSize(frame->slot.width, frame->slot.height), 1);
-    if (!texture ||
-        !texture->createFrom({static_cast<quint64>(frame->slot.native.native_handle), 0})) {
+    const bool imported =
+        texture != nullptr &&
+        texture->createFrom(
+            {static_cast<quint64>(frame->slot.native.native_handle), native_layout}) &&
+        (!adapter_ || adapter_->NoteRendererImport(frame->slot.native.native_handle));
+    if (!imported) {
       qCWarning(
           editorPresentLog, "[EditorPresent] QRhi import failed for request=%llu handle=%llu",
           static_cast<unsigned long long>(frame->slot.preview_metadata.presentation_request_id),
@@ -510,9 +567,9 @@ void EditorViewportRenderer::consumeDirectFrames() {
       }
       continue;
     }
-    // Keep imported-resource state explicit, matching the proven
-    // D3D11/OpenGL use layout 0.
-    texture->setNativeLayout(0);
+    // Keep imported-resource state explicit: D3D11/OpenGL use layout 0, Vulkan
+    // SHADER_READ_ONLY_OPTIMAL (the layout of the acquire).
+    texture->setNativeLayout(native_layout);
     layer.texture    = texture;
     layer.width      = frame->slot.width;
     layer.height     = frame->slot.height;
