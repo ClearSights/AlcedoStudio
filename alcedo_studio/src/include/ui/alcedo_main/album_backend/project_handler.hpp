@@ -55,10 +55,13 @@ class ProjectHandler {
   // Both take the owner lock of @p workspaceDir. The handler keeps it while the project uses
   // the workspace and releases it before the workspace is removed. When the call returns false,
   // the lock is already released, so the caller can remove the workspace.
-  bool OpenPackedProject(const std::filesystem::path&       packagePath,
-                         const std::filesystem::path&       workspaceDir,
-                         project_pack::ProjectWorkspaceLock workspaceLock,
-                         const QString& projectName, ProjectEntryMode entryMode);
+  // With @p persistPrevious false, the old workspace is replaced without saving it, but only
+  // after the replacement has loaded successfully.
+  bool               OpenPackedProject(const std::filesystem::path&       packagePath,
+                                       const std::filesystem::path&       workspaceDir,
+                                       project_pack::ProjectWorkspaceLock workspaceLock,
+                                       const QString& projectName, ProjectEntryMode entryMode,
+                                       bool persistPrevious = true);
   /// Enters the previewed project. UI thread only.
   /// - Loaded, unentered project and no running load: sets the entered state and registers the
   ///   recent entry.
@@ -80,7 +83,9 @@ class ProjectHandler {
   /// Returns a job that saves the project metadata and then packs the project file. The job
   /// keeps its own references to the project and paths, so a worker thread can run it
   /// without this handler. It packs under the same lock as PackageCurrentProjectFiles.
-  [[nodiscard]] auto MakeSaveAndPackageJob() const -> std::function<bool(QString*)>;
+  /// A Maintenance scan sets @p require_current_package to protect writes to a newer package.
+  [[nodiscard]] auto MakeSaveAndPackageJob(bool require_current_package = false) const
+      -> std::function<bool(QString*)>;
   /// Capture only owner references and explicit removals for one maintenance package job.
   /// The worker shares package write exclusion with all normal saves. No history cleanup.
   auto MakeMaintenanceJob(std::shared_ptr<ProjectMaintenancePackage> operation,
@@ -172,7 +177,8 @@ class ProjectHandler {
                         const std::filesystem::path&       workspaceDir,
                         project_pack::ProjectWorkspaceLock workspaceLock,
                         const std::filesystem::path&       recentProjectPath,
-                        std::optional<QString> unpackProjectName, ProjectEntryMode entryMode);
+                        std::optional<QString> unpackProjectName, ProjectEntryMode entryMode,
+                        bool persistPrevious);
 
   ProjectModule& project_module_;
 

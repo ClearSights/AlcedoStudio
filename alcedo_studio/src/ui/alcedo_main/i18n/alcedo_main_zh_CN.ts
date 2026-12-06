@@ -188,6 +188,10 @@
         <translation>神经网络去马赛克</translation>
     </message>
     <message>
+        <source>Highlight reconstruction</source>
+        <translation>高光重建</translation>
+    </message>
+    <message>
         <source>Inpaint-opposed highlight reconstruction</source>
         <translation>Inpaint-opposed 高光重建</translation>
     </message>
@@ -1240,6 +1244,146 @@
     <message><source>A photo stack command is running.</source><translation>正在执行照片堆叠操作。</translation></message>
     <message><source>Save pending photo stack changes or explicitly close the project with Discard before replacing it.</source><translation>替换项目前，请保存待保存的照片堆叠更改，或明确选择放弃更改并关闭项目。</translation></message>
     <message>
+        <source>The project package changed on disk.</source>
+        <translation>磁盘上的项目包已更改。</translation>
+    </message>
+    <message>
+        <source>Return to the Library and wait for the editor before reopening the project.</source>
+        <translation>请返回图库并等待编辑器完成操作，然后重新打开项目。</translation>
+    </message>
+    <message>
+        <source>GPU kernels are missing</source>
+        <translation>缺少 GPU 内核</translation>
+    </message>
+    <message>
+        <source>The GPU driver cannot compile a kernel</source>
+        <translation>GPU 驱动无法编译内核</translation>
+    </message>
+    <message>
+        <source>The GPU device cannot be started</source>
+        <translation>无法启动 GPU 设备</translation>
+    </message>
+    <message>
+        <source>The GPU device was lost</source>
+        <translation>GPU 设备已丢失</translation>
+    </message>
+    <message>
+        <source>The GPU is out of memory</source>
+        <translation>GPU 显存不足</translation>
+    </message>
+    <message>
+        <source>The computer is out of memory</source>
+        <translation>计算机内存不足</translation>
+    </message>
+    <message>
+        <source>A GPU operation failed</source>
+        <translation>GPU 操作失败</translation>
+    </message>
+    <message>
+        <source>The last session ended unexpectedly</source>
+        <translation>上次会话意外结束</translation>
+    </message>
+    <message>
+        <source>The GPU start check failed</source>
+        <translation>GPU 启动检查失败</translation>
+    </message>
+    <message>
+        <source>Alcedo cannot start a GPU backend.</source>
+        <translation>Alcedo 无法启动 GPU 后端。</translation>
+    </message>
+    <message>
+        <source>Log file: %1</source>
+        <translation>日志文件：%1</translation>
+    </message>
+    <message>
+        <source>AI Denoise model not installed</source>
+        <translation>未安装 AI 降噪模型</translation>
+    </message>
+    <message>
+        <source>This GPU is too slow for AI Denoise</source>
+        <translation>此 GPU 运行 AI 降噪太慢</translation>
+    </message>
+    <message>
+        <source>AI Denoise failed</source>
+        <translation>AI 降噪失败</translation>
+    </message>
+    <message>
+        <source>AI Denoise does not support this sensor</source>
+        <translation>AI 降噪不支持此传感器</translation>
+    </message>
+    <message>
+        <source>The color profile of this photo cannot be applied</source>
+        <translation>无法应用此照片的色彩配置文件</translation>
+    </message>
+    <message>
+        <source>The mounted folder cannot be reached</source>
+        <translation>无法访问已挂载的文件夹</translation>
+    </message>
+    <message>
+        <source>The folder operation cannot be done</source>
+        <translation>无法执行此文件夹操作</translation>
+    </message>
+    <message>
+        <source>The project storage failed</source>
+        <translation>项目存储失败</translation>
+    </message>
+    <message>
+        <source>The project file cannot be opened</source>
+        <translation>无法打开项目文件</translation>
+    </message>
+    <message>
+        <source>The package list cannot be checked</source>
+        <translation>无法检查包列表</translation>
+    </message>
+    <message>
+        <source>The package cannot be installed</source>
+        <translation>无法安装此包</translation>
+    </message>
+    <message>
+        <source>The package cannot be removed</source>
+        <translation>无法移除此包</translation>
+    </message>
+    <message>
+        <source>The AI runtime cannot start</source>
+        <translation>无法启动 AI 运行时</translation>
+    </message>
+    <message>
+        <source>AI Mask failed</source>
+        <translation>AI 蒙版失败</translation>
+    </message>
+    <message>
+        <source>AI labels cannot be generated</source>
+        <translation>无法生成 AI 标签</translation>
+    </message>
+    <message>
+        <source>The import cannot start</source>
+        <translation>无法开始导入</translation>
+    </message>
+    <message>
+        <source>Some files cannot be imported</source>
+        <translation>部分文件无法导入</translation>
+    </message>
+    <message>
+        <source>The project cannot be saved</source>
+        <translation>无法保存项目</translation>
+    </message>
+    <message>
+        <source>The source file of this photo is missing</source>
+        <translation>此照片的源文件缺失</translation>
+    </message>
+    <message>
+        <source>The photo cannot be exported</source>
+        <translation>无法导出此照片</translation>
+    </message>
+    <message>
+        <source>The output file cannot be written</source>
+        <translation>无法写入输出文件</translation>
+    </message>
+    <message>
+        <source>This photo cannot be rendered</source>
+        <translation>无法渲染此照片</translation>
+    </message>
+    <message>
         <source>Export Version</source>
         <translation>导出版本</translation>
     </message>
@@ -1586,17 +1730,22 @@ Alcedo 将改用 %1。</translation>
         <translation>OpenCL（即将弃用）</translation>
     </message>
     <message>
+        <location line="+3"/>
+        <source>Metal (Deprecated)</source>
+        <translation>Metal（即将弃用）</translation>
+    </message>
+    <message>
         <location line="+1"/>
         <source>Vulkan cannot start on this computer.
 
 %1
 
-Alcedo uses OpenCL instead.</source>
+Alcedo uses %2 instead.</source>
         <translation>本机无法启动 Vulkan。
 
 %1
 
-Alcedo 改用 OpenCL。</translation>
+Alcedo 改用 %2。</translation>
     </message>
     <message>
         <location line="+3"/>
@@ -3840,6 +3989,14 @@ Original source files on disk will be kept.</source>
         <translation>伽马 2.6</translation>
     </message>
     <message>
+        <source>Gamma 1.8</source>
+        <translation>伽马 1.8</translation>
+    </message>
+    <message>
+        <source>Linear</source>
+        <translation>线性</translation>
+    </message>
+    <message>
         <location line="+4"/>
         <source>HLG</source>
         <translation>HLG</translation>
@@ -4149,8 +4306,8 @@ Original source files on disk will be kept.</source>
         <translation>画幅</translation>
     </message>
     <message>
-        <source>The display transform changes the scene-linear image into the image on the display. ACES 2.0 and OpenDRT map the tones and colors to an SDR or HDR display. Film Print simulates film from its spectral data: the scene exposes a film, and the film is printed on a print material, scanned (Negative Scan), or viewed on a light table (reversal film).</source>
-        <translation>显示变换把场景线性的图像变成显示器上的图像。ACES 2.0 和 OpenDRT 把色调和颜色映射到 SDR 或 HDR 显示。Film Print 用胶片的光谱数据模拟胶片：场景曝光到胶片上，胶片再印放到印片材料上、被扫描（负片扫描），或者放在看片台上观看（反转片）。</translation>
+        <source>The display transform changes the scene-linear image into the image on the display. ALDRT and ACES 2.0 map the tones and colors to an SDR or HDR display. Film Print simulates film from its spectral data: the scene exposes a film, and the film is printed on a print material, scanned (Negative Scan), or viewed on a light table (reversal film).</source>
+        <translation>显示变换把场景线性的图像变成显示器上的图像。ALDRT 和 ACES 2.0 把色调和颜色映射到 SDR 或 HDR 显示。Film Print 用胶片的光谱数据模拟胶片：场景曝光到胶片上，胶片再印放到印片材料上、被扫描（负片扫描），或者放在看片台上观看（反转片）。</translation>
     </message>
     <message>
         <source>The film that records the scene. Its spectral sensitivity, characteristic curves, dyes, sharpness, and grain come from the published data of the film. A negative film makes a print or a scan; a reversal (slide) film shows on a light table.</source>
@@ -4165,8 +4322,8 @@ Original source files on disk will be kept.</source>
         <translation>胶片的颗粒，位于负片的染料中。100 % 是该胶片技术手册中的颗粒度。选择 Film Print 方法时颗粒打开为 100 %；选择其他方法时颗粒设为 0。</translation>
     </message>
     <message>
-        <source>The material that makes the positive image from the negative. A paper gives a print under D50 viewing light; a cinema print stock gives a projection in a dark theater. Both give Rec. 709 SDR. Negative Scan scans and inverts the negative, and OpenDRT shows the scan in SDR or HDR.</source>
-        <translation>从负片得到正像的材料。相纸在 D50 观看光下成为照片；电影拷贝片在暗的影院中放映。两者输出 Rec. 709 SDR。负片扫描把负片扫描并反相，再由 OpenDRT 以 SDR 或 HDR 显示扫描结果。</translation>
+        <source>The material that makes the positive image from the negative. A paper gives a print under D50 viewing light; a cinema print stock gives a projection in a dark theater. Both give Rec. 709 SDR. Negative Scan scans and inverts the negative, and ALDRT shows the scan in SDR or HDR.</source>
+        <translation>从负片得到正像的材料。相纸在 D50 观看光下成为照片；电影拷贝片在暗的影院中放映。两者输出 Rec. 709 SDR。负片扫描把负片扫描并反相，再由 ALDRT 以 SDR 或 HDR 显示扫描结果。</translation>
     </message>
     <message>
         <source>The light on the scene when the film is exposed. As Shot uses the color temperature of the RAW white balance. Reference uses the light that the film is balanced for. Another light gives the color cast of real film: a tungsten film turns cool in daylight, and a daylight film turns warm in tungsten light. The print timing or the scan settings set how much of the cast stays.</source>
@@ -4197,12 +4354,40 @@ Original source files on disk will be kept.</source>
         <translation>虚拟扫描仪的波段：红、绿、蓝通道的中心波长，一个带宽，以及扫描仪光源。默认值是一台理想扫描仪。修改后重新构建扫描仪表。</translation>
     </message>
     <message>
-        <source>The scan gives linear AP1 with 18 % gray at 0.18. OpenDRT shows it with these settings, which are the settings of method OpenDRT.</source>
-        <translation>扫描结果是线性 AP1，18 % 灰位于 0.18。OpenDRT 用这些设置显示它，这些设置就是 OpenDRT 方法的设置。</translation>
-    </message>
-    <message>
         <source>The color space, the transfer function (EOTF), and the peak luminance of the output. A print and a slide give Rec. 709 SDR, so Film Print shows this section only with Negative Scan.</source>
         <translation>输出的色域、传递函数（EOTF）和峰值亮度。照片和幻灯片输出 Rec. 709 SDR，所以 Film Print 只在负片扫描时显示这一节。</translation>
+    </message>
+    <message>
+        <source>ALDRT</source>
+        <translation>ALDRT</translation>
+    </message>
+    <message>
+        <source>Contrast</source>
+        <translation>对比度</translation>
+    </message>
+    <message>
+        <source>Mid Grey</source>
+        <translation>中灰</translation>
+    </message>
+    <message>
+        <source>Purity</source>
+        <translation>纯度</translation>
+    </message>
+    <message>
+        <source>Highlight Roll-off</source>
+        <translation>高光滚降</translation>
+    </message>
+    <message>
+        <source>Dye Coupling</source>
+        <translation>染料耦合</translation>
+    </message>
+    <message>
+        <source>Hue Flow</source>
+        <translation>色相流</translation>
+    </message>
+    <message>
+        <source>Gamut Hue Flow</source>
+        <translation>色域色相流</translation>
     </message>
 </context>
 <context>
@@ -4320,6 +4505,10 @@ Original source files on disk will be kept.</source>
     <message>
         <source>Current image, not in this list</source>
         <translation>当前图像，不在此列表中</translation>
+    </message>
+    <message>
+        <source>Clear rating</source>
+        <translation>清除评分</translation>
     </message>
 </context>
 <context>
@@ -5671,22 +5860,6 @@ Refresh the library afterwards; they are listed under the User category. Import 
 <context>
     <name>EditorAiDenoiseErrorCard</name>
     <message>
-        <source>AI Denoise model not installed</source>
-        <translation>未安装 AI 降噪模型</translation>
-    </message>
-    <message>
-        <source>This GPU is too slow for AI Denoise</source>
-        <translation>此 GPU 运行 AI 降噪太慢</translation>
-    </message>
-    <message>
-        <source>AI Denoise does not support this sensor</source>
-        <translation>AI 降噪不支持此传感器</translation>
-    </message>
-    <message>
-        <source>AI Denoise failed</source>
-        <translation>AI 降噪失败</translation>
-    </message>
-    <message>
         <source>Manage</source>
         <translation>管理</translation>
     </message>
@@ -5709,6 +5882,45 @@ Refresh the library afterwards; they are listed under the User category. Import 
     <message>
         <source>The model stopped while processing this photo.</source>
         <translation>模型处理此照片时出错。</translation>
+    </message>
+</context>
+<context>
+    <name>BackendErrorDialog</name>
+    <message>
+        <source>Hide Details</source>
+        <translation>隐藏详细信息</translation>
+    </message>
+    <message>
+        <source>Show Details</source>
+        <translation>显示详细信息</translation>
+    </message>
+    <message>
+        <source>Copied</source>
+        <translation>已复制</translation>
+    </message>
+    <message>
+        <source>Copy Details</source>
+        <translation>复制详细信息</translation>
+    </message>
+    <message>
+        <source>Retry</source>
+        <translation>重试</translation>
+    </message>
+    <message>
+        <source>Quit</source>
+        <translation>退出</translation>
+    </message>
+    <message>
+        <source>Use %1 and Restart</source>
+        <translation>使用 %1 并重启</translation>
+    </message>
+    <message>
+        <source>Try Vulkan Again</source>
+        <translation>重新尝试 Vulkan</translation>
+    </message>
+    <message>
+        <source>Continue</source>
+        <translation>继续</translation>
     </message>
 </context>
 <context>
@@ -6708,22 +6920,6 @@ Refresh the library afterwards; they are listed under the User category. Import 
     <message>
         <source>Max edge (px)</source>
         <translation>最长边（像素）</translation>
-    </message>
-    <message>
-        <source>AI Denoise model not installed</source>
-        <translation>未安装 AI 降噪模型</translation>
-    </message>
-    <message>
-        <source>This GPU is too slow for AI Denoise</source>
-        <translation>此 GPU 运行 AI 降噪太慢</translation>
-    </message>
-    <message>
-        <source>AI Denoise does not support this sensor</source>
-        <translation>AI 降噪不支持此传感器</translation>
-    </message>
-    <message>
-        <source>AI Denoise failed</source>
-        <translation>AI 降噪失败</translation>
     </message>
     <message>
         <source>Manage</source>
@@ -7884,11 +8080,6 @@ Create a new layer above it and draw the Mask there?</source>
     </message>
     <message>
         <location line="+1"/>
-        <source>The package check failed: %1</source>
-        <translation>包检查失败：%1</translation>
-    </message>
-    <message>
-        <location line="+1"/>
         <source>Package list checked. Downloads start only when you choose one.</source>
         <translation>包列表已检查。只有在你选择某个包后才会开始下载。</translation>
     </message>
@@ -8171,12 +8362,6 @@ Create a new layer above it and draw the Mask there?</source>
 </context>
 <context>
     <name>QObject</name>
-    <message>
-        <location filename="../album_backend/thumbnail_manager.cpp" line="+153"/>
-        <location line="+106"/>
-        <source>Source file was moved or deleted: %1</source>
-        <translation>源文件已被移动或删除：%1</translation>
-    </message>
     <message>
         <location line="+6"/>
         <location filename="../album_backend/search_controller.cpp" line="+698"/>
@@ -8881,6 +9066,16 @@ CLIP / SigLIP 这类视觉语言模型会把图像和文字映射到同一语义
     </message>
     <message>
         <location line="+15"/>
+        <source>In use</source>
+        <translation>当前使用</translation>
+    </message>
+    <message>
+        <location line="+24"/>
+        <source>Fallback backend</source>
+        <translation>备用后端</translation>
+    </message>
+    <message>
+        <location line="+1"/>
         <source>Backend</source>
         <translation>后端</translation>
     </message>
@@ -8888,6 +9083,14 @@ CLIP / SigLIP 这类视觉语言模型会把图像和文字映射到同一语义
         <location line="+21"/>
         <source>Restart Alcedo yourself to apply this backend change.</source>
         <translation>请自行重启 Alcedo，以使此后端更改生效。</translation>
+    </message>
+    <message>
+        <source>Vulkan</source>
+        <translation>Vulkan</translation>
+    </message>
+    <message>
+        <source>Try Vulkan Again</source>
+        <translation>重新尝试 Vulkan</translation>
     </message>
     <message>
         <source>Language / Theme</source>
@@ -10390,10 +10593,6 @@ CLIP / SigLIP 这类视觉语言模型会把图像和文字映射到同一语义
         <translation>编辑器模型</translation>
     </message>
     <message>
-        <source>The AI model check failed: %1</source>
-        <translation>AI 模型检查失败：%1</translation>
-    </message>
-    <message>
         <source>AI Mask and AI Denoise model downloads are not available in this build.</source>
         <translation>此版本不提供 AI 蒙版和 AI 降噪模型下载。</translation>
     </message>
@@ -10669,6 +10868,18 @@ CLIP / SigLIP 这类视觉语言模型会把图像和文字映射到同一语义
 <context>
     <name>ProjectMaintenanceDialog</name>
     <message>
+        <source>Reopening loads the saved project and discards unsaved changes in this session.</source>
+        <translation>重新打开将加载已保存的项目，并丢弃此会话中未保存的更改。</translation>
+    </message>
+    <message>
+        <source>Discard and Reopen</source>
+        <translation>丢弃更改并重新打开</translation>
+    </message>
+    <message>
+        <source>Reopen Saved Project…</source>
+        <translation>重新打开已保存的项目…</translation>
+    </message>
+    <message>
         <source>Choose maintenance backup folder</source>
         <translation>选择项目维护备份文件夹</translation>
     </message>
@@ -10854,6 +11065,10 @@ CLIP / SigLIP 这类视觉语言模型会把图像和文字映射到同一语义
     <message>
         <source>%1 findings. Select entries to remove.</source>
         <translation>发现 %1 个条目。请选择要移除的条目。</translation>
+    </message>
+    <message>
+        <source>%1 findings. No entries can be removed.</source>
+        <translation>发现 %1 个条目。没有可移除的条目。</translation>
     </message>
     <message>
         <source>Scan canceled</source>
@@ -11189,12 +11404,12 @@ The verified backup was restored and reopened.</source>
         <translation>胶片</translation>
     </message>
     <message>
-        <source>ACES 2.0</source>
-        <translation>ACES 2.0</translation>
+        <source>ALDRT</source>
+        <translation>ALDRT</translation>
     </message>
     <message>
-        <source>OpenDRT</source>
-        <translation>OpenDRT</translation>
+        <source>ACES 2.0</source>
+        <translation>ACES 2.0</translation>
     </message>
     <message>
         <source>Standard</source>
@@ -11237,8 +11452,8 @@ The verified backup was restored and reopened.</source>
         <translation>没有 ID 为 %1 的色调曲线预设。</translation>
     </message>
     <message>
-        <source>The display transform must be ACES 2.0 or OpenDRT.</source>
-        <translation>显示变换必须是 ACES 2.0 或 OpenDRT。</translation>
+        <source>The display transform must be ALDRT or ACES 2.0.</source>
+        <translation>显示变换必须是 ALDRT 或 ACES 2.0。</translation>
     </message>
     <message>
         <source>No OpenDRT look preset has the id %1.</source>

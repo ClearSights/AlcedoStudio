@@ -4,8 +4,7 @@
 
 #include "ui/editor_rhi/editor_backend.hpp"
 
-#include <QByteArray>
-#include <QSettings>
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <cstring>
@@ -25,6 +24,18 @@ auto VulkanFallbackMutex() -> std::mutex& {
 auto VulkanFallbackReasonStorage() -> std::string& {
   static std::string reason;
   return reason;
+}
+
+std::atomic<bool> g_editor_photo_opened{false};
+
+struct EditorFrameShownState {
+  std::mutex            mutex;
+  std::function<void()> handler;
+};
+
+auto FrameShownState() -> EditorFrameShownState& {
+  static EditorFrameShownState state;
+  return state;
 }
 
 auto ToLowerAscii(std::string_view in) -> std::string {
@@ -115,20 +126,26 @@ auto QtGraphicsApiName(EditorBackend backend) -> const char* {
     case EditorBackend::Metal:
       return "Metal";
     case EditorBackend::Vulkan:
+#if defined(__APPLE__)
+      // Qt Quick displays the frames of the Vulkan pipeline with Metal (#1036, phase VK24).
+      return "Metal";
+#else
       return "Vulkan";
+#endif
   }
   return "unknown";
 }
 
 auto IsBackendSupportedOnThisPlatform(EditorBackend backend) -> bool {
 #if defined(_WIN32)
-  // Vulkan is a Windows backend; macOS renders with Metal only (user decision 2026-11-28, #1036).
   return backend == EditorBackend::Cuda || backend == EditorBackend::OpenCl ||
          backend == EditorBackend::Vulkan;
 #elif defined(__linux__)
-  return backend == EditorBackend::OpenCl;
+  // Vulkan on Linux: Qt Quick on Vulkan, as on Windows (#1036).
+  return backend == EditorBackend::OpenCl || backend == EditorBackend::Vulkan;
 #elif defined(__APPLE__)
-  return backend == EditorBackend::Metal;
+  // Vulkan on macOS through MoltenVK (user decision 2026-11-30, #1036 phase VK24).
+  return backend == EditorBackend::Metal || backend == EditorBackend::Vulkan;
 #else
   (void)backend;
   return false;
@@ -171,7 +188,9 @@ auto IsBackendAvailableInThisBuild(EditorBackend backend) -> bool {
 auto DefaultEditorBackendForPlatform() -> std::optional<EditorBackend> {
   // Routing follows the user's explicit selection (CLI > QSettings). This
   // default only applies before any selection exists. Windows uses Vulkan from VK19 (user
-  // decision 2026-11-29, #1036); Linux uses OpenCL when built.
+  // decision 2026-11-29, #1036); macOS uses Vulkan through MoltenVK from ALDRT phase AL4 (user
+  // decision D1 of 2026-12-03: ALDRT has no Metal kernel); Linux uses Vulkan when built, else
+  // OpenCL.
 #if defined(_WIN32)
 #if defined(HAVE_VULKAN)
   return EditorBackend::Vulkan;
@@ -183,13 +202,17 @@ auto DefaultEditorBackendForPlatform() -> std::optional<EditorBackend> {
   return std::nullopt;
 #endif
 #elif defined(__APPLE__)
-#if defined(HAVE_METAL)
+#if defined(HAVE_VULKAN)
+  return EditorBackend::Vulkan;
+#elif defined(HAVE_METAL)
   return EditorBackend::Metal;
 #else
   return std::nullopt;
 #endif
 #elif defined(__linux__)
-#if defined(HAVE_OPENCL)
+#if defined(HAVE_VULKAN)
+  return EditorBackend::Vulkan;
+#elif defined(HAVE_OPENCL)
   return EditorBackend::OpenCl;
 #else
   return std::nullopt;
@@ -199,14 +222,195 @@ auto DefaultEditorBackendForPlatform() -> std::optional<EditorBackend> {
 #endif
 }
 
-auto VulkanFallbackBackend(EditorBackendSource source) -> std::optional<EditorBackend> {
-  if (source == EditorBackendSource::CommandLine) {
+auto VulkanStartsEverySession() -> bool {
+  // macOS too from ALDRT phase AL4 (decision D1): a saved Metal choice is the fallback only, since
+  // a document with ALDRT, the default method, does not render on Metal.
+  return IsBackendAvailableInThisBuild(EditorBackend::Vulkan);
+}
+
+auto VulkanFallbackBackend(std::optional<EditorBackend> saved) -> std::optional<EditorBackend> {
+#if defined(__APPLE__)
+  // A macOS Vulkan start that cannot start uses Metal (VK24, ALDRT phase AL4).
+  (void)saved;
+  if (IsBackendAvailableInThisBuild(EditorBackend::Metal)) {
+    return EditorBackend::Metal;
+  }
+  return std::nullopt;
+#else
+  // The saved CUDA or OpenCL choice is the fallback (#1284); a saved Vulkan choice or no saved
+  // value falls back to OpenCL.
+  if (saved.has_value() && (*saved == EditorBackend::Cuda || *saved == EditorBackend::OpenCl) &&
+      IsBackendAvailableInThisBuild(*saved)) {
+    return saved;
+  }
+  for (const EditorBackend candidate : {EditorBackend::OpenCl, EditorBackend::Cuda}) {
+    if (IsBackendAvailableInThisBuild(candidate)) {
+      return candidate;
+    }
+  }
+  return std::nullopt;
+#endif
+}
+
+auto ChooseEditorBackendForStart(std::optional<EditorBackend> command_line,
+                                 std::optional<EditorBackend> saved, bool vulkan_start_override)
+    -> std::optional<EditorBackendStartChoice> {
+  if (command_line.has_value()) {
+    return EditorBackendStartChoice{*command_line, EditorBackendSource::CommandLine, std::nullopt};
+  }
+  EditorBackendStartChoice choice{};
+  if (VulkanStartsEverySession()) {
+    choice.backend = EditorBackend::Vulkan;
+    choice.source  = EditorBackendSource::Default;
+  } else if (saved.has_value()) {
+    choice.backend = *saved;
+    choice.source  = EditorBackendSource::Settings;
+  } else if (const auto def = DefaultEditorBackendForPlatform()) {
+    choice.backend = *def;
+    choice.source  = EditorBackendSource::Default;
+  } else {
     return std::nullopt;
   }
-  if (!IsBackendAvailableInThisBuild(EditorBackend::OpenCl)) {
+  if (choice.backend == EditorBackend::Vulkan) {
+    choice.vulkan_fallback = VulkanFallbackBackend(saved);
+    // "Use <backend> and Restart" (#1300): the fallback backend is the backend of the start.
+    if (vulkan_start_override && choice.vulkan_fallback.has_value()) {
+      choice.backend         = *choice.vulkan_fallback;
+      choice.source          = EditorBackendSource::StartOverride;
+      choice.vulkan_fallback = std::nullopt;
+    }
+  }
+  return choice;
+}
+
+auto OtherFallbackBackend(EditorBackend fallback) -> std::optional<EditorBackend> {
+#if defined(__APPLE__)
+  (void)fallback;
+  return std::nullopt;
+#else
+  std::optional<EditorBackend> other;
+  if (fallback == EditorBackend::Cuda) {
+    other = EditorBackend::OpenCl;
+  } else if (fallback == EditorBackend::OpenCl) {
+    other = EditorBackend::Cuda;
+  }
+  if (other.has_value() && !IsBackendAvailableInThisBuild(*other)) {
     return std::nullopt;
   }
-  return EditorBackend::OpenCl;
+  return other;
+#endif
+}
+
+auto EditorBackendStartCandidates(const EditorBackendStartChoice& choice)
+    -> std::vector<EditorBackend> {
+  std::vector<EditorBackend> candidates{choice.backend};
+  std::optional<EditorBackend> fallback;
+  if (choice.backend == EditorBackend::Vulkan && choice.vulkan_fallback.has_value()) {
+    fallback = choice.vulkan_fallback;
+    candidates.push_back(*fallback);
+  } else if (choice.source == EditorBackendSource::StartOverride) {
+    fallback = choice.backend;
+  }
+  if (fallback.has_value()) {
+    if (const auto other = OtherFallbackBackend(*fallback)) {
+      candidates.push_back(*other);
+    }
+  }
+  return candidates;
+}
+
+auto StartFirstEditorBackend(const std::vector<EditorBackend>&                 candidates,
+                             const std::function<std::string(EditorBackend)>& try_start)
+    -> EditorBackendStartResult {
+  EditorBackendStartResult result;
+  for (const EditorBackend candidate : candidates) {
+    std::string error = try_start(candidate);
+    if (error.empty()) {
+      result.backend = candidate;
+      return result;
+    }
+    result.failures.push_back({candidate, std::move(error)});
+  }
+  return result;
+}
+
+auto EncodeEditorBackendStartFailures(const std::vector<EditorBackendStartFailure>& failures)
+    -> std::string {
+  std::string text;
+  for (const auto& failure : failures) {
+    text += ToString(failure.backend);
+    text += '\t';
+    for (const char c : failure.error) {
+      text += (c == '\t' || c == '\n' || c == '\r') ? ' ' : c;
+    }
+    text += '\n';
+  }
+  return text;
+}
+
+auto DecodeEditorBackendStartFailures(std::string_view text)
+    -> std::vector<EditorBackendStartFailure> {
+  std::vector<EditorBackendStartFailure> failures;
+  while (!text.empty()) {
+    const auto line_end = text.find('\n');
+    const auto line     = text.substr(0, line_end);
+    text = line_end == std::string_view::npos ? std::string_view{} : text.substr(line_end + 1);
+    const auto tab      = line.find('\t');
+    if (tab == std::string_view::npos) {
+      continue;
+    }
+    if (const auto backend = ParseEditorBackendToken(line.substr(0, tab))) {
+      failures.push_back({*backend, std::string(line.substr(tab + 1))});
+    }
+  }
+  return failures;
+}
+
+auto WithoutFailedEditorBackends(std::vector<EditorBackend>                    candidates,
+                                 const std::vector<EditorBackendStartFailure>& failures)
+    -> std::vector<EditorBackend> {
+  std::erase_if(candidates, [&failures](EditorBackend candidate) {
+    return std::any_of(failures.begin(), failures.end(),
+                       [candidate](const auto& failure) { return failure.backend == candidate; });
+  });
+  return candidates;
+}
+
+auto OtherBackendForSession(EditorBackend active, std::optional<EditorBackend> saved)
+    -> std::optional<EditorBackend> {
+  if (active != EditorBackend::Vulkan) {
+    return std::nullopt;
+  }
+  return VulkanFallbackBackend(saved);
+}
+
+auto EvaluateVulkanStartOverride(const std::optional<VulkanStartOverride>& stored,
+                                 std::string_view                          current_driver_identity,
+                                 std::string_view current_app_version) -> VulkanStartOverrideState {
+  if (!stored.has_value()) {
+    return VulkanStartOverrideState::None;
+  }
+  if (stored->driver_identity != current_driver_identity) {
+    return VulkanStartOverrideState::EndedByDriver;
+  }
+  if (stored->app_version != current_app_version) {
+    return VulkanStartOverrideState::EndedByAppVersion;
+  }
+  return VulkanStartOverrideState::Active;
+}
+
+auto ToString(VulkanStartOverrideState state) -> const char* {
+  switch (state) {
+    case VulkanStartOverrideState::None:
+      return "none";
+    case VulkanStartOverrideState::Active:
+      return "active";
+    case VulkanStartOverrideState::EndedByDriver:
+      return "ended_by_driver";
+    case VulkanStartOverrideState::EndedByAppVersion:
+      return "ended_by_app_version";
+  }
+  return "unknown";
 }
 
 void RecordVulkanFallback(std::string reason) {
@@ -219,38 +423,26 @@ auto VulkanFallbackReason() -> std::string {
   return VulkanFallbackReasonStorage();
 }
 
-auto StoredBackendAfterVulkanDefault(std::string_view stored) -> std::string {
-  if (!IsBackendAvailableInThisBuild(EditorBackend::Vulkan)) {
-    return std::string(stored);
+void NoteEditorPhotoOpened() { g_editor_photo_opened.store(true, std::memory_order_release); }
+
+auto EditorPhotoOpened() -> bool { return g_editor_photo_opened.load(std::memory_order_acquire); }
+
+void NoteEditorFrameShown() {
+  std::function<void()> handler;
+  {
+    EditorFrameShownState& state = FrameShownState();
+    const std::lock_guard  lock(state.mutex);
+    handler = std::exchange(state.handler, nullptr);
   }
-  std::string_view trimmed = stored;
-  while (!trimmed.empty() && std::isspace(static_cast<unsigned char>(trimmed.front())) != 0) {
-    trimmed.remove_prefix(1);
+  if (handler) {
+    handler();
   }
-  while (!trimmed.empty() && std::isspace(static_cast<unsigned char>(trimmed.back())) != 0) {
-    trimmed.remove_suffix(1);
-  }
-  if (ToLowerAscii(trimmed) == "opencl") {
-    return ToString(EditorBackend::Vulkan);
-  }
-  return std::string(stored);
 }
 
-auto ReadSavedBackendWithVulkanDefault(QSettings& settings, const char* key) -> QString {
-  QString stored = settings.value(QLatin1String(key)).toString();
-  const auto applied_key = QLatin1String(kVulkanDefaultAppliedSettingsKey);
-  if (!IsBackendAvailableInThisBuild(EditorBackend::Vulkan) || settings.value(applied_key).toBool()) {
-    return stored;
-  }
-  const QByteArray encoded = stored.toUtf8();
-  const QString    moved   = QString::fromStdString(StoredBackendAfterVulkanDefault(
-      std::string_view(encoded.constData(), static_cast<std::size_t>(encoded.size()))));
-  if (moved != stored) {
-    settings.setValue(QLatin1String(key), moved);
-  }
-  settings.setValue(applied_key, true);
-  settings.sync();
-  return moved;
+void SetEditorFrameShownHandler(std::function<void()> handler) {
+  EditorFrameShownState& state = FrameShownState();
+  const std::lock_guard  lock(state.mutex);
+  state.handler = std::move(handler);
 }
 
 void SetActiveEditorBackend(EditorBackend backend) {

@@ -16,6 +16,8 @@ Dialog {
     readonly property bool applying: controller && controller.busy && !controller.scanning
                                      && controller.state !== "recovery"
     property bool confirming: false
+    property bool confirmingReopen: false
+    readonly property bool packageConflict: !!controller && controller.packageConflict === true
     parent: Overlay.overlay
     modal: true
     focus: true
@@ -31,7 +33,11 @@ Dialog {
     x: parent ? Math.round((parent.width - width) / 2) : 0
     y: parent ? Math.round((parent.height - height) / 2) : 0
     closePolicy: Popup.CloseOnEscape
-    onClosed: confirming = false
+    onClosed: {
+        confirming = false
+        confirmingReopen = false
+    }
+    onPackageConflictChanged: if (!packageConflict) confirmingReopen = false
     onApplyingChanged: if (applying) open()
     background: Rectangle {
         color: root.applying ? appTheme.bgDeepColor : appTheme.cardSurfaceColor
@@ -108,7 +114,8 @@ Dialog {
                 objectName: "maintenanceScanButton"
                 Layout.alignment: Qt.AlignLeft
                 text: root.controller && root.controller.scanning ? qsTr("Cancel scan") : qsTr("Scan project")
-                enabled: root.controller && root.controller.available && (!root.controller.busy || root.controller.scanning)
+                enabled: root.controller && root.controller.available && !root.packageConflict
+                         && (!root.controller.busy || root.controller.scanning)
                 onClicked: {
                     root.confirming = false
                     if (root.controller.scanning) root.controller.CancelScan()
@@ -122,7 +129,7 @@ Dialog {
                 text: qsTr("Save source-change icons on Library thumbnails")
                 checked: true
                 enabled: root.controller && root.controller.available && !root.controller.busy
-                         && !root.confirming
+                         && !root.confirming && !root.packageConflict
                 Accessible.description: qsTr("The review lists detected changes either way. This option saves or clears thumbnail icons when you scan.")
                 ToolTip.text: markChangedSources.Accessible.description
                 ToolTip.visible: enabled && markHover.hovered
@@ -146,6 +153,36 @@ Dialog {
                 Accessible.name: text
             }
             AlertBadge { Layout.fillWidth: true; text: root.controller ? root.controller.error : "" }
+            Caption {
+                Layout.fillWidth: true
+                visible: root.packageConflict && root.confirmingReopen
+                text: qsTr("Reopening loads the saved project and discards unsaved changes in this session.")
+            }
+            RowLayout {
+                visible: root.packageConflict
+                spacing: appTheme.spaceSm
+                Action {
+                    text: qsTr("Cancel")
+                    visible: root.confirmingReopen
+                    onClicked: root.confirmingReopen = false
+                }
+                Action {
+                    objectName: "maintenanceReopenButton"
+                    text: root.confirmingReopen ? qsTr("Discard and Reopen")
+                                                : qsTr("Reopen Saved Project…")
+                    kind: root.confirmingReopen ? "danger" : "normal"
+                    enabled: root.controller && root.controller.available && !root.controller.busy
+                             && appModules.interactionPolicy.canChangeStateAsUser
+                    onClicked: {
+                        if (root.confirmingReopen) {
+                            root.confirmingReopen = false
+                            root.controller.ReopenAfterConflict(true)
+                        } else {
+                            root.confirmingReopen = true
+                        }
+                    }
+                }
+            }
             RowLayout {
                 Layout.fillWidth: true
                 spacing: appTheme.spaceMd
@@ -200,7 +237,11 @@ Dialog {
                 clip: true
                 spacing: appTheme.spaceSm
                 model: root.findings
-                ScrollBar.vertical: ScrollBar {}
+                ScrollBar.vertical: AlcedoScrollBar {
+                    id: findingsScrollBar
+                    policy: list.height > 0 && list.contentHeight > list.height
+                            ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                }
                 delegate: Rectangle {
                     id: row
                     required property double entryId
@@ -212,7 +253,7 @@ Dialog {
                     required property var retainedId
                     required property bool removable
                     required property bool selected
-                    width: list.width
+                    width: Math.max(0, list.width - findingsScrollBar.implicitWidth)
                     implicitHeight: fields.implicitHeight + appTheme.spaceMd * 2
                     color: appTheme.bgBaseColor
                     radius: appTheme.controlRadiusSmall
@@ -277,9 +318,27 @@ Dialog {
                 Layout.fillWidth: true
                 spacing: appTheme.spaceSm
                 enabled: root.controller && !root.controller.busy && !root.confirming
-                Action { Layout.fillWidth: true; Layout.preferredWidth: 0; text: qsTr("Select removable duplicates"); onClicked: root.findings.SelectKind(0) }
-                Action { Layout.fillWidth: true; Layout.preferredWidth: 0; text: qsTr("Select removable missing entries"); onClicked: root.findings.SelectKind(1) }
-                Action { Layout.fillWidth: true; Layout.preferredWidth: 0; text: qsTr("Clear selection"); onClicked: root.findings.ClearSelection() }
+                Action {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 0
+                    text: qsTr("Select removable duplicates")
+                    enabled: !!root.findings && root.findings.canSelectDuplicates
+                    onClicked: root.findings.SelectKind(0)
+                }
+                Action {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 0
+                    text: qsTr("Select removable missing entries")
+                    enabled: !!root.findings && root.findings.canSelectMissing
+                    onClicked: root.findings.SelectKind(1)
+                }
+                Action {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 0
+                    text: qsTr("Clear selection")
+                    enabled: !!root.findings && root.findings.selectedCount > 0
+                    onClicked: root.findings.ClearSelection()
+                }
             }
             Label {
                 Layout.fillWidth: true

@@ -16,6 +16,8 @@ set(EDITOR_RHI_BACKEND_TYPE_SRCS
 )
 set(EDITOR_RHI_STARTUP_SRCS
     "${ALCEDO_EDITOR_RHI_ROOT}/editor_startup.cpp"
+    "${ALCEDO_EDITOR_RHI_ROOT}/vblank_update_gate.cpp"
+    "${ALCEDO_INCLUDE_ROOT}/ui/editor_rhi/vblank_update_gate.hpp"
 )
 if(WIN32 AND ALCEDO_CUDA_ENABLED)
     list(APPEND EDITOR_RHI_STARTUP_SRCS
@@ -37,10 +39,39 @@ if(ALCEDO_METAL_ENABLED)
     target_compile_definitions(EditorRhiBackendTypes PUBLIC HAVE_METAL)
 endif()
 
+# The Vulkan start override of "Use <backend> and Restart" (#1300): its settings storage and the
+# GPU driver identity that ends it. One version define, so every reader and the writer agree.
+# The Vulkan session marker of the GUI start (#1303) writes the same override.
+def_library(EditorBackendStartOverride
+    SOURCES
+        "${ALCEDO_EDITOR_RHI_ROOT}/editor_backend_start_override.cpp"
+        "${ALCEDO_EDITOR_RHI_ROOT}/vulkan_session_marker.cpp"
+        "${ALCEDO_INCLUDE_ROOT}/ui/editor_rhi/editor_backend_start_override.hpp"
+        "${ALCEDO_INCLUDE_ROOT}/ui/editor_rhi/vulkan_session_marker.hpp"
+    PUBLIC_DEPS Qt6::Core EditorRhiBackendTypes
+    PRIVATE_DEPS ErrorRecord
+)
+target_compile_definitions(EditorBackendStartOverride PRIVATE
+    ALCEDO_APP_VERSION="${PROJECT_VERSION}"
+)
+if(WIN32)
+    target_link_libraries(EditorBackendStartOverride PRIVATE dxgi)
+endif()
+
+# The Vulkan start check in a child process (#1302): the child run, the saved pass, and the folder
+# of the Vulkan pipeline cache file that the check and the application share.
+def_library(EditorBackendStartCheck
+    SOURCES
+        "${ALCEDO_EDITOR_RHI_ROOT}/vulkan_start_check.cpp"
+        "${ALCEDO_INCLUDE_ROOT}/ui/editor_rhi/vulkan_start_check.hpp"
+    PUBLIC_DEPS Qt6::Core EditorRhiBackendTypes EditorBackendStartOverride
+)
+
 set(EDITOR_RHI_UNIFIED_VIEWPORT_SRCS
     ${EDITOR_RHI_STARTUP_SRCS}
     "${ALCEDO_EDITOR_RHI_ROOT}/lease_target_adapters.cpp"
     "${ALCEDO_EDITOR_RHI_ROOT}/vulkan_lease_adapter.cpp"
+    "${ALCEDO_EDITOR_RHI_ROOT}/vulkan_metal_lease_adapter.cpp"
     "${ALCEDO_EDITOR_RHI_ROOT}/direct_present_queue.cpp"
     "${ALCEDO_EDITOR_RHI_ROOT}/direct_frame_sink.cpp"
     "${ALCEDO_EDITOR_RHI_ROOT}/viewport_mask_coverage_sink.cpp"
@@ -99,7 +130,7 @@ def_library(EditorRhiViewport
         Qt6::OpenGL
         Qt6::ShaderTools
         opencv_core
-    PRIVATE_DEPS AppDiagnostics
+    PRIVATE_DEPS AppDiagnostics EditorBackendStartCheck
 )
 if(ALCEDO_CUDA_ENABLED)
     target_compile_definitions(EditorRhiViewport PUBLIC HAVE_CUDA)
@@ -122,8 +153,9 @@ if(ALCEDO_METAL_ENABLED)
     target_link_libraries(EditorRhiViewport PUBLIC MetalContext alcedo::metal_cpp)
 endif()
 if(ALCEDO_VULKAN_ENABLED)
-    # The Vulkan pairing of the editor (#1036, phase VK18): the display device of VulkanContext,
-    # the shared frame images, and Qt Quick on Vulkan.
+    # The Vulkan pairing of the editor (#1036): the display device of VulkanContext, the shared
+    # frame images, and Qt Quick on Vulkan (Windows, phase VK18); the frame images as Metal
+    # textures of Qt Quick on Metal (macOS, phase VK24, with MetalContext and metal-cpp above).
     target_link_libraries(EditorRhiViewport PUBLIC VulkanContext)
 endif()
 if(APPLE)
@@ -170,6 +202,7 @@ def_library(EditorRhiHarnessLib
         Qt6::Quick
         Qt6::OpenGL
         Qt6::ShaderTools
+    PRIVATE_DEPS EditorBackendStartCheck
 )
 if(APPLE)
     set_source_files_properties(

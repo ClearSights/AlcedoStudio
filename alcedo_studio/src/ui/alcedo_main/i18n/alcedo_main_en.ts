@@ -1055,6 +1055,14 @@
     <message><source>A photo stack command is running.</source><translation>A photo stack command is running.</translation></message>
     <message><source>Save pending photo stack changes or explicitly close the project with Discard before replacing it.</source><translation>Save pending photo stack changes or explicitly close the project with Discard before replacing it.</translation></message>
     <message>
+        <source>The project package changed on disk.</source>
+        <translation>The project package changed on disk.</translation>
+    </message>
+    <message>
+        <source>Return to the Library and wait for the editor before reopening the project.</source>
+        <translation>Return to the Library and wait for the editor before reopening the project.</translation>
+    </message>
+    <message>
         <location filename="../album_backend/image_controller.cpp" line="+51"/>
         <source>Capture</source>
         <translation>Capture</translation>
@@ -1222,12 +1230,12 @@ Alcedo will use %1 instead.</translation>
 
 %1
 
-Alcedo uses OpenCL instead.</source>
+Alcedo uses %2 instead.</source>
         <translation>Vulkan cannot start on this computer.
 
 %1
 
-Alcedo uses OpenCL instead.</translation>
+Alcedo uses %2 instead.</translation>
     </message>
     <message>
         <location line="+3"/>
@@ -2691,6 +2699,10 @@ Original source files on disk will be kept.</source>
             <numerusform>%n star</numerusform>
             <numerusform>%n stars</numerusform>
         </translation>
+    </message>
+    <message>
+        <source>Clear rating</source>
+        <translation type="unfinished"></translation>
     </message>
 </context>
 <context>
@@ -5433,12 +5445,6 @@ Create a new layer above it and draw the Mask there?</source>
 <context>
     <name>QObject</name>
     <message>
-        <location filename="../album_backend/thumbnail_manager.cpp" line="+153"/>
-        <location line="+106"/>
-        <source>Source file was moved or deleted: %1</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <location line="+6"/>
         <location filename="../album_backend/search_controller.cpp" line="+698"/>
         <location line="+4"/>
@@ -5840,6 +5846,16 @@ Create a new layer above it and draw the Mask there?</source>
     </message>
     <message>
         <location line="+15"/>
+        <source>In use</source>
+        <translation>In use</translation>
+    </message>
+    <message>
+        <location line="+24"/>
+        <source>Fallback backend</source>
+        <translation>Fallback backend</translation>
+    </message>
+    <message>
+        <location line="+1"/>
         <source>Backend</source>
         <translation>Backend</translation>
     </message>
@@ -7121,6 +7137,18 @@ CLIP / SigLIP 这类视觉语言模型会把图像和文字映射到同一语义
 <context>
     <name>ProjectMaintenanceDialog</name>
     <message>
+        <source>Reopening loads the saved project and discards unsaved changes in this session.</source>
+        <translation>Reopening loads the saved project and discards unsaved changes in this session.</translation>
+    </message>
+    <message>
+        <source>Discard and Reopen</source>
+        <translation>Discard and Reopen</translation>
+    </message>
+    <message>
+        <source>Reopen Saved Project…</source>
+        <translation>Reopen Saved Project…</translation>
+    </message>
+    <message>
         <source>Choose maintenance backup folder</source>
         <translation>Choose maintenance backup folder</translation>
     </message>
@@ -7306,6 +7334,10 @@ CLIP / SigLIP 这类视觉语言模型会把图像和文字映射到同一语义
     <message>
         <source>%1 findings. Select entries to remove.</source>
         <translation>%1 findings. Select entries to remove.</translation>
+    </message>
+    <message>
+        <source>%1 findings. No entries can be removed.</source>
+        <translation>%1 findings. No entries can be removed.</translation>
     </message>
     <message>
         <source>Scan canceled</source>

@@ -1,17 +1,24 @@
 // Copyright 2026 Yurun Zi
 // SPDX-License-Identifier: GPL-3.0-only
+#include <QFile>
 #include <QSignalSpy>
+#include <QTest>
+#include <QUrl>
 #include <chrono>
 #include <fstream>
 #include <future>
 
 #include "../automation/automation_in_process_session.hpp"
 #include "../support/project_maintenance_fixture.hpp"
+#include "app/mount_service.hpp"
 #include "app/project_package_service.hpp"
 #include "sleeve/storage.hpp"
 #include "storage/mapper/sleeve/element/file_mapper.hpp"
 #include "support/storage_test_access.hpp"
 #include "ui/alcedo_main/album_backend/application_module_host.hpp"
+#include "ui/alcedo_main/album_backend/folder_controller.hpp"
+#include "ui/alcedo_main/album_backend/mount_scan_coordinator.hpp"
+#include "ui/alcedo_main/album_backend/path_utils.hpp"
 #include "ui/alcedo_main/automation/automation_project_commands.hpp"
 
 namespace alcedo::ui {
@@ -32,15 +39,18 @@ class ProjectMaintenanceControllerTest : public ::testing::Test {
     std::filesystem::copy_file(std::filesystem::path(__FILE__).parent_path().parent_path() /
                                    "resources/raster/adobe_rgb_exif_r03_no_icc.jpg",
                                source);
+    ASSERT_NO_FATAL_FAILURE(ImportPhotos(host, {source, source}));
+  }
+  void ImportPhotos(ApplicationModuleHost& host, const std::vector<image_path_t>& sources) {
     auto completion   = std::make_shared<std::promise<ImportResult>>();
     auto future       = completion->get_future();
     auto job          = std::make_shared<ImportJob>();
     job->on_finished_ = [completion](const auto& result) { completion->set_value(result); };
     ImportOptions options;
     options.skip_duplicates = false;
-    host.project()->handler().import_service()->ImportToFolder({source, source}, {}, options, job);
+    host.project()->handler().import_service()->ImportToFolder(sources, {}, options, job);
     ASSERT_EQ(future.wait_for(std::chrono::seconds(90)), std::future_status::ready);
-    ASSERT_EQ(future.get().imported_, 2);
+    ASSERT_EQ(future.get().imported_, sources.size());
     host.project()->handler().import_service()->SyncImports(job->import_log_->Snapshot(), L"");
     ASSERT_TRUE(job->IsCancelationAcked());
   }
@@ -80,6 +90,10 @@ TEST_F(ProjectMaintenanceControllerTest, EnabledScanPackagesMarksAndReviewOnlyKe
   ASSERT_TRUE(scanned.wait(15000));
   ASSERT_TRUE(scanned.takeFirst().front().toBool()) << maintenance->Error().toStdString();
   EXPECT_EQ(maintenance->SourceChangedEntries().size(), 2);
+  EXPECT_EQ(maintenance->Model()->MatchingCount(), 2);
+  EXPECT_FALSE(maintenance->Model()->CanSelectDuplicates());
+  EXPECT_FALSE(maintenance->Model()->CanSelectMissing());
+  EXPECT_TRUE(maintenance->Message().contains(QStringLiteral("No entries can be removed.")));
 
   ProjectPackageService packages;
   std::filesystem::path db, meta;
@@ -115,6 +129,71 @@ TEST_F(ProjectMaintenanceControllerTest, DialogReopenShowsCurrentScan) {
   // Opening a view reads this same host-owned controller; no view owns the scan lifetime.
   EXPECT_EQ(host.maintenance(), maintenance);
   EXPECT_FALSE(maintenance->Busy());
+}
+TEST_F(ProjectMaintenanceControllerTest, ConflictingMarkSaveRequiresConfirmationToReloadNewerSave) {
+  ApplicationModuleHost earlier;
+  ASSERT_NO_FATAL_FAILURE(Open(earlier));
+  ASSERT_NO_FATAL_FAILURE(ImportDuplicates(earlier));
+  ASSERT_TRUE(earlier.project()->SaveProject());
+  auto& maintenance = *earlier.maintenance();
+  EXPECT_FALSE(maintenance.ReopenAfterConflict(true));
+  const auto            package    = earlier.project()->handler().package_path();
+  const auto            earlier_db = earlier.project()->handler().db_path();
+
+  ApplicationModuleHost later;
+  QSignalSpy            newer_loaded(later.project(), &ProjectModule::ProjectChanged);
+  ASSERT_TRUE(later.project()->LoadProject(maintenance.ProjectPath()));
+  ASSERT_TRUE(newer_loaded.wait(15000));
+  const auto directory   = std::filesystem::path(directory_.path().toStdWString());
+  const auto newer_photo = directory / "newer-photo.jpg";
+  std::filesystem::copy_file(directory / "photo.jpg", newer_photo);
+  ASSERT_NO_FATAL_FAILURE(ImportPhotos(later, {newer_photo}));
+  ASSERT_TRUE(later.project()->SaveProject());
+  const auto newer_digest = ProjectMaintenancePackage::Digest(package);
+
+  // An enabled source-change scan is also a Maintenance writer and cannot replace the package.
+  std::ofstream(directory / "photo.jpg", std::ios::binary) << "replacement source";
+  QSignalSpy scanned(&maintenance, &ProjectMaintenanceController::ScanFinished);
+  ASSERT_TRUE(maintenance.Scan(true));
+  ASSERT_TRUE(scanned.wait(15000));
+  EXPECT_FALSE(scanned.front().front().toBool());
+  EXPECT_TRUE(maintenance.HasPackageConflict());
+  EXPECT_FALSE(earlier.mount_scans()->IsStarted());
+  EXPECT_FALSE(maintenance.ReopenAfterConflict(false));
+  EXPECT_EQ(earlier.project()->handler().db_path(), earlier_db);
+  EXPECT_EQ(ProjectMaintenancePackage::Digest(package), newer_digest);
+
+  // A failed verified reopen keeps the old workspace and allows a retry.
+  const auto saved_copy = directory / "newer.alcd";
+  std::filesystem::copy_file(package, saved_copy);
+  QFile damaged(maintenance.ProjectPath());
+  ASSERT_TRUE(damaged.open(QIODevice::ReadWrite));
+  const auto offset = damaged.size() - 1;
+  ASSERT_TRUE(damaged.seek(offset));
+  char byte = 0;
+  ASSERT_EQ(damaged.read(&byte, 1), 1);
+  byte ^= 1;
+  ASSERT_TRUE(damaged.seek(offset));
+  ASSERT_EQ(damaged.write(&byte, 1), 1);
+  damaged.close();
+  QSignalSpy reload_state(earlier.project(), &ProjectModule::ProjectLoadStateChanged);
+  ASSERT_TRUE(maintenance.ReopenAfterConflict(true));
+  ASSERT_TRUE(reload_state.wait(15000));
+  EXPECT_TRUE(maintenance.HasPackageConflict());
+  EXPECT_FALSE(earlier.mount_scans()->IsStarted());
+  EXPECT_EQ(earlier.project()->handler().db_path(), earlier_db);
+  std::filesystem::copy_file(saved_copy, package,
+                             std::filesystem::copy_options::overwrite_existing);
+
+  QSignalSpy reloaded(earlier.project(), &ProjectModule::ProjectChanged);
+  ASSERT_TRUE(maintenance.ReopenAfterConflict(true));
+  ASSERT_TRUE(reloaded.wait(15000));
+  EXPECT_FALSE(maintenance.HasPackageConflict());
+  EXPECT_NE(earlier.project()->handler().db_path(), earlier_db);
+  const auto reopened_storage = earlier.project()->handler().project()->GetStorage();
+  EXPECT_EQ(reopened_storage->GetElementStore().CountFilesInFolder(0), 3);
+  EXPECT_EQ(reopened_storage->GetProjectMaintenanceStore().Inspect(3).source_path, newer_photo);
+  EXPECT_EQ(ProjectMaintenancePackage::Digest(package), newer_digest);
 }
 TEST_F(ProjectMaintenanceControllerTest, ScanCancelLeavesApplyDisabled) {
   ApplicationModuleHost host;
@@ -162,13 +241,14 @@ TEST_F(ProjectMaintenanceControllerTest, RemoveSelectedCommandRequiresExplicitId
       EXPECT_TRUE(schema.value("required").toArray().contains(QStringLiteral("element_ids")));
     }
 }
-TEST_F(ProjectMaintenanceControllerTest, SuccessfulApplyReopensAndReportsActualCounts) {
+TEST_F(ProjectMaintenanceControllerTest, FirstPackagePublicationReopensAndReportsActualCounts) {
   ApplicationModuleHost host;
   Open(host);
   ImportDuplicates(host);
   const auto id = ScanAndSelect(host);
   ASSERT_NE(id, 0);
   const auto path          = host.project()->handler().package_path();
+  ASSERT_FALSE(std::filesystem::exists(path));
   bool       progress_seen = false;
   QObject::connect(host.maintenance(), &ProjectMaintenanceController::Changed, &host, [&] {
     if (host.maintenance()->ProgressDeterminate()) {
@@ -195,6 +275,7 @@ TEST_F(ProjectMaintenanceControllerTest, SuccessfulApplyReopensAndReportsActualC
   EXPECT_FALSE(host.maintenance()->ProgressDeterminate());
   EXPECT_EQ(host.maintenance()->RemovedCount(), 1);
   EXPECT_EQ(host.maintenance()->RetainedCount(), 1);
+  EXPECT_TRUE(std::filesystem::exists(path));
   EXPECT_EQ(host.project()->handler().package_path(), path);
   EXPECT_EQ(
       host.project()->handler().project()->GetStorage()->GetElementStore().CountFilesInFolder(0),
@@ -206,6 +287,113 @@ TEST_F(ProjectMaintenanceControllerTest, SuccessfulApplyReopensAndReportsActualC
   ASSERT_TRUE(scanned.wait(15000));
   EXPECT_EQ(host.maintenance()->Model()->MatchingCount(), 0);
 }
+TEST_F(ProjectMaintenanceControllerTest, ApplyWaitsForMountWorkerAndRestartsScansAfterReopen) {
+  ApplicationModuleHost host;
+  Open(host);
+  ImportDuplicates(host);
+  const auto id = ScanAndSelect(host);
+  ASSERT_NE(id, 0);
+  auto& scans = *host.mount_scans();
+  ASSERT_TRUE(scans.IsStarted());
+
+  QSignalSpy finished(host.maintenance(), &ProjectMaintenanceController::Finished);
+  bool       package_started = false;
+  QObject::connect(host.maintenance(), &ProjectMaintenanceController::Changed, &host, [&] {
+    const auto state = host.maintenance()->State();
+    if (state == QStringLiteral("applying") || state == QStringLiteral("reopening")) {
+      package_started = true;
+      EXPECT_FALSE(scans.IsStarted());
+    }
+  });
+
+  std::promise<void> finish_mount_operation;
+  const auto         can_finish = finish_mount_operation.get_future().share();
+  const bool mount_started      = scans.RunMountOperation([can_finish] { can_finish.wait(); }, {});
+  EXPECT_TRUE(mount_started);
+  const bool apply_started = host.maintenance()->ApplyIds({id});
+  QTest::qWait(100);
+  EXPECT_FALSE(package_started);
+  EXPECT_FALSE(scans.RunMountOperation([] {}, {}));
+  finish_mount_operation.set_value();
+
+  ASSERT_TRUE(apply_started);
+  ASSERT_TRUE(finished.wait(30000));
+  EXPECT_TRUE(finished.front().front().toBool()) << host.maintenance()->Error().toStdString();
+  EXPECT_TRUE(package_started);
+  EXPECT_TRUE(scans.IsStarted());
+}
+
+TEST_F(ProjectMaintenanceControllerTest, MountsStayPausedAfterConflictUntilTheNewerSaveLoads) {
+  // A directory notification cannot run the pending scan before Maintenance reaches its
+  // stop/restart boundary. The actual mount coordinator still scans on project open.
+  ApplicationModuleHost earlier(nullptr, {}, {}, MountWatcherMode::kOff);
+  ASSERT_NO_FATAL_FAILURE(Open(earlier));
+  ASSERT_NO_FATAL_FAILURE(ImportDuplicates(earlier));
+  const auto directory         = std::filesystem::path(directory_.path().toStdWString());
+  const auto mounted_directory = directory / "mounted";
+  std::filesystem::create_directory(mounted_directory);
+  earlier.folders()->MountFolder(QUrl::fromLocalFile(album_util::PathToQString(mounted_directory)));
+  auto* earlier_mounts = earlier.project()->handler().project()->GetMountService().get();
+  ASSERT_TRUE(QTest::qWaitFor(
+      [&] { return earlier_mounts->ListMounts().size() == 1 && earlier.IsIdle(); }, 15000));
+  const auto mount_folder_id = earlier_mounts->ListMounts().front().record.root_folder_id;
+  ASSERT_TRUE(earlier.project()->SaveProject());
+  const auto selected = ScanAndSelect(earlier);
+  ASSERT_NE(selected, 0);
+  auto&                 maintenance = *earlier.maintenance();
+  const auto            package     = earlier.project()->handler().package_path();
+
+  ApplicationModuleHost later(nullptr, {}, {}, MountWatcherMode::kOff);
+  QSignalSpy            later_loaded(later.project(), &ProjectModule::ProjectChanged);
+  ASSERT_TRUE(later.project()->LoadProject(maintenance.ProjectPath()));
+  ASSERT_TRUE(later_loaded.wait(15000));
+  ASSERT_TRUE(QTest::qWaitFor([&] { return later.IsIdle(); }, 15000));
+  const auto newer_photo = directory / "saved-by-later-session.jpg";
+  std::filesystem::copy_file(directory / "photo.jpg", newer_photo);
+  ASSERT_NO_FATAL_FAILURE(ImportPhotos(later, {newer_photo}));
+  ASSERT_TRUE(later.project()->SaveProject());
+  const auto newer_digest = ProjectMaintenancePackage::Digest(package);
+  auto&      later_store =
+      later.project()->handler().project()->GetStorage()->GetProjectMaintenanceStore();
+  const auto ordinary_ids = later_store.ListEntryIds(0);
+  ASSERT_EQ(ordinary_ids.size(), 3);
+  const auto newer_id = ordinary_ids.back();
+  ASSERT_EQ(later_store.Inspect(newer_id).source_path, newer_photo);
+
+  std::filesystem::copy_file(directory / "photo.jpg", mounted_directory / "pending.jpg");
+  ASSERT_TRUE(earlier.mount_scans()->IsStarted());
+  ASSERT_TRUE(earlier.IsIdle());
+  ASSERT_EQ(earlier_mounts->ListMounts().front().present_count, 0);
+  ASSERT_EQ(ProjectMaintenancePackage::Digest(package), newer_digest);
+
+  QSignalSpy finished(&maintenance, &ProjectMaintenanceController::Finished);
+  ASSERT_TRUE(maintenance.ApplyIds({selected}));
+  ASSERT_TRUE(finished.wait(30000));
+  ASSERT_FALSE(finished.front().front().toBool());
+  ASSERT_TRUE(maintenance.HasPackageConflict());
+  EXPECT_FALSE(maintenance.Scan());
+  ASSERT_TRUE(QTest::qWaitFor([&] { return earlier.IsIdle(); }, 15000));
+  EXPECT_FALSE(earlier.mount_scans()->IsStarted());
+  EXPECT_EQ(earlier_mounts->ListMounts().front().present_count, 0);
+  ASSERT_EQ(ProjectMaintenancePackage::Digest(package), newer_digest);
+
+  QSignalSpy reloaded(earlier.project(), &ProjectModule::ProjectChanged);
+  ASSERT_TRUE(maintenance.ReopenAfterConflict(true));
+  ASSERT_TRUE(reloaded.wait(15000));
+  ASSERT_TRUE(QTest::qWaitFor(
+      [&] { return earlier.mount_scans()->IsStarted() && earlier.IsIdle(); }, 15000));
+
+  ProjectPackageService packages;
+  std::filesystem::path readback_db, readback_meta;
+  QString               error;
+  ASSERT_TRUE(packages.UnpackProjectToWorkspace(package, directory, QStringLiteral("readback"),
+                                                &readback_db, &readback_meta, &error))
+      << error.toStdString();
+  Storage readback(readback_db);
+  EXPECT_EQ(readback.GetProjectMaintenanceStore().Inspect(newer_id).source_path, newer_photo);
+  EXPECT_EQ(readback.GetElementStore().CountFilesInFolder(mount_folder_id), 1);
+}
+
 TEST_F(ProjectMaintenanceControllerTest, InvalidNumericIdsCannotStartBackupOrRemoval) {
   ApplicationModuleHost host;
   Open(host);

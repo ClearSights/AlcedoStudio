@@ -957,7 +957,7 @@ TEST(EditorOverlayInteractionTest, ReleasingStaleDetailSlotUnblocksReplacementDe
   queue.InvalidateSessionEpoch(1, 42);
   queue.SetConsumerAvailable(true);
 
-  const auto occupy_layer = [&](FrameRole role, std::uintptr_t handle) {
+  const auto write_frame = [&](FrameRole role, std::uintptr_t handle) {
     constexpr int width    = 1600;
     constexpr int height   = 900;
     const auto    prepared = queue.PrepareWrite(width, height, 1, 42);
@@ -976,6 +976,9 @@ TEST(EditorOverlayInteractionTest, ReleasingStaleDetailSlotUnblocksReplacementDe
     FramePreviewMetadata metadata{};
     metadata.frame_role = role;
     queue.NotifyReady(prepared.slot_index, FramePresentationMode::ViewportTransformed, metadata);
+  };
+  const auto occupy_layer = [&](FrameRole role, std::uintptr_t handle) {
+    write_frame(role, handle);
     const auto consumed = queue.ConsumeNewestReady(role, 1, 42);
     EXPECT_TRUE(consumed.has_value());
     return consumed ? consumed->slot.index : -1;
@@ -987,8 +990,10 @@ TEST(EditorOverlayInteractionTest, ReleasingStaleDetailSlotUnblocksReplacementDe
   ASSERT_GE(interactive_slot, 0);
   ASSERT_GE(quality_slot, 0);
   ASSERT_GE(detail_slot, 0);
+  // A quality frame waits for the next scene-graph pass in the remaining slot.
+  write_frame(FrameRole::QualityBase, 4);
 
-  // Three persistent renderer layers occupy the fixed three-slot queue.
+  // The persistent renderer layers and the waiting frame occupy every slot of the queue.
   EXPECT_FALSE(queue.PrepareWrite(1600, 900, 1, 42).ok);
 
   // synchronize() now performs this release as soon as the view ROI differs.

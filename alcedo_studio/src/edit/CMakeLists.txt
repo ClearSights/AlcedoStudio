@@ -89,6 +89,7 @@ set(EDIT_GRAPH_SRCS
     ${ALCEDO_SRC_ROOT}/edit/graph/develop_color_transform.cpp
     ${ALCEDO_SRC_ROOT}/edit/graph/develop_node_model.cpp
     ${ALCEDO_SRC_ROOT}/edit/graph/develop_raster_input.cpp
+    ${ALCEDO_SRC_ROOT}/edit/graph/aldrt_params.cpp
     ${ALCEDO_SRC_ROOT}/edit/graph/drt_node_model.cpp
     ${ALCEDO_SRC_ROOT}/edit/graph/image_geometry_model.cpp
     ${ALCEDO_SRC_ROOT}/edit/graph/pipeline_document.cpp
@@ -165,6 +166,7 @@ endif()
 def_library(EditRuntimeDrt
     SOURCES
         ${ALCEDO_SRC_ROOT}/edit/runtime/drt/drt_output_resolver.cpp
+        ${ALCEDO_SRC_ROOT}/edit/runtime/drt/aldrt_runtime.cpp
         ${ALCEDO_SRC_ROOT}/edit/runtime/drt/aces_odt_runtime.cpp
         ${ALCEDO_SRC_ROOT}/edit/runtime/drt/aces2_reference_runtime.cpp
         ${ALCEDO_SRC_ROOT}/edit/runtime/drt/open_drt_runtime.cpp
@@ -435,7 +437,7 @@ if(ALCEDO_VULKAN_ENABLED)
             ${ALCEDO_SRC_ROOT}/edit/runtime/vulkan/vulkan_staging_buffers.cpp
             ${ALCEDO_SRC_ROOT}/edit/runtime/vulkan/vulkan_submission_split.cpp
         PUBLIC_DEPS EditRuntime VulkanContext
-        PRIVATE_DEPS AlcedoLog
+        PRIVATE_DEPS AlcedoLog PreviewPerformance
     )
     # The lens calibration of the Develop pass on Vulkan (#1036, phase VK5); its kernel group is
     # in src/vulkan/CMakeLists.txt.
@@ -466,7 +468,7 @@ if(ALCEDO_VULKAN_ENABLED)
                 ${ALCEDO_SRC_ROOT}/edit/runtime/vulkan/vulkan_primary_grade_pass.cpp
         PUBLIC_DEPS EditRuntimeVulkan EditInput
         PRIVATE_DEPS RawProcessorOpVulkan EditRuntimeLensVulkan EditRuntimeLens PreviewPerformance
-                     EditRuntimeDrt EditRuntimeFilm VulkanDemosaicNet
+                     EditRuntimeDrt EditRuntimeFilm VulkanDemosaicNet AlcedoLog
     )
 endif()
 

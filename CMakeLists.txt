@@ -9,7 +9,7 @@ endif()
 #set(CMAKE_CXX_COMPILER "clang++")
 # Compiler flags.
 
-project(alcedo VERSION 0.3.7 LANGUAGES C CXX)
+project(alcedo VERSION 0.3.8 LANGUAGES C CXX)
 
 # Update metadata is compiled into the application. Release builds must set a
 # real Ed25519 public key. An empty key disables network update checks instead
@@ -457,23 +457,38 @@ elseif(ALCEDO_ENABLE_OPENCL)
 endif()
 
 # Vulkan compute backend (#1036, docs/roadmap/alcedo_studio/edit/vulkan_compute_backend_plan.md).
-# ON by default on Windows (user decision 2026-11-28). macOS renders with Metal only, and the
-# Linux build has no Vulkan path yet, so the option is OFF there. The build needs slangc and
-# spirv-val of the Vulkan SDK. The volk loader and VulkanMemoryAllocator come from vcpkg; volk
-# loads vulkan-1.dll at run time, so the build does not link the Vulkan loader.
-if(WIN32)
+# ON by default on Windows (user decision 2026-11-28) and on macOS (user decision 2026-11-30,
+# phase VK24: Vulkan through MoltenVK, next to Metal). The Linux build has no Vulkan path yet, so
+# the option is OFF there. The build needs slangc and spirv-val of the Vulkan SDK, volk, and
+# VulkanMemoryAllocator: vcpkg on Windows; on macOS Homebrew (vulkan-volk, molten-vk,
+# spirv-tools) and scripts/install_vulkan_tools_macos.sh (Slang and VMA) in ALCEDO_VULKAN_TOOLS_DIR.
+# volk loads the Vulkan loader (or the MoltenVK of a macOS package) at run time, so the build does
+# not link it.
+if(WIN32 OR APPLE)
     set(_alcedo_vulkan_default ON)
 else()
     set(_alcedo_vulkan_default OFF)
 endif()
 option(ALCEDO_ENABLE_VULKAN "Enable the Vulkan compute backend." ${_alcedo_vulkan_default})
 unset(_alcedo_vulkan_default)
+set(ALCEDO_VULKAN_TOOLS_DIR "$ENV{ALCEDO_VULKAN_TOOLS_DIR}" CACHE PATH
+    "macOS: folder of scripts/install_vulkan_tools_macos.sh (slang/ and vma/).")
 set(ALCEDO_VULKAN_ENABLED OFF)
 if(ALCEDO_ENABLE_VULKAN)
+    if(NOT WIN32 AND ALCEDO_VULKAN_TOOLS_DIR)
+        list(APPEND CMAKE_PREFIX_PATH "${ALCEDO_VULKAN_TOOLS_DIR}/vma")
+        list(APPEND CMAKE_PROGRAM_PATH "${ALCEDO_VULKAN_TOOLS_DIR}/slang/bin")
+    endif()
     find_package(volk CONFIG REQUIRED)
     find_package(VulkanMemoryAllocator CONFIG REQUIRED)
     add_compile_definitions(HAVE_VULKAN)
     set(ALCEDO_VULKAN_ENABLED ON)
+endif()
+# The Vulkan editor: Qt Quick on Vulkan on Windows (VK18), Qt Quick on Metal with the frame images
+# as Metal textures on macOS (VK24, needs the Metal build for metal-cpp).
+set(ALCEDO_VULKAN_EDITOR_ENABLED OFF)
+if(ALCEDO_VULKAN_ENABLED AND (WIN32 OR (APPLE AND ALCEDO_ENABLE_METAL) OR (UNIX AND NOT APPLE)))
+    set(ALCEDO_VULKAN_EDITOR_ENABLED ON)
 endif()
 
 # Dependencies
@@ -1135,6 +1150,35 @@ function(alcedo_install_vulkan_kernels destination)
         ${_kernel_files})
 endfunction()
 
+# Install MoltenVK as ${destination}/libMoltenVK.dylib (macOS bundle Contents/Frameworks; #1036,
+# VK24). The package has no Vulkan loader: VulkanContext loads this library and takes
+# vkGetInstanceProcAddr from it. The install name becomes @rpath/libMoltenVK.dylib, so the bundle
+# names no folder of the build computer; the signing step of the bundle signs the file again.
+function(alcedo_install_moltenvk destination)
+    if(NOT ALCEDO_VULKAN_ENABLED)
+        return()
+    endif()
+    find_library(ALCEDO_MOLTENVK_LIBRARY NAMES MoltenVK
+        HINTS /opt/homebrew/opt/molten-vk/lib /usr/local/opt/molten-vk/lib "$ENV{VULKAN_SDK}/lib"
+        DOC "libMoltenVK.dylib of the macOS package")
+    if(NOT ALCEDO_MOLTENVK_LIBRARY)
+        message(FATAL_ERROR
+            "[alcedo] ALCEDO_VULKAN_ENABLED needs MoltenVK for the macOS package "
+            "(brew install molten-vk), or set ALCEDO_MOLTENVK_LIBRARY.")
+    endif()
+    file(REAL_PATH "${ALCEDO_MOLTENVK_LIBRARY}" _moltenvk_real_path)
+    install(FILES "${_moltenvk_real_path}" DESTINATION "${destination}" RENAME libMoltenVK.dylib)
+    install(CODE
+        "set(_alcedo_moltenvk \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${destination}/libMoltenVK.dylib\")
+         execute_process(
+             COMMAND install_name_tool -id @rpath/libMoltenVK.dylib \"\${_alcedo_moltenvk}\"
+             RESULT_VARIABLE _alcedo_moltenvk_id_result)
+         if(NOT _alcedo_moltenvk_id_result EQUAL 0)
+             message(FATAL_ERROR \"Failed to set the install name of \${_alcedo_moltenvk}\")
+         endif()
+        ")
+endfunction()
+
 # Ship Alcedo LICENSE/NOTICE plus gathered third-party texts, including the
 # QuickQanava BSD-3-Clause, vendored bezier MIT, and Tabler Icons MIT notices
 # required for binary redistribution. @p destination is next to the Windows
@@ -1249,6 +1293,10 @@ if(TARGET ${ALCEDO_MAIN_BIN})
         alcedo_remove_installed_lut_payloads("${_bundle_macos_dest}/LUTs")
         alcedo_install_opencl_sources("${_bundle_macos_dest}")
         alcedo_install_metal_runtime_libs("${_bundle_resources_dest}/metallib")
+        # Vulkan through MoltenVK (#1036, VK24): the kernel folder next to the executable, as
+        # ResolveVulkanKernelFolder expects, and MoltenVK in Frameworks.
+        alcedo_install_vulkan_kernels("${_bundle_macos_dest}")
+        alcedo_install_moltenvk("${_bundle_frameworks_dest}")
         alcedo_install_duckdb_extensions("${_bundle_resources_dest}")
         if(ALCEDO_BUILD_SEMANTIC_SIDECAR AND ALCEDO_MIND_BINARY)
             install(CODE
@@ -1774,6 +1822,20 @@ if(APPLE AND ALCEDO_MACOS_BUNDLE AND TARGET ${ALCEDO_MAIN_BIN})
         message(STATUS \"Patched GCC runtime chain for macOS bundle\")
         "
     )
+
+    # alcedo-gpu-check links libraries of Homebrew through the Develop pass of the Vulkan start
+    # check (#1302). macdeployqt changes the library paths of the bundle executable only, so this
+    # step points the same libraries of the helper at Contents/Frameworks. It runs before the
+    # bundle is signed.
+    if(TARGET alcedo_gpu_check)
+        install(CODE
+            "set(ALCEDO_HELPER_EXECUTABLE
+                 \"\${CMAKE_INSTALL_PREFIX}/${ALCEDO_MACOS_BUNDLE_NAME}.app/Contents/MacOS/alcedo-gpu-check\")
+             set(ALCEDO_FRAMEWORKS_DIR
+                 \"\${CMAKE_INSTALL_PREFIX}/${ALCEDO_MACOS_BUNDLE_NAME}.app/Contents/Frameworks\")"
+        )
+        install(SCRIPT "${CMAKE_SOURCE_DIR}/scripts/cmake/bundle_macos_helper_dependencies.cmake")
+    endif()
 
     if(ALCEDO_MACOS_VERIFY_BUNDLE_DEPS)
         install(CODE

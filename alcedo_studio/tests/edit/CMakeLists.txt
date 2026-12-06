@@ -210,7 +210,7 @@ if(ALCEDO_VULKAN_ENABLED AND (ALCEDO_OPENCL_ENABLED OR ALCEDO_METAL_ENABLED))
   add_executable(VulkanDevelopTest ${ALCEDO_TEST_ROOT}/edit/runtime/vulkan_develop_test.cpp)
   target_include_directories(VulkanDevelopTest PUBLIC ${ALCEDO_INCLUDE_DIR})
   target_link_libraries(VulkanDevelopTest PRIVATE
-    GTest::gtest_main EditRuntimeVulkanPasses EditInput EditGraph)
+    GTest::gtest_main EditRuntimeVulkanPasses RawProcessorOpVulkan EditInput EditGraph)
   if(ALCEDO_OPENCL_ENABLED)
     target_link_libraries(VulkanDevelopTest PRIVATE EditRuntimeOpenCl OpenClProgramLibrary)
   else()
@@ -464,16 +464,16 @@ if(ALCEDO_VULKAN_ENABLED AND (ALCEDO_OPENCL_ENABLED OR ALCEDO_METAL_ENABLED))
     PROPERTIES LABELS "gpu;edit;runtime;vulkan;film")
   alcedo_register_test_target(VulkanFilmGrainTest gpu)
 
-  # The export of the Vulkan backend through PipelineExecutor against the reference backend of the
-  # same GPU, and the export split of plan section 4.2 (#1036, phase VK17).
+  # The export of the Vulkan backend through PipelineExecutor: the export split of plan section 4.2
+  # (#1036, phase VK17), the memory of an export queue, and the AI Denoise session of an export
+  # queue (#1287, a test platform).
   add_executable(VulkanExportTest ${ALCEDO_TEST_ROOT}/edit/runtime/vulkan_export_test.cpp)
   target_include_directories(VulkanExportTest PUBLIC ${ALCEDO_INCLUDE_DIR} ${ALCEDO_TEST_DIR})
+  target_compile_definitions(VulkanExportTest PRIVATE
+    ALCEDO_AI_DENOISE_TEST_TEMP_ROOT="${CMAKE_SOURCE_DIR}/build/tmp/vulkan-export-ai-denoise-test")
   target_link_libraries(VulkanExportTest PRIVATE
     GTest::gtest_main EditPipeline AcceleratorBackend EditRuntimeVulkanPasses EditInput EditGraph
     Image)
-  if(ALCEDO_OPENCL_ENABLED)
-    target_link_libraries(VulkanExportTest PRIVATE OpenClContext OpenClProgramLibrary)
-  endif()
   add_dependencies(VulkanExportTest AlcedoVulkanKernels)
   if(ALCEDO_FILM_PRINT_RESOURCE_DIR)
     add_custom_command(TARGET VulkanExportTest POST_BUILD
@@ -486,6 +486,46 @@ if(ALCEDO_VULKAN_ENABLED AND (ALCEDO_OPENCL_ENABLED OR ALCEDO_METAL_ENABLED))
     DISCOVERY_TIMEOUT 60
     PROPERTIES LABELS "gpu;edit;runtime;vulkan")
   alcedo_register_test_target(VulkanExportTest gpu)
+
+  # The Vulkan fatal conditions of a render and their error records (#1301): a kernel folder
+  # without one module, the test switch of each other condition, and the second try of a render
+  # that is out of device memory.
+  add_executable(VulkanBackendErrorTest
+    ${ALCEDO_TEST_ROOT}/edit/runtime/vulkan_backend_error_test.cpp)
+  target_include_directories(VulkanBackendErrorTest PUBLIC ${ALCEDO_INCLUDE_DIR} ${ALCEDO_TEST_DIR})
+  target_link_libraries(VulkanBackendErrorTest PRIVATE
+    GTest::gtest_main EditPipeline EditRuntimeVulkanPasses EditInput EditGraph Image)
+  add_dependencies(VulkanBackendErrorTest AlcedoVulkanKernels)
+  gtest_discover_tests(VulkanBackendErrorTest TEST_PREFIX "VulkanBackendErrorTest."
+    DISCOVERY_TIMEOUT 60
+    PROPERTIES LABELS "gpu;edit;runtime;vulkan")
+  alcedo_register_test_target(VulkanBackendErrorTest gpu)
+
+  # The stage times of a full-resolution export on Vulkan, CUDA, or OpenCL (#1283). A
+  # measurement tool for the Release build with its own arguments; not a ctest test.
+  add_executable(ExportStageBenchmark ${ALCEDO_TEST_ROOT}/edit/runtime/export_stage_benchmark.cpp)
+  target_include_directories(ExportStageBenchmark PUBLIC ${ALCEDO_INCLUDE_DIR} ${ALCEDO_TEST_DIR})
+  target_link_libraries(ExportStageBenchmark PRIVATE
+    EditPipeline AcceleratorBackend EditRuntimeVulkanPasses EditInput EditGraph Image ImageWriter
+    ExportRecipe)
+  add_dependencies(ExportStageBenchmark AlcedoVulkanKernels)
+  if(ALCEDO_FILM_PRINT_RESOURCE_DIR)
+    add_custom_command(TARGET ExportStageBenchmark POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different
+        "${ALCEDO_FILM_PRINT_RESOURCE_DIR}"
+        "$<TARGET_FILE_DIR:ExportStageBenchmark>/config/film_print"
+      VERBATIM)
+  endif()
+  alcedo_register_test_target(ExportStageBenchmark gpu)
+
+  # The DRT dispatch times of ALDRT, OpenDRT, and ACES 2.0 on Vulkan (ALDRT plan, phase AL1). A
+  # measurement tool for the Release build with its own arguments; not a ctest test.
+  add_executable(DrtDisplayBenchmark ${ALCEDO_TEST_ROOT}/edit/runtime/drt_display_benchmark.cpp)
+  target_include_directories(DrtDisplayBenchmark PUBLIC ${ALCEDO_INCLUDE_DIR} ${ALCEDO_TEST_DIR})
+  target_link_libraries(DrtDisplayBenchmark PRIVATE
+    EditRuntimeVulkanPasses EditInput EditGraph EditRuntimeDrt)
+  add_dependencies(DrtDisplayBenchmark AlcedoVulkanKernels)
+  alcedo_register_test_target(DrtDisplayBenchmark gpu)
 
   # The Vulkan scope analyzer against the OpenCL scope analyzer on the same GPU (#1036, phase VK17).
   if(ALCEDO_OPENCL_ENABLED)
@@ -618,6 +658,8 @@ add_executable(GpuDagModelGraphTest
   ${ALCEDO_TEST_ROOT}/edit/graph/drt_diffusion_filter_model_test.cpp
   ${ALCEDO_TEST_ROOT}/edit/graph/drt_film_format_model_test.cpp
   ${ALCEDO_TEST_ROOT}/edit/graph/drt_film_print_model_test.cpp
+  ${ALCEDO_TEST_ROOT}/edit/graph/drt_aldrt_model_test.cpp
+  ${ALCEDO_TEST_ROOT}/edit/graph/drt_stored_open_drt_model_test.cpp
   ${ALCEDO_TEST_ROOT}/edit/graph/lmt_model_test.cpp
   ${ALCEDO_TEST_ROOT}/edit/graph/color_wheel_tone_test.cpp
   ${ALCEDO_TEST_ROOT}/edit/graph/tone_curve_spline_test.cpp
@@ -628,6 +670,7 @@ add_executable(GpuDagModelGraphTest
   ${ALCEDO_TEST_ROOT}/edit/graph/develop_raster_input_test.cpp
   ${ALCEDO_TEST_ROOT}/edit/graph/develop_ai_denoise_test.cpp
   ${ALCEDO_TEST_ROOT}/edit/runtime/drt_output_resolver_test.cpp
+  ${ALCEDO_TEST_ROOT}/edit/runtime/aldrt_runtime_test.cpp
   ${ALCEDO_TEST_ROOT}/edit/runtime/aces_odt_numeric_stability_test.cpp)
 target_include_directories(GpuDagModelGraphTest PUBLIC ${ALCEDO_INCLUDE_DIR})
 target_link_libraries(GpuDagModelGraphTest PRIVATE GTest::gtest_main EditGraph EditRuntime)

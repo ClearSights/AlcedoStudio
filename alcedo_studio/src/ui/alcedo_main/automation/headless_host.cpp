@@ -10,10 +10,12 @@
 #include <QMetaObject>
 #include <QObject>
 #include <QSettings>
+#include <QStringList>
 #include <clocale>
 #include <cstdio>
 #include <exception>
 #include <exiv2/error.hpp>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -23,8 +25,12 @@
 #include "ui/alcedo_main/album_backend/application_module_host.hpp"
 #include "ui/alcedo_main/automation/automation_host_session.hpp"
 #include "ui/alcedo_main/automation/headless_frame_sink.hpp"
+#include "ui/editor_rhi/editor_backend_start_override.hpp"
+#include "ui/editor_rhi/editor_startup.hpp"
+#include "ui/editor_rhi/vulkan_start_check.hpp"
 #include "utils/clock/time_provider.hpp"
 #include "utils/diagnostics/app_logging.hpp"
+#include "utils/diagnostics/error_record.hpp"
 
 #ifdef HAVE_METAL
 #include "metal/metal_context.hpp"
@@ -53,11 +59,10 @@ auto ParseBackendToken(const QString& token) -> std::optional<editor_rhi::Editor
 }
 
 /// The saved Settings > Acceleration choice, read with the default settings format so that
-/// `--settings-dir` applies.
+/// `--settings-dir` applies. The start only reads the value (#1284).
 auto ReadConfiguredBackend() -> std::optional<editor_rhi::EditorBackend> {
-  QSettings     settings;
-  const QString stored =
-      editor_rhi::ReadSavedBackendWithVulkanDefault(settings, kAcceleratorBackendSettingsKey);
+  const QSettings settings;
+  const QString   stored = settings.value(QLatin1String(kAcceleratorBackendSettingsKey)).toString();
   if (stored.trimmed().isEmpty()) {
     return std::nullopt;
   }
@@ -265,7 +270,7 @@ auto ParseHeadlessHostOptions(const QStringList& arguments, HeadlessHostOptions*
       if (!take_value(&value)) return false;
       options->editor_backend = ParseBackendToken(value);
       if (!options->editor_backend.has_value()) {
-        *error = QStringLiteral("--editor-backend must be cuda, opencl, or metal");
+        *error = QStringLiteral("--editor-backend must be vulkan, cuda, opencl, or metal");
         return false;
       }
     } else if (argument == QLatin1String("--mount-watcher")) {
@@ -354,37 +359,71 @@ auto RunHeadlessHost(int argc, char** argv) -> int {
     return code;
   };
 
-  std::optional<editor_rhi::EditorBackend> backend = options.editor_backend;
-  auto source = editor_rhi::EditorBackendSource::CommandLine;
-  if (!backend.has_value()) {
-    backend = ReadConfiguredBackend();
-    source  = editor_rhi::EditorBackendSource::Settings;
+  // The start rule of the GUI start (#1284, #1300): --editor-backend as given; in a build with
+  // Vulkan (Windows, and macOS since ALDRT phase AL4) Vulkan with the saved choice as its fallback;
+  // an active Vulkan start override starts on that fallback.
+  bool start_override_active = false;
+  {
+    QSettings  settings;
+    const auto resolution = editor_rhi::ResolveVulkanStartOverrideForStart(settings);
+    start_override_active = resolution.state == editor_rhi::VulkanStartOverrideState::Active;
+    if (const std::string line = editor_rhi::VulkanStartOverrideLogLine(resolution);
+        !line.empty()) {
+      qCInfo(diag::appLog).noquote() << QString::fromStdString(line);
+    }
   }
-  if (!backend.has_value()) {
-    backend = editor_rhi::DefaultEditorBackendForPlatform();
-    source  = editor_rhi::EditorBackendSource::Default;
-  }
-  if (!backend.has_value()) {
+  const auto start_choice = editor_rhi::ChooseEditorBackendForStart(
+      options.editor_backend,
+      options.editor_backend.has_value() ? std::nullopt : ReadConfiguredBackend(),
+      start_override_active);
+  if (!start_choice.has_value()) {
     ReportFailure(QStringLiteral("no editor backend is available for this platform and build"));
     return finish(Exit(HeadlessHostExitCode::BackendError));
   }
-  QString backend_error = StartHeadlessEditorBackend(*backend);
-  // This release falls back from Vulkan to OpenCL when Vulkan cannot start, as the GUI start does
-  // (user decision 2026-11-29, #1036 VK19). --editor-backend vulkan has no fallback.
-  if (!backend_error.isEmpty() && *backend == editor_rhi::EditorBackend::Vulkan) {
-    if (const auto fallback = editor_rhi::VulkanFallbackBackend(source)) {
-      qCWarning(diag::appLog).noquote()
-          << QStringLiteral("editor.backend.vulkan_fallback backend=%1 error=%2")
-                 .arg(QLatin1String(editor_rhi::ToString(*fallback)), backend_error);
-      editor_rhi::RecordVulkanFallback(backend_error.toStdString());
-      backend       = fallback;
-      backend_error = StartHeadlessEditorBackend(*backend);
+  // The backends of the start in order (#1284, #1301): Vulkan, its fallback, then the other
+  // fallback backend of the build. --editor-backend has no fallback.
+  std::vector<editor_rhi::EditorBackend> start_candidates =
+      editor_rhi::EditorBackendStartCandidates(*start_choice);
+  // The Vulkan start check of the GUI start (#1302); a failure writes the start override and
+  // removes Vulkan from the candidates of this start.
+  if (editor_rhi::VulkanStartCheckApplies(*start_choice)) {
+    QSettings  settings;
+    const auto check = editor_rhi::RunVulkanStartCheckForStart(settings);
+    qCInfo(diag::appLog).noquote() << QString::fromStdString(editor_rhi::VulkanStartCheckLogLine(
+        check, editor_rhi::CurrentGpuDriverIdentity()));
+    if (check.state == editor_rhi::VulkanStartCheckResult::State::Failed) {
+      qCWarning(diag::gpuLog).noquote() << QString::fromStdString(ErrorRecordLogLine(
+          MakeErrorRecord(ErrorCategory::StartCheckFailed, check.detail)));
+      std::erase(start_candidates, editor_rhi::EditorBackend::Vulkan);
     }
   }
-  if (!backend_error.isEmpty()) {
-    ReportFailure(backend_error);
+  const auto start = editor_rhi::StartFirstEditorBackend(
+      start_candidates, [](editor_rhi::EditorBackend candidate) {
+        return StartHeadlessEditorBackend(candidate).toStdString();
+      });
+  for (const auto& failure : start.failures) {
+    qCWarning(diag::gpuLog).noquote()
+        << QStringLiteral("editor.backend.start_failed backend=%1 %2")
+               .arg(QLatin1String(editor_rhi::ToString(failure.backend)),
+                    QString::fromStdString(
+                        ErrorRecordLogLine(ErrorRecordForBackendStartFailure(failure.error))));
+    if (failure.backend == editor_rhi::EditorBackend::Vulkan && start.backend.has_value()) {
+      qCWarning(diag::appLog).noquote()
+          << QStringLiteral("editor.backend.vulkan_fallback backend=%1 error=%2")
+                 .arg(QLatin1String(editor_rhi::ToString(*start.backend)),
+                      QString::fromStdString(failure.error));
+      editor_rhi::RecordVulkanFallback(failure.error);
+    }
+  }
+  if (!start.backend.has_value()) {
+    QStringList errors;
+    for (const auto& failure : start.failures) {
+      errors.push_back(QString::fromStdString(failure.error));
+    }
+    ReportFailure(errors.join(QStringLiteral("; ")));
     return finish(Exit(HeadlessHostExitCode::BackendError));
   }
+  const std::optional<editor_rhi::EditorBackend> backend = start.backend;
   if (options.batch_backend.has_value()) {
     // The batch backend must start now; a render does not choose another one later.
     try {
@@ -403,7 +442,10 @@ auto RunHeadlessHost(int argc, char** argv) -> int {
 
   const QString session_dir =
       options.session_dir.isEmpty() ? DefaultAutomationSessionDir() : options.session_dir;
-  return finish(RunHostSession(app, options, *backend, session_dir));
+  const int exit_code = RunHostSession(app, options, *backend, session_dir);
+  // The host has shut down; the next start reads the compiled Vulkan pipelines (#1289).
+  editor_rhi::StoreVulkanPipelineCache();
+  return finish(exit_code);
 }
 
 }  // namespace alcedo::automation

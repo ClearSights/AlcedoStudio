@@ -3,9 +3,8 @@
 #include <gtest/gtest.h>
 
 #include <QTemporaryDir>
-#include <algorithm>
-#include <array>
 #include <chrono>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <future>
@@ -18,12 +17,10 @@
 #endif
 
 #include "app/import_service.hpp"
-#include "app/photo_stack_service.hpp"
 #include "app/pipeline_service.hpp"
+#include "app/photo_stack_service.hpp"
 #include "app/project_maintenance_package.hpp"
 #include "app/project_maintenance_service.hpp"
-#include "app/sleeve_service.hpp"
-#include "sleeve/sleeve_filesystem.hpp"
 #include "storage/mapper/duckorm/duckdb_orm.hpp"
 #include "support/storage_test_access.hpp"
 
@@ -46,34 +43,43 @@ class ProjectMaintenanceApplyTest : public ::testing::Test {
     std::filesystem::copy_file(
         std::filesystem::path(ALCEDO_RASTER_FIXTURE_DIR) / "adobe_rgb_exif_r03_no_icc.jpg",
         source_);
-    ASSERT_NO_FATAL_FAILURE(ImportFiles({source_, source_}));
+    ASSERT_NO_FATAL_FAILURE(ImportPhotos(project_, {source_, source_}));
     ASSERT_TRUE(service_.Scan(project_->GetStorage()->GetProjectMaintenanceStore()));
     for (const auto& finding : service_.Findings())
       if (finding.removable) ids_.push_back(finding.evidence.entry_id);
     ASSERT_EQ(ids_.size(), 1);
     removals_ = service_.Selection(ids_);
     original_ = root_ / "Test.alcd";
-    project_->SaveProject(root_ / "project.json");
-    QString error;
-    ASSERT_TRUE(packages_.CreateLiveDbSnapshot(project_, root_ / "baseline.db", &error))
-        << error.toStdString();
-    ASSERT_TRUE(packages_.WritePackedProject(original_, root_ / "project.json",
-                                             root_ / "baseline.db", &error))
-        << error.toStdString();
+    ASSERT_NO_FATAL_FAILURE(SavePackage(project_, root_ / "baseline.db"));
   }
-  void ImportFiles(const std::vector<image_path_t>& paths) {
-    ImportServiceImpl importer(project_->GetSleeveService(), project_->GetImagePoolService(),
-                               std::make_shared<PipelineMgmtService>(project_->GetStorage()));
-    auto job = std::make_shared<ImportJob>();
-    std::promise<ImportResult> completion;
-    auto future = completion.get_future();
-    job->on_finished_ = [&completion](const auto& result) { completion.set_value(result); };
+
+  /// Import and persist photo rows through the same owners for either live project session.
+  void ImportPhotos(const std::shared_ptr<ProjectService>& project,
+                    const std::vector<image_path_t>&       paths) {
+    ImportServiceImpl importer(project->GetSleeveService(), project->GetImagePoolService(),
+                               std::make_shared<PipelineMgmtService>(project->GetStorage()));
+    auto              job        = std::make_shared<ImportJob>();
+    auto              completion = std::make_shared<std::promise<ImportResult>>();
+    auto              future     = completion->get_future();
+    job->on_finished_ = [completion](const auto& result) { completion->set_value(result); };
     ImportOptions options;
     options.skip_duplicates = false;
     importer.ImportToFolder(paths, {}, options, job);
     ASSERT_EQ(future.wait_for(std::chrono::seconds(90)), std::future_status::ready);
     ASSERT_EQ(future.get().imported_, paths.size());
     importer.SyncImports(job->import_log_->Snapshot(), L"");
+  }
+
+  /// Save a live session with its expected package checksum through the package owner.
+  void SavePackage(const std::shared_ptr<ProjectService>& project, const image_path_t& database) {
+    project->SaveProject(project->GetMetaPath());
+    QString error;
+    const auto package_owner = project->GetProjectPackageService();
+    ASSERT_TRUE(package_owner->CreateLiveDbSnapshot(project, database, &error))
+        << error.toStdString();
+    ASSERT_TRUE(
+        package_owner->SaveProjectPackage(original_, project->GetMetaPath(), database, &error))
+        << error.toStdString();
   }
   auto Count(Database& database, const std::string& table) -> int64_t {
     auto guard = database.GetConnectionGuard();
@@ -111,7 +117,7 @@ TEST_F(ProjectMaintenanceApplyTest, SuccessfulMaintenancePreservesCompleteHistor
     EXPECT_EQ(LiveCount(), 2);
     processed.push_back(completed);
   });
-  operation.Apply(project_, original_, removals_);
+  operation.Apply(project_, original_, removals_, {});
   EXPECT_EQ(processed, (std::vector<size_t>{0, 1}));
   EXPECT_TRUE(operation.Installed());
   EXPECT_EQ(operation.RemovedIds(), ids_);
@@ -135,6 +141,32 @@ TEST_F(ProjectMaintenanceApplyTest, SuccessfulMaintenancePreservesCompleteHistor
   EXPECT_TRUE(repeat.Findings().empty());
   operation.Finish();
 }
+TEST_F(ProjectMaintenanceApplyTest, BackupFailurePerformsNoRemoval) {
+  const auto                before = ProjectMaintenancePackage::Digest(original_);
+  ProjectMaintenancePackage operation([](auto stage) {
+    if (stage == MaintenancePackageStage::Backup) {
+      throw std::runtime_error("Injected backup failure");
+    }
+  });
+  EXPECT_THROW(operation.Apply(project_, original_, removals_, {}), std::runtime_error);
+  EXPECT_FALSE(operation.Installed());
+  EXPECT_EQ(LiveCount(), 2);
+  EXPECT_EQ(ProjectMaintenancePackage::Digest(original_), before);
+}
+TEST_F(ProjectMaintenanceApplyTest, StagedWriteFailureLeavesOriginalPackageIntact) {
+  const auto                before = ProjectMaintenancePackage::Digest(original_);
+  ProjectMaintenancePackage operation([](auto stage) {
+    if (stage == MaintenancePackageStage::ResultWrite)
+      throw std::runtime_error("Injected package write failure");
+  });
+  EXPECT_THROW(operation.Apply(project_, original_, removals_, {}), std::runtime_error);
+  EXPECT_FALSE(operation.Installed());
+  EXPECT_EQ(LiveCount(), 2);
+  EXPECT_EQ(ProjectMaintenancePackage::Digest(original_), before);
+  EXPECT_TRUE(operation.BackupVerified());
+  EXPECT_TRUE(std::filesystem::exists(operation.BackupPath()));
+}
+
 TEST_F(ProjectMaintenanceApplyTest, RemovingStackedDuplicateKeepsTheProjectReopenable) {
   ASSERT_TRUE(removals_.front().retained_id.has_value());
   const auto retained = *removals_.front().retained_id;
@@ -143,7 +175,7 @@ TEST_F(ProjectMaintenanceApplyTest, RemovingStackedDuplicateKeepsTheProjectReope
   ASSERT_FALSE(project_->GetPhotoStackService()->CreateStack(files, removed).stack_id.empty());
 
   ProjectMaintenancePackage operation;
-  operation.Apply(project_, original_, removals_);
+  operation.Apply(project_, original_, removals_, {});
   ASSERT_TRUE(operation.Installed());
   ASSERT_EQ(operation.RemovedIds(), ids_);
 
@@ -180,7 +212,7 @@ TEST_F(ProjectMaintenanceApplyTest, RemovingStackCoverKeepsRemainingMembersInSav
   ASSERT_FALSE(stack_id.empty());
 
   ProjectMaintenancePackage operation;
-  operation.Apply(project_, original_, removals_);
+  operation.Apply(project_, original_, removals_, {});
   ASSERT_TRUE(operation.Installed());
   const auto reopen_dir = root_ / "reopen_stacked_project";
   std::filesystem::create_directory(reopen_dir);
@@ -194,32 +226,46 @@ TEST_F(ProjectMaintenanceApplyTest, RemovingStackCoverKeepsRemainingMembersInSav
             (std::vector<sl_element_id_t>{*other, retained}));
   operation.Finish();
 }
-TEST_F(ProjectMaintenanceApplyTest, BackupFailurePerformsNoRemoval) {
-  std::string               before;
-  ProjectMaintenancePackage operation([&](auto stage) {
-    if (stage == MaintenancePackageStage::Backup) {
-      before = ProjectMaintenancePackage::Digest(original_);
-      throw std::runtime_error("Injected backup failure");
-    }
-  });
-  EXPECT_THROW(operation.Apply(project_, original_, removals_), std::runtime_error);
+TEST_F(ProjectMaintenanceApplyTest, StaleSessionCannotRemoveEntriesAfterAnotherSessionSaves) {
+  const auto second_workspace = root_ / "second-session";
+  std::filesystem::create_directory(second_workspace);
+  image_path_t second_db, second_meta;
+  uint64_t     opened_checksum = 0;
+  QString      error;
+  ASSERT_TRUE(packages_.UnpackProjectToWorkspace(original_, second_workspace,
+                                                 QStringLiteral("second"), &second_db, &second_meta,
+                                                 &error, &opened_checksum))
+      << error.toStdString();
+  auto second = std::make_shared<ProjectService>(second_db, second_meta);
+  second->GetProjectPackageService()->SetOpenedPackageChecksum(opened_checksum);
+  const auto new_source = root_ / "newer-session-import.jpg";
+  std::filesystem::copy_file(source_, new_source);
+  ASSERT_NO_FATAL_FAILURE(ImportPhotos(second, {new_source}));
+  ASSERT_NO_FATAL_FAILURE(SavePackage(second, root_ / "second-save.db"));
+  const auto                newer_save = ProjectMaintenancePackage::Digest(original_);
+
+  // Both live sessions use the package owner. The stale one still has its two original rows.
+  ProjectMaintenancePackage operation;
+  EXPECT_THROW(operation.Apply(project_, original_, removals_, {}),
+               project_pack::PackedProjectChanged);
+  EXPECT_TRUE(operation.BackupPath().empty());
   EXPECT_FALSE(operation.Installed());
   EXPECT_EQ(LiveCount(), 2);
-  EXPECT_EQ(ProjectMaintenancePackage::Digest(original_), before);
-}
-TEST_F(ProjectMaintenanceApplyTest, StagedWriteFailureLeavesOriginalPackageIntact) {
-  std::string               before;
-  ProjectMaintenancePackage operation([&](auto stage) {
-    if (stage == MaintenancePackageStage::Backup)
-      before = ProjectMaintenancePackage::Digest(original_);
-    if (stage == MaintenancePackageStage::ResultWrite)
-      throw std::runtime_error("Injected package write failure");
-  });
-  EXPECT_THROW(operation.Apply(project_, original_, removals_), std::runtime_error);
-  EXPECT_FALSE(operation.Installed());
-  EXPECT_EQ(LiveCount(), 2);
-  EXPECT_EQ(ProjectMaintenancePackage::Digest(original_), before);
-  EXPECT_EQ(ProjectMaintenancePackage::Digest(operation.BackupPath()), before);
+  EXPECT_EQ(ProjectMaintenancePackage::Digest(original_), newer_save);
+  EXPECT_THROW(project_->GetProjectPackageService()->SaveMaintenanceMarks(
+                   original_, project_->GetMetaPath(), root_ / "baseline.db", &error),
+               project_pack::PackedProjectChanged);
+  EXPECT_EQ(ProjectMaintenancePackage::Digest(original_), newer_save);
+
+  const auto   readback = root_ / "readback";
+  image_path_t saved_db, saved_meta;
+  std::filesystem::create_directory(readback);
+  ASSERT_TRUE(packages_.UnpackProjectToWorkspace(original_, readback, QStringLiteral("saved"),
+                                                 &saved_db, &saved_meta, &error))
+      << error.toStdString();
+  Storage reopened(saved_db);
+  EXPECT_EQ(Count(StorageTestAccess::GetDatabase(reopened), "Image"), 3);
+  EXPECT_EQ(reopened.GetProjectMaintenanceStore().Inspect(3).source_path, new_source);
 }
 TEST_F(ProjectMaintenanceApplyTest, ExistingBackupIsNeverOverwritten) {
   std::filesystem::path first;
@@ -228,7 +274,7 @@ TEST_F(ProjectMaintenanceApplyTest, ExistingBackupIsNeverOverwritten) {
       if (stage == MaintenancePackageStage::Removal)
         throw std::runtime_error("Stop after verified backup");
     });
-    EXPECT_THROW(operation.Apply(project_, original_, removals_), std::runtime_error);
+    EXPECT_THROW(operation.Apply(project_, original_, removals_, {}), std::runtime_error);
     first = operation.BackupPath();
   }
   const auto                digest = ProjectMaintenancePackage::Digest(first);
@@ -236,7 +282,7 @@ TEST_F(ProjectMaintenanceApplyTest, ExistingBackupIsNeverOverwritten) {
     if (stage == MaintenancePackageStage::Removal)
       throw std::runtime_error("Stop after verified backup");
   });
-  EXPECT_THROW(second.Apply(project_, original_, removals_), std::runtime_error);
+  EXPECT_THROW(second.Apply(project_, original_, removals_, {}), std::runtime_error);
   EXPECT_NE(first, second.BackupPath());
   EXPECT_EQ(ProjectMaintenancePackage::Digest(first), digest);
 }
@@ -255,7 +301,7 @@ TEST_F(ProjectMaintenanceApplyTest, ChangedBaselineNeverTriggersBackupRestore) {
       throw std::runtime_error(error.toStdString());
     changed = ProjectMaintenancePackage::Digest(original_);
   });
-  EXPECT_THROW(operation.Apply(project_, original_, removals_), std::runtime_error);
+  EXPECT_THROW(operation.Apply(project_, original_, removals_, {}), std::runtime_error);
   ASSERT_FALSE(changed.empty());
   EXPECT_FALSE(operation.Installed());
   EXPECT_THROW(operation.Restore(), std::runtime_error);
@@ -263,7 +309,7 @@ TEST_F(ProjectMaintenanceApplyTest, ChangedBaselineNeverTriggersBackupRestore) {
 }
 TEST_F(ProjectMaintenanceApplyTest, ActivationFailureRestoresVerifiedBackup) {
   ProjectMaintenancePackage operation;
-  operation.Apply(project_, original_, removals_);
+  operation.Apply(project_, original_, removals_, {});
   const auto before = ProjectMaintenancePackage::Digest(operation.BackupPath());
   ASSERT_NE(ProjectMaintenancePackage::Digest(original_), before);
   operation.Restore();
@@ -274,7 +320,7 @@ TEST_F(ProjectMaintenanceApplyTest, ActivationFailureRestoresVerifiedBackup) {
 TEST_F(ProjectMaintenanceApplyTest,
        ExternallyChangedPublishedPackageIsNotOverwrittenDuringRecovery) {
   ProjectMaintenancePackage operation;
-  operation.Apply(project_, original_, removals_);
+  operation.Apply(project_, original_, removals_, {});
   QString error;
   ASSERT_TRUE(packages_.WritePackedProject(original_, root_ / "project.json", root_ / "baseline.db",
                                            &error));
@@ -295,7 +341,7 @@ TEST_F(ProjectMaintenanceApplyTest, ReviewThenRatingPreventsSelectedRemoval) {
             ids_.front())));
   }
   ProjectMaintenancePackage operation;
-  EXPECT_THROW(operation.Apply(project_, original_, removals_), std::exception);
+  EXPECT_THROW(operation.Apply(project_, original_, removals_, {}), std::exception);
   EXPECT_FALSE(operation.Installed());
   EXPECT_EQ(LiveCount(), 2);
 }
@@ -309,7 +355,7 @@ TEST_F(ProjectMaintenanceApplyTest, ReviewThenColorLabelPreventsSelectedRemoval)
                                       ids_.front())));
   }
   ProjectMaintenancePackage operation;
-  EXPECT_THROW(operation.Apply(project_, original_, removals_), std::exception);
+  EXPECT_THROW(operation.Apply(project_, original_, removals_, {}), std::exception);
   EXPECT_FALSE(operation.Installed());
   EXPECT_EQ(LiveCount(), 2);
 }
@@ -323,9 +369,23 @@ TEST_F(ProjectMaintenanceApplyTest, ReviewThenDeletionMarkPreventsSelectedRemova
                                       ids_.front())));
   }
   ProjectMaintenancePackage operation;
-  EXPECT_THROW(operation.Apply(project_, original_, removals_), std::exception);
+  EXPECT_THROW(operation.Apply(project_, original_, removals_, {}), std::exception);
   EXPECT_FALSE(operation.Installed());
   EXPECT_EQ(LiveCount(), 2);
+}
+
+TEST_F(ProjectMaintenanceApplyTest, JournalCreatedAfterReviewPreventsSelectedRemoval) {
+  const auto journal_directory = root_ / "active-editor-journals";
+  std::filesystem::create_directory(journal_directory);
+  std::ofstream(journal_directory / ("image-" + std::to_string(ids_.front()) + ".mini-git.wal"))
+      << "pending editor work";
+
+  ProjectMaintenancePackage operation;
+  EXPECT_THROW(operation.Apply(project_, original_, removals_, journal_directory),
+               std::invalid_argument);
+  EXPECT_FALSE(operation.Installed());
+  EXPECT_EQ(LiveCount(), 2);
+  operation.Finish();
 }
 #ifdef _WIN32
 TEST_F(ProjectMaintenanceApplyTest, AtomicReplaceFailureRetainsOriginal) {
@@ -341,7 +401,7 @@ TEST_F(ProjectMaintenanceApplyTest, AtomicReplaceFailureRetainsOriginal) {
         throw std::runtime_error("Cannot hold the package against replacement");
     }
   });
-  EXPECT_THROW(operation.Apply(project_, original_, removals_), std::exception);
+  EXPECT_THROW(operation.Apply(project_, original_, removals_, {}), std::exception);
   ASSERT_NE(file, INVALID_HANDLE_VALUE);
   CloseHandle(file);
   EXPECT_FALSE(operation.Installed());

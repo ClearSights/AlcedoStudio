@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "../../support/default_document_with_method.hpp"
 #include "../geometry/perspective_frame_test_support.hpp"
 #include "../graph/test_camera_profile.hpp"
 #include "../input/prepared_raw_test_support.hpp"
@@ -115,7 +116,8 @@ class CudaDocumentGeometryRequestFixture : public ::testing::Test {
     if (!HasCudaDevice()) {
       GTEST_SKIP() << "No CUDA device available.";
     }
-    document_ = std::make_shared<PipelineDocument>(CreateDefaultPipelineDocument());
+    document_ = std::make_shared<PipelineDocument>(
+        test::CreateDefaultPipelineDocumentWithMethod(DrtMethod::Aces20));
     gpu_dag_test::EnsureTestCameraProfile(*document_);
     document_->Geometry().SetCropRect({0.2f, 0.1f, 0.5f, 0.6f});
     document_->Geometry().SetRotationDegrees(7.0f);
@@ -235,7 +237,8 @@ TEST_F(CudaDocumentGeometryRequestFixture,
   // The pass binds the new geometry output even when it aliases the sensor texture.
   EXPECT_EQ(stats.pass.geometry_execute, 1U);
 
-  auto identity = std::make_shared<PipelineDocument>(CreateDefaultPipelineDocument());
+  auto identity = std::make_shared<PipelineDocument>(
+      test::CreateDefaultPipelineDocumentWithMethod(DrtMethod::Aces20));
   gpu_dag_test::EnsureTestCameraProfile(*identity);
   CudaProductRenderer reference_renderer(ExecutorRole::Interactive, MakeUnpacker());
   const auto expected = Render(reference_renderer, *test::FreezeInNewLineage(*identity), {});
@@ -296,7 +299,8 @@ TEST_F(CudaDocumentGeometryRequestFixture,
   EXPECT_EQ(stats.pass.source_h2d_count, 0U);
 
   // Reference: the same source without crop and rotation, in its own lineage.
-  auto identity = std::make_shared<PipelineDocument>(CreateDefaultPipelineDocument());
+  auto identity = std::make_shared<PipelineDocument>(
+      test::CreateDefaultPipelineDocumentWithMethod(DrtMethod::Aces20));
   gpu_dag_test::EnsureTestCameraProfile(*identity);
   CudaProductRenderer identity_renderer(ExecutorRole::Interactive, MakeUnpacker());
   const auto          expected =
@@ -311,7 +315,8 @@ TEST_F(CudaDocumentGeometryRequestFixture,
 }
 
 TEST_F(CudaDocumentGeometryRequestFixture, RotatedFullFrameCropHasNoBorderCorners) {
-  auto rotated = std::make_shared<PipelineDocument>(CreateDefaultPipelineDocument());
+  auto rotated = std::make_shared<PipelineDocument>(
+      test::CreateDefaultPipelineDocumentWithMethod(DrtMethod::Aces20));
   gpu_dag_test::EnsureTestCameraProfile(*rotated);
   rotated->Geometry().SetRotationDegrees(7.0f);
   CudaProductRenderer renderer(ExecutorRole::Interactive, MakeUnpacker());
@@ -319,7 +324,8 @@ TEST_F(CudaDocumentGeometryRequestFixture, RotatedFullFrameCropHasNoBorderCorner
       Render(renderer, *test::FreezeInNewLineage(*rotated), RenderRequest{});
   ASSERT_FALSE(pixels.empty());
   // The frame shrinks inside the rotated source, so the output is smaller than the source.
-  auto identity = std::make_shared<PipelineDocument>(CreateDefaultPipelineDocument());
+  auto identity = std::make_shared<PipelineDocument>(
+      test::CreateDefaultPipelineDocumentWithMethod(DrtMethod::Aces20));
   gpu_dag_test::EnsureTestCameraProfile(*identity);
   CudaProductRenderer identity_renderer(ExecutorRole::Interactive, MakeUnpacker());
   const auto          uncropped =
@@ -355,7 +361,8 @@ TEST(GpuDagCudaDrtProduct, CancelRequestReachesRendererWithoutStageWrite) {
   }
   auto exec = std::make_shared<PipelineExecutor>(ExecutorRole::Interactive);
   exec->SetAcceleratorBackendPreference(AcceleratorBackendPreference::CUDA);
-  auto document = std::make_shared<PipelineDocument>(CreateDefaultPipelineDocument());
+  auto document = std::make_shared<PipelineDocument>(
+      test::CreateDefaultPipelineDocumentWithMethod(DrtMethod::Aces20));
   gpu_dag_test::EnsureTestCameraProfile(*document);
 
   bool cancel_calls_seen = false;
