@@ -427,23 +427,7 @@ void ProjectService::RefreshPackageDataSummary(const std::filesystem::path& meta
   auto metadata = nlohmann::json::parse(input);
   input.close();
   metadata["data_summary"] = ComputeProjectDataSummary(storage);
-  std::ofstream output(meta_path, std::ios::trunc);
-  output << metadata.dump(4);
-  output.flush();
-  if (!output) throw std::runtime_error("Cannot write staged project metadata");
-}
-
-void ProjectService::RefreshPackageDataSummary(const std::filesystem::path& meta_path,
-                                               Storage&                     storage) {
-  std::ifstream input(meta_path);
-  if (!input) throw std::runtime_error("Cannot read staged project metadata");
-  auto metadata = nlohmann::json::parse(input);
-  input.close();
-  metadata["data_summary"] = ComputeProjectDataSummary(storage);
-  std::ofstream output(meta_path, std::ios::trunc);
-  output << metadata.dump(4);
-  output.flush();
-  if (!output) throw std::runtime_error("Cannot write staged project metadata");
+  WriteProjectMetadata(meta_path, metadata);
 }
 
 void ProjectService::LoadProject(const std::filesystem::path& meta_path) {

@@ -5,7 +5,7 @@ if(ALCEDO_OPENCL_ENABLED OR ALCEDO_METAL_ENABLED OR ALCEDO_VULKAN_ENABLED)
     # dependency scan must see one path for each DLL, as it does after install.
     set_target_properties(alcedo_gpu_check PROPERTIES
         OUTPUT_NAME "alcedo-gpu-check"
-        RUNTIME_OUTPUT_DIRECTORY "${ALCEDO_BINARY_ROOT}")
+        RUNTIME_OUTPUT_DIRECTORY "${ALCEDO_MAIN_RUNTIME_DIR}")
     target_include_directories(alcedo_gpu_check PRIVATE "${ALCEDO_INCLUDE_ROOT}")
     target_link_libraries(alcedo_gpu_check PRIVATE Qt6::Core)
     if(ALCEDO_OPENCL_ENABLED)

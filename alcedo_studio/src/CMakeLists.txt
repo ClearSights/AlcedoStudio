@@ -7,6 +7,12 @@ set(ALCEDO_SRC_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 set(ALCEDO_INCLUDE_ROOT "${ALCEDO_SRC_ROOT}/include")
 set(ALCEDO_BINARY_ROOT "${CMAKE_CURRENT_BINARY_DIR}")
 
+# Personal Release binaries stay separate from feature-branch builds.
+set(ALCEDO_MAIN_RUNTIME_DIR "${ALCEDO_BINARY_ROOT}")
+if(WIN32 AND CMAKE_BUILD_TYPE STREQUAL "Release")
+    set(ALCEDO_MAIN_RUNTIME_DIR "${CMAKE_BINARY_DIR}/dev")
+endif()
+
 include("${ALCEDO_SRC_ROOT}/cmake/AlcedoTargetHelpers.cmake")
 
 # ==============================================================================

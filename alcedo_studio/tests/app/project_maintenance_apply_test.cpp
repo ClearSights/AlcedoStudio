@@ -3,6 +3,8 @@
 #include <gtest/gtest.h>
 
 #include <QTemporaryDir>
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <format>
@@ -196,7 +198,7 @@ TEST_F(ProjectMaintenanceApplyTest, RemovingStackedDuplicateKeepsTheProjectReope
 TEST_F(ProjectMaintenanceApplyTest, RemovingStackCoverKeepsRemainingMembersInSavedOrder) {
   const auto other_source = root_ / "other.jpg";
   std::filesystem::copy_file(source_, other_source);
-  ASSERT_NO_FATAL_FAILURE(ImportFiles({other_source}));
+  ASSERT_NO_FATAL_FAILURE(ImportPhotos(project_, {other_source}));
 
   ASSERT_TRUE(removals_.front().retained_id.has_value());
   const auto retained = *removals_.front().retained_id;
