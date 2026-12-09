@@ -312,7 +312,7 @@ Item {
                         Rectangle {
                             anchors.fill: parent
                             radius: 3
-                            color: "#FFFFFF"
+                            color: appTheme.textColor
                             opacity: parent.containsMouse && !isSelected ? 0.04 : 0
                         }
                     }

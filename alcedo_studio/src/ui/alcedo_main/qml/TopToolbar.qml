@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 // Application toolbar: native traffic-light reserve, collections toggle,
@@ -21,9 +20,9 @@ Rectangle {
     // One compact 40 px action band plus 4 px breathing room above and below.
     Layout.preferredHeight: appTheme.iconButtonHitSizeCompact + appTheme.spaceSm
     radius: theme ? theme.panelRadius : 12
-    color: theme ? theme.colGlassPanel : "#1C1C1D"
+    color: appTheme.toolbarColor
     border.width: 1
-    border.color: theme ? theme.colGlassStroke : Qt.rgba(1, 1, 1, 0.08)
+    border.color: appTheme.dividerColor
     z: 1
 
     // The empty stretch between the left and right action groups, in toolbar
@@ -95,7 +94,6 @@ Rectangle {
             objectName: "fileMenuButton"
             text: qsTr("File")
             flat: true
-            Material.foreground: root.theme ? root.theme.colText : appTheme.textColor
             onClicked: fileMenu.open()
 
             AppContextMenu {
@@ -134,7 +132,6 @@ Rectangle {
             objectName: "settingsPopoutButton"
             text: qsTr("Settings")
             flat: true
-            Material.foreground: root.theme ? root.theme.colText : appTheme.textColor
             onClicked: if (root.host) root.host.openSettingsDialog()
         }
 

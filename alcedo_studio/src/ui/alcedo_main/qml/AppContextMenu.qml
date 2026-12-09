@@ -20,7 +20,7 @@ Menu {
     background: Rectangle {
         implicitWidth: 180
         radius: appTheme.panelRadius
-        color: appTheme.bgBaseColor
+        color: appTheme.bgDeepColor
         border.width: 1
         border.color: appTheme.dividerColor
     }

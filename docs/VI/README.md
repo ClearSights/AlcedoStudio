@@ -35,7 +35,7 @@ surface must use those values.
 - Use `AlertBadge` only for actual source/project errors. Neutral duplicate findings use plain text.
 - A page has at most 100 rows. The complete selected count remains visible across filters and pages.
 - Hiding the dialog preserves the task and selection. Removal requires a separate confirmation.
-- Review both themes, keyboard access, long paths, narrow windows, cancellation, hidden selection,
+- Review all themes, keyboard access, long paths, narrow windows, cancellation, hidden selection,
   backup failure, successful reopening, and recovery errors before recording manual acceptance.
 
 ### Review evidence (2026-11-09)
@@ -63,7 +63,7 @@ Update the relevant file entry whenever an approved visual decision changes.
 Do not add automated tests whose purpose is to freeze colors, fills, borders,
 icon tint, shadows, or screenshots. Functional tests can verify interaction,
 state ownership, accessibility, clipping, and persistence. Review appearance
-manually in all documented states and in both Alcedo and Classic themes.
+manually in all documented states and in all five themes.
 
 ## Mask Groups panel
 
@@ -142,7 +142,7 @@ blue fill, blue outline, side bar, glow, or thumbnail frame.
 
 ### Manual review
 
-Review the panel at 260 px, 320 px, and 460 px widths in both themes:
+Review the panel at 260 px, 320 px, and 460 px widths in all themes:
 
 1. Select a group with an open drawer and with a closed drawer. Confirm that
    only the outer group outline changes and every SVG keeps the same color.
@@ -213,8 +213,7 @@ Review the panel at 260 px, 320 px, and 460 px widths in both themes:
 
 ### Manual review
 
-Review the dialog at 260 px / 320 px / 460 px pane widths, in both Alcedo and
-Classic themes, and at DPR 1.0, 1.5, and 2.0:
+Review the dialog at 260 px / 320 px / 460 px pane widths, in all five themes, and at DPR 1.0, 1.5, and 2.0:
 
 1. Copy mode: confirm the Version, node, and item panes render with stable
    widths and that `Select All` / `Clear` act on their own scope only.
@@ -306,7 +305,7 @@ Classic themes, and at DPR 1.0, 1.5, and 2.0:
 
 ### Manual review
 
-Check both themes at 1.0 and 1.5 DPR: empty library, loading, many results,
+Check all themes at 1.0 and 1.5 DPR: empty library, loading, many results,
 zero results, long names, applied tile, focused tile, favorite on applied and
 idle tiles, no target (RAW or DRT selected), Missing LUT, an apply error badge,
 grid and list layouts, the filter row wrapped on a narrow page, a chosen filter
@@ -346,7 +345,7 @@ value, and a drag resize down to the minimum width.
 
 ### Manual review
 
-Check both themes: package cards in every status, a failed check, a long
+Check all themes: package cards in every status, a failed check, a long
 Unicode root path, the move confirmation with and without an error, a running
 move with Cancel, the removal confirmation, and a removal error badge.
 
@@ -396,8 +395,7 @@ move with Cancel, the removal confirmation, and a removal error badge.
 
 ### Manual review
 
-Review at 1280 x 800 and at the minimum window size, in both Alcedo and
-Classic themes, in Simplified Chinese and English:
+Review at 1280 x 800 and at the minimum window size, in all five themes, in Simplified Chinese and English:
 
 1. Ready state with three cover thumbnails, with fewer than three photos, and
    with no capture date.
@@ -412,12 +410,10 @@ Classic themes, in Simplified Chinese and English:
 
 ### `EditorComparisonView.qml`
 
-- One opaque `cardSurfaceColor` surface covers the editor viewport, its
-  photograph, and its overlays. It takes every pointer and wheel event. The
-  viewport item stays alive and bound underneath.
-- Areas of the reference canvas without image pixels show the same
-  `cardSurfaceColor`. Do not add a frame, shadow, or checkerboard around a
-  cropped image: the empty area shows the crop footprint.
+- While the comparison is loading or failed, an opaque `bgCanvasColor` cover
+  takes pointer and wheel events. The viewport item stays bound underneath.
+- Outside the presented photos, Editor and Compare use the same
+  `bgCanvasColor` clear. The empty area shows the crop footprint.
 - Side captions are plain text: a muted `fontWeightStrong` side name (`A` or
   `B`) and the source label in `textColor`, both `fontSizeCaption`. The first
   side is at the top left. The second side is at the top right (left/right) or
@@ -467,7 +463,7 @@ Classic themes, in Simplified Chinese and English:
 
 ### Manual review
 
-Check both themes at 1.0 and 1.5 DPR, at the minimum window width and a wide
+Check all themes at 1.0 and 1.5 DPR, at the minimum window width and a wide
 window: the viewport and Versions Compare actions, the HDR-disabled action
 tooltip, Escape closing the comparison (and not a focused text field), each layout (complete left/right, complete top/bottom, divider
 left/right, divider top/bottom), a half crop and a rotated crop on one side,
@@ -654,7 +650,7 @@ labels.
 
 ### Manual review
 
-Review in Alcedo and Classic themes, at a narrow Inspector width, with the
+Review in all five themes, at a narrow Inspector width, with the
 Inspector closed, with collapsed groups, with a failed query, and with an empty
 filtered result. Switch to a large collection and change a filter on it: the
 placeholder grid and the compact mark appear, never No Photos Yet. No accent color is visible in the Library workspace except the
@@ -752,7 +748,7 @@ moving, and the saving phase shows a spinning ring.
 
 ### Manual review
 
-In Alcedo and Classic themes: open the palette with and without the settings
+In all five themes: open the palette with and without the settings
 drawer, in a wide and in a narrow window; the disabled check boxes with
 natural-language search on; empty query with and without recent
 searches; a field query (loading frames, three previews, no matches, error); a
@@ -791,7 +787,7 @@ a recommendation row, a recent search, and a photo click.
 
 ### Manual review
 
-In Alcedo and Classic themes, English and Chinese: each AI Denoise kind over a
+In all five themes, English and Chinese: each AI Denoise kind over a
 light and a dark photo, and over a viewport with no frame yet; the minimum
 window (960 x 640) and a wide window; Show Details closed and open with a long
 error (the well scrolls), Copy, and a narrow viewport where the title wraps.
@@ -825,7 +821,7 @@ error (the well scrolls), Copy, and a narrow viewport where the title wraps.
 
 ### Manual review
 
-In Alcedo and Classic themes, English and Chinese: the dialog with a short and
+In all five themes, English and Chinese: the dialog with a short and
 a long detail (the well scrolls), Copy Details, and the narrow window; two
 backend categories one after the other; the error notice over the Library and
 over the editor. `alcedo_main --test-error-record=device_lost` opens the dialog

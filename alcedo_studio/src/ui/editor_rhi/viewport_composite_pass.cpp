@@ -470,7 +470,7 @@ auto ViewportCompositePass::Record(QRhi* rhi, QRhiCommandBuffer* command_buffer,
 
 auto ViewportCompositePass::Record(QRhi* rhi, QRhiCommandBuffer* command_buffer,
                                    QRhiRenderTarget*         render_target,
-                                   std::span<const SlotDraw> slot_draws)
+                                   std::span<const SlotDraw> slot_draws, const QColor& clear_color)
     -> ViewportCompositeOutcome {
   auto* updates = rhi->nextResourceUpdateBatch();
   bool  ready   = slot_draws.size() <= slot_resources_.size();
@@ -515,7 +515,7 @@ auto ViewportCompositePass::Record(QRhi* rhi, QRhiCommandBuffer* command_buffer,
       updates->updateDynamicBuffer(resources.uniform_buffer, 0, sizeof(draw), &draw);
     }
   }
-  command_buffer->beginPass(render_target, Qt::black, {1.0f, 0}, updates);
+  command_buffer->beginPass(render_target, clear_color, {1.0f, 0}, updates);
   if (ready && has_photo) {
     const QRhiCommandBuffer::VertexInput vertex_input[] = {{vertex_buffer_, 0}};
     const int                            target_height  = render_target->pixelSize().height();

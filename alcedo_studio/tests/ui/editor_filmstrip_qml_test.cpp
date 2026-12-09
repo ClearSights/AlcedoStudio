@@ -694,7 +694,7 @@ TEST(EditorFilmstripQmlTest, OneLineCaptionBelowImageAndFilledStarsOverlayThePho
   // An unedited image has no edit mark.
   EXPECT_FALSE(edit_mark->isVisible());
 
-  // The rating overlay: three filled white stars and no empty star, on the bottom part of the
+  // The rating overlay: three filled stars and no empty star, on the bottom part of the
   // image only, in its bottom-right corner.
   EXPECT_TRUE(overlay->isVisible());
   EXPECT_EQ(VisibleStarCount(overlay, QStringLiteral("★")), 3);
@@ -707,7 +707,7 @@ TEST(EditorFilmstripQmlTest, OneLineCaptionBelowImageAndFilledStarsOverlayThePho
   EXPECT_LT(overlay_rect.height(), image_rect.height() / 2.0);
   auto* stars = FindItem(overlay, QStringLiteral("editorFilmstripRatingStars"));
   ASSERT_NE(stars, nullptr);
-  EXPECT_EQ(stars->property("filledColor").value<QColor>(), QColor(Qt::white));
+  EXPECT_EQ(stars->property("filledColor").value<QColor>(), theme.photoOverlayTextColor());
 
   // An unrated image has no overlay and the same caption height.
   QQuickItem* unrated_tile = TileAt(list, 1);
@@ -719,12 +719,17 @@ TEST(EditorFilmstripQmlTest, OneLineCaptionBelowImageAndFilledStarsOverlayThePho
   EXPECT_FALSE(unrated_overlay->isVisible());
   EXPECT_NEAR(unrated_name->height(), name->height(), 0.5);
 
-  // Editing tile: a 2 px text-color ring and a text-color file name.
+  // The active tile uses the paired thumbnail fill and ink.
   EXPECT_TRUE(ring->isVisible());
   EXPECT_NEAR(ring->property("ringWidth").toReal(), 2.0, 0.01);
-  EXPECT_EQ(ring->property("ringColor").value<QColor>(), theme.textColor());
+  EXPECT_EQ(ring->property("ringColor").value<QColor>(), theme.activeThumbnailTextColor());
+  auto* active_fill = FindItem(editing_tile, QStringLiteral("editorFilmstripActiveFill"));
+  ASSERT_NE(active_fill, nullptr);
+  EXPECT_TRUE(active_fill->isVisible());
+  EXPECT_EQ(active_fill->property("color").value<QColor>(), theme.activeThumbnailColor());
   EXPECT_TRUE(QTest::qWaitFor(
-      [&] { return name->property("color").value<QColor>() == theme.textColor(); }, 2000));
+      [&] { return name->property("color").value<QColor>() == theme.activeThumbnailTextColor(); },
+      2000));
 }
 
 // A rating change shows on the tile at once (model dataChanged on the rating role, the same
@@ -830,7 +835,8 @@ TEST(EditorFilmstripQmlTest, LibrarySelectionShowsGraySelectedStateSeparateFromE
     auto* ring = FindItem(tile, QStringLiteral("editorFilmstripSelectionRing"));
     ASSERT_NE(ring, nullptr);
     EXPECT_TRUE(ring->isVisible());
-    EXPECT_EQ(ring->property("ringColor").value<QColor>(), AppTheme::Instance().textColor());
+    EXPECT_EQ(ring->property("ringColor").value<QColor>(),
+              AppTheme::Instance().activeThumbnailTextColor());
   }
   {
     QQuickItem* tile = TileAt(list, 3);

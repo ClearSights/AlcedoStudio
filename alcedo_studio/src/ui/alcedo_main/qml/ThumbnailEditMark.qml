@@ -98,7 +98,7 @@ Rectangle {
         sourceSize.width: root.iconSize
         sourceSize.height: root.iconSize
         source: "qrc:/panel_icons/adjustments.svg"
-        color: appTheme.textColor
+        color: appTheme.photoOverlayTextColor
     }
 
     HoverHandler {

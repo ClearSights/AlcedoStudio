@@ -33,10 +33,17 @@ class AppTheme final : public QObject {
   Q_PROPERTY(QColor bgDeepColor READ bgDeepColor NOTIFY ThemeChanged)
   Q_PROPERTY(QColor bgBaseColor READ bgBaseColor NOTIFY ThemeChanged)
   Q_PROPERTY(QColor bgPanelColor READ bgPanelColor NOTIFY ThemeChanged)
+  Q_PROPERTY(QColor toolbarColor READ toolbarColor NOTIFY ThemeChanged)
+  Q_PROPERTY(QColor adjustmentBodyColor READ adjustmentBodyColor NOTIFY ThemeChanged)
+  Q_PROPERTY(QColor filmstripColor READ filmstripColor NOTIFY ThemeChanged)
+  Q_PROPERTY(QColor activeThumbnailColor READ activeThumbnailColor NOTIFY ThemeChanged)
+  Q_PROPERTY(QColor activeThumbnailTextColor READ activeThumbnailTextColor NOTIFY ThemeChanged)
+  Q_PROPERTY(QColor focusOutlineColor READ focusOutlineColor NOTIFY ThemeChanged)
   Q_PROPERTY(QColor textColor READ textColor NOTIFY ThemeChanged)
   Q_PROPERTY(QColor textMutedColor READ textMutedColor NOTIFY ThemeChanged)
   Q_PROPERTY(QColor iconColor READ iconColor NOTIFY ThemeChanged)
   Q_PROPERTY(QColor accentColor READ accentColor NOTIFY ThemeChanged)
+  Q_PROPERTY(QColor accentActionTextColor READ accentActionTextColor NOTIFY ThemeChanged)
   Q_PROPERTY(QColor accentSecondaryColor READ accentSecondaryColor NOTIFY ThemeChanged)
   Q_PROPERTY(QColor dangerColor READ dangerColor NOTIFY ThemeChanged)
   Q_PROPERTY(QColor dangerTintColor READ dangerTintColor NOTIFY ThemeChanged)
@@ -60,8 +67,8 @@ class AppTheme final : public QObject {
   Q_PROPERTY(QColor overlayColor READ overlayColor NOTIFY ThemeChanged)
   Q_PROPERTY(int panelRadius READ panelRadius NOTIFY ThemeChanged)
   Q_PROPERTY(
-      int currentThemeIndex READ currentThemeIndex WRITE setCurrentThemeIndex NOTIFY ThemeChanged)
-  Q_PROPERTY(QVariantList availableThemes READ availableThemes CONSTANT)
+      int currentThemeIndex READ currentThemeIndex NOTIFY ThemeChanged)
+  Q_PROPERTY(QVariantList availableThemes READ availableThemes NOTIFY UiFontFamilyChanged)
 
   // ── Design tokens — structural (theme-invariant) ─────────────────────────
   // Canonical visual-identity specification: see src/ui/alcedo_main/DESIGN.md.
@@ -103,6 +110,7 @@ class AppTheme final : public QObject {
   Q_PROPERTY(int viewportAlertDetailMaxLines READ viewportAlertDetailMaxLines CONSTANT)
   Q_PROPERTY(int viewportAlertCopiedMs READ viewportAlertCopiedMs CONSTANT)
   Q_PROPERTY(QColor viewportAlertScrimColor READ viewportAlertScrimColor NOTIFY ThemeChanged)
+  Q_PROPERTY(QColor photoOverlayTextColor READ photoOverlayTextColor CONSTANT)
   Q_PROPERTY(QColor viewportAlertSecondaryTextColor READ viewportAlertSecondaryTextColor NOTIFY
                  ThemeChanged)
   Q_PROPERTY(
@@ -406,8 +414,6 @@ class AppTheme final : public QObject {
   static auto EditorSliderTrackColor() -> QColor;
   static auto EditorSliderAccentColor(bool positive) -> QColor;
   static auto EditorSliderBorderColor(bool positive) -> QColor;
-  static auto EditorSliderHandleColor() -> QColor;
-  static auto EditorSliderHandleBorderColor() -> QColor;
 
   auto        uiFontFamily() const -> QString;
   auto        headlineFontFamily() const -> QString;
@@ -573,8 +579,8 @@ class AppTheme final : public QObject {
   auto        editorSliderTrackColor() const -> QColor { return EditorSliderTrackColor(); }
   auto        editorSliderPositiveColor() const -> QColor { return EditorSliderAccentColor(true); }
   auto        editorSliderNegativeColor() const -> QColor { return EditorSliderAccentColor(false); }
-  auto        editorSliderHandleColor() const -> QColor { return EditorSliderHandleColor(); }
-  auto editorSliderHandleBorderColor() const -> QColor { return EditorSliderHandleBorderColor(); }
+  auto editorSliderHandleColor() const -> QColor;
+  auto editorSliderHandleBorderColor() const -> QColor;
   auto editorListSelectedFillColor() const -> QColor;
   auto editorListSelectedInkColor() const -> QColor;
   auto editorListFavoriteIdleColor() const -> QColor;
@@ -668,9 +674,21 @@ class AppTheme final : public QObject {
   auto dateGraphLevel3Color() const -> QColor;
   auto dateGraphLevel4Color() const -> QColor;
 
+  auto toolbarColor() const -> QColor;
+  auto adjustmentBodyColor() const -> QColor;
+  auto filmstripColor() const -> QColor;
+  auto activeThumbnailColor() const -> QColor;
+  auto activeThumbnailTextColor() const -> QColor;
+  auto focusOutlineColor() const -> QColor;
+  auto accentActionTextColor() const -> QColor;
+  auto photoOverlayTextColor() const -> QColor;
   auto currentThemeIndex() const -> int;
+  /// Change the palette in memory. Settings uses applyTheme() to persist its selection.
   void setCurrentThemeIndex(int index);
   auto availableThemes() const -> QVariantList;
+  /// Save and publish a theme on the GUI thread. Return false without changing the palette
+  /// if the index is invalid or Qt cannot write the preference.
+  Q_INVOKABLE bool applyTheme(int index);
 
  signals:
   void UiFontFamilyChanged();
@@ -691,7 +709,8 @@ class AppTheme final : public QObject {
   QHash<QObject*, QMetaObject::Connection> loading_wave_holders_{};
   qreal                                    loading_wave_phase_   = 0.0;
 
-  int          current_theme_index_  = 0;
+  // Load the theme after QCoreApplication sets its organization and application names.
+  mutable int current_theme_index_ = -1;
   // Lazy-loaded from QSettings("ui/reduceMotion") on first read so the
   // singleton is safe to construct before QCoreApplication org/app are set.
   mutable bool reduce_motion_loaded_ = false;

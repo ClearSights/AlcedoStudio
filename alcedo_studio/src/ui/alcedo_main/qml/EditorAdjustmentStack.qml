@@ -35,12 +35,9 @@ Item {
     property bool controlsEnabled: true
 
     // ── Opaque semantic colors (no alpha derivations) ─────────────────────
-    readonly property color colCardSurface: theme ? theme.colCardSurface : "#161719"
-    readonly property color colCardBorder: theme ? theme.colCardBorder : Qt.rgba(1, 1, 1, 0.08)
-    readonly property color colText: theme ? theme.colText : "#F5F1EA"
-    readonly property color colMuted: theme ? theme.colTextMuted : "#AAA59D"
-    readonly property color colAccent: theme ? theme.colAccentPrimary : appTheme.accentColor
-    readonly property color colBase: theme ? theme.colBgBase : "#161719"
+    readonly property color colCardBorder: appTheme.cardBorderColor
+    readonly property color colMuted: appTheme.textMutedColor
+    readonly property color colBase: appTheme.bgBaseColor
     readonly property int panelRadius: theme ? theme.panelRadius : 12
     readonly property int controlRadius: theme ? theme.controlRadius : 10
 
@@ -235,7 +232,7 @@ Item {
         objectName: "editorRightPanelSlot"
         anchors.fill: parent
         radius: root.panelRadius
-        color: root.colCardSurface
+        color: appTheme.adjustmentBodyColor
         border.width: 1
         border.color: root.colCardBorder
         clip: true

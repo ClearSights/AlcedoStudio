@@ -13,6 +13,7 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QTest>
 #include <QUrl>
@@ -316,6 +317,56 @@ auto LoadMainQml(ApplicationModuleHost& host, LanguageManager& language_manager,
                    });
   engine.load(MainQmlUrl());
   return engine.rootObjects().empty() ? nullptr : engine.rootObjects().front();
+}
+
+TEST_F(MainQmlWorkflowTests, ApplyingThemeRecolorsTheOpenWindowAndCancelKeepsTheSelection) {
+  QSettings::setDefaultFormat(QSettings::IniFormat);
+  QSettings::setPath(QSettings::IniFormat, QSettings::UserScope,
+                     PathToQString(temp_dir_ / "settings"));
+  QCoreApplication::setOrganizationName(QStringLiteral("AlcedoTests"));
+  QCoreApplication::setApplicationName(QStringLiteral("MainQmlWorkflowTest"));
+  auto& theme = AppTheme::Instance();
+  const int previous_index = theme.currentThemeIndex();
+  const auto restore_theme = qScopeGuard([&] { theme.setCurrentThemeIndex(previous_index); });
+  theme.setCurrentThemeIndex(3);
+  AppTheme::RegisterFonts();
+
+  ApplicationModuleHost host;
+  ASSERT_TRUE(CreateTestProject(host));
+  LanguageManager language_manager(QCoreApplication::instance());
+  AppTheme::SetEffectiveLanguageCode(language_manager.EffectiveLanguageCode());
+  QQuickStyle::setStyle(QStringLiteral("Basic"));
+
+  QQmlApplicationEngine engine;
+  std::vector<QQmlError> warnings;
+  auto* root = LoadMainQml(host, language_manager, engine, warnings);
+  ASSERT_NE(root, nullptr) << (warnings.empty() ? "" : warnings.front().toString().toStdString());
+  auto* toolbar = root->findChild<QObject*>(QStringLiteral("topToolbar"));
+  ASSERT_NE(toolbar, nullptr);
+  EXPECT_EQ(toolbar->property("color").value<QColor>(), QColor(0x11, 0x11, 0x11));
+
+  ASSERT_TRUE(QMetaObject::invokeMethod(root, "openSettingsDialog", Q_ARG(QVariant, QVariant(0))));
+  ProcessEvents(100);
+  auto* settings = root->findChild<QObject*>(QStringLiteral("settingsDialog"));
+  ASSERT_NE(settings, nullptr);
+  auto* picker = settings->findChild<QObject*>(QStringLiteral("settingsThemeCombo"));
+  ASSERT_NE(picker, nullptr);
+  EXPECT_EQ(picker->property("count").toInt(), 5);
+  EXPECT_EQ(picker->property("currentIndex").toInt(), 3);
+  ASSERT_TRUE(QMetaObject::invokeMethod(picker, "activated", Q_ARG(int, 0)));
+  EXPECT_EQ(theme.currentThemeIndex(), 3);
+  ASSERT_TRUE(QMetaObject::invokeMethod(settings, "applySettings"));
+  ProcessEvents(100);
+  EXPECT_EQ(root->property("colBgCanvas").value<QColor>(), QColor(0xFE, 0xFE, 0xFE));
+  EXPECT_EQ(toolbar->property("color").value<QColor>(), QColor(0xF1, 0xF1, 0xF1));
+  EXPECT_EQ(QSettings{}.value(QStringLiteral("ui/theme")).toString(), QStringLiteral("white"));
+
+  ASSERT_TRUE(QMetaObject::invokeMethod(root, "openSettingsDialog", Q_ARG(QVariant, QVariant(0))));
+  ProcessEvents(100);
+  ASSERT_TRUE(QMetaObject::invokeMethod(picker, "activated", Q_ARG(int, 4)));
+  ASSERT_TRUE(QMetaObject::invokeMethod(settings, "close"));
+  EXPECT_EQ(theme.currentThemeIndex(), 0);
+  EXPECT_EQ(root->property("colBgCanvas").value<QColor>(), QColor(0xFE, 0xFE, 0xFE));
 }
 
 TEST_F(MainQmlWorkflowTests, SettingsDoneDoesNotOverwriteCommittedShortcutChanges) {

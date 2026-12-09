@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
 import QtQuick.Effects
 
@@ -50,7 +49,7 @@ Popup {
 
     background: Rectangle {
         radius: 14
-        color: root.theme ? root.theme.colBgPanel : "#1C1C1D"
+        color: appTheme.bgDeepColor
         border.width: 0
     }
 
@@ -97,23 +96,20 @@ Popup {
 
             Item { Layout.fillWidth: true }
 
-            Button {
+            DialogActionButton {
                 id: deleteCancelButton
                 text: qsTr("Cancel")
-                Material.background: root.theme ? root.theme.colButtonSecondary : "#3A3F44"
-                Material.foreground: root.theme ? root.theme.colText : appTheme.textColor
                 onClicked: {
                     root.cancelled()
                     root.close()
                 }
             }
 
-            Button {
+            DialogActionButton {
                 id: deleteConfirmButton
                 text: qsTr("Delete")
+                kind: "danger"
                 enabled: root.confirmEnabled
-                Material.background: root.theme ? root.theme.colDanger : appTheme.dangerColor
-                Material.foreground: root.theme ? root.theme.colText : appTheme.textColor
                 onClicked: {
                     root.close()
                     root.confirmed()

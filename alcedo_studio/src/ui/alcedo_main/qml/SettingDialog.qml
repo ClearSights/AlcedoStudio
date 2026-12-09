@@ -26,7 +26,7 @@ Dialog {
     property color secondaryAccent: appTheme.accentSecondaryColor
     property color textColor: appTheme.textColor
     property color mutedTextColor: appTheme.textMutedColor
-    property color panelColor: appTheme.cardSurfaceColor
+    property color panelColor: appTheme.bgDeepColor
     property color canvasColor: appTheme.bgBaseColor
     property color overlayColor: appTheme.overlayColor
     property color hoverColor: appTheme.hoverColor
@@ -236,8 +236,10 @@ Dialog {
     }
 
     function applySettings() {
-        if (appTheme.currentThemeIndex !== pendingThemeIndex) {
-            appTheme.currentThemeIndex = pendingThemeIndex
+        if (appTheme.currentThemeIndex !== pendingThemeIndex
+                && !appTheme.applyTheme(pendingThemeIndex)) {
+            messageRequested(qsTr("Could not save the theme setting"))
+            return
         }
         if (languageManager.currentLanguageCode !== pendingLanguageCode) {
             languageManager.setLanguage(pendingLanguageCode)
@@ -406,7 +408,7 @@ Dialog {
             width: Math.min(parent.width - 56, 980)
             height: Math.min(parent.height - 72, 620)
             radius: 14
-            color: Qt.rgba(dialog.panelColor.r, dialog.panelColor.g, dialog.panelColor.b, 0.94)
+            color: dialog.panelColor
             border.width: 1
             border.color: dialog.panelBorderColor
             clip: true
@@ -1190,7 +1192,7 @@ Dialog {
         property string title: ""
         property color textColor: "white"
         property color mutedTextColor: "#999999"
-        property color dividerColor: Qt.rgba(1, 1, 1, 0.08)
+        property color dividerColor: appTheme.dividerColor
 
         spacing: 14
 
@@ -1217,7 +1219,7 @@ Dialog {
         property color mutedTextColor: "#999999"
         property color accentColor: "#9FC7D8"
         property color panelColor: "#1C1C1D"
-        property color dividerColor: Qt.rgba(1, 1, 1, 0.08)
+        property color dividerColor: appTheme.dividerColor
         property string dataFontFamily: ""
         property Item boundsItem: null
         property int toolTipWidth: 360

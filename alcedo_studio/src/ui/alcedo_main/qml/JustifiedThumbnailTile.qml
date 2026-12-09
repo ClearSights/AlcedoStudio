@@ -358,7 +358,7 @@ Item {
                                 text: qsTr("%1 | ISO %2 | f/%3").arg(tile.cameraModel)
                                                                   .arg(tile.iso)
                                                                   .arg(tile.aperture)
-                                color: appTheme.textColor
+                                color: appTheme.photoOverlayTextColor
                                 font.family: appTheme.dataFontFamily
                                 font.pixelSize: tile.view.metadataFontSize
                                 font.weight: tile.view.dataFontWeight
@@ -372,7 +372,7 @@ Item {
                                       ? qsTr("%1 | %2").arg(tile.captureDate)
                                                         .arg(tile.displayTags)
                                       : tile.captureDate
-                                color: appTheme.textMutedColor
+                                color: appTheme.photoOverlayTextColor
                                 font.family: appTheme.dataFontFamily
                                 font.pixelSize: tile.view.metadataFontSize
                                 font.weight: tile.view.dataFontWeight
@@ -384,6 +384,9 @@ Item {
                                 objectName: "justifiedThumbnailTile_stars"
                                 photoId: tile.elementId
                                 rating: tile.rating
+                                filledColor: appTheme.photoOverlayTextColor
+                                emptyColor: appTheme.photoOverlayTextColor
+                                previewColor: appTheme.photoOverlayTextColor
                                 interactive: tile.view.starsInteractive
                                 cardHovered: tile.isHovered
                                 hoveredStar: tile.isHovered ? tile.view.hoveredCardStar : 0

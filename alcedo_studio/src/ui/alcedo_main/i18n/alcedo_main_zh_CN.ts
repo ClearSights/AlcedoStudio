@@ -8823,6 +8823,10 @@ Create a new layer above it and draw the Mask there?</source>
 <context>
     <name>SettingDialog</name>
     <message>
+        <source>Could not save the theme setting</source>
+        <translation>无法保存主题设置</translation>
+    </message>
+    <message>
         <source>Color Labels</source>
         <translation>颜色标签</translation>
     </message>
@@ -11420,6 +11424,29 @@ The verified backup was restored and reopened.</source>
     <message>
         <source>Source changed since import</source>
         <translation>源文件在导入后已更改</translation>
+    </message>
+</context>
+<context>
+    <name>alcedo::ui::AppTheme</name>
+    <message>
+        <source>White</source>
+        <translation>白色</translation>
+    </message>
+    <message>
+        <source>Light Gray</source>
+        <translation>浅灰色</translation>
+    </message>
+    <message>
+        <source>Medium Gray</source>
+        <translation>中灰色</translation>
+    </message>
+    <message>
+        <source>Dark Gray</source>
+        <translation>深灰色</translation>
+    </message>
+    <message>
+        <source>Darker Gray</source>
+        <translation>更深灰色</translation>
     </message>
 </context>
 </TS>

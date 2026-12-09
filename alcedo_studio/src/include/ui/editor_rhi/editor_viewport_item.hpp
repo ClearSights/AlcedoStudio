@@ -69,6 +69,8 @@ class EditorViewportItem : public QQuickRhiItem {
   Q_PROPERTY(bool windowColorSpaceApplied READ windowColorSpaceApplied NOTIFY DisplayConfigChanged)
   // Coverage composite style (SM8.6): presentation state only. A change redraws the viewport and
   // requests no photo render.
+  Q_PROPERTY(QColor photoSurroundColor READ photoSurroundColor WRITE setPhotoSurroundColor NOTIFY
+                 PhotoSurroundColorChanged)
   Q_PROPERTY(bool maskCoverageVisible READ maskCoverageVisible WRITE setMaskCoverageVisible NOTIFY
                  MaskCoverageStyleChanged)
   Q_PROPERTY(QColor maskCoverageColor READ maskCoverageColor WRITE setMaskCoverageColor NOTIFY
@@ -238,6 +240,10 @@ class EditorViewportItem : public QQuickRhiItem {
   }
   [[nodiscard]] auto maskCoverageVisible() const -> bool { return mask_coverage_style_.visible; }
   [[nodiscard]] auto maskCoverageColor() const -> QColor;
+  [[nodiscard]] auto photoSurroundColor() const -> QColor { return photo_surround_color_; }
+  /// Set the opaque presentation color outside the photograph and schedule a redraw.
+  /// This operation runs on the GUI thread and does not request a photo render.
+  void setPhotoSurroundColor(const QColor& color);
   [[nodiscard]] auto maskCoverageOpacity() const -> qreal { return mask_coverage_style_.opacity; }
   void               setMaskCoverageVisible(bool visible);
   /// Alpha of @p color is ignored; the opacity is a separate property.
@@ -317,6 +323,7 @@ class EditorViewportItem : public QQuickRhiItem {
   static void RegisterQmlType();
 
  signals:
+  void PhotoSurroundColorChanged();
   void DiagnosticsChanged();
   void ImageIdentityChanged();
   void SessionEpochChanged();
@@ -395,6 +402,7 @@ class EditorViewportItem : public QQuickRhiItem {
   std::shared_ptr<ViewportMaskCoverageSink>             detail_coverage_sink_;
   // GUI thread only; read by the renderer in synchronize().
   MaskCoverageDisplayStyle                              mask_coverage_style_{};
+  QColor                                                photo_surround_color_{Qt::black};
   mutable std::mutex                  mutex_;
   ViewerDisplayConfig                 display_config_{};
   /// The display table, and the encoding and destination that it was built for (under mutex_).

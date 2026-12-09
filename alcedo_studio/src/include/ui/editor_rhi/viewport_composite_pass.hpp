@@ -6,6 +6,7 @@
 #include <QtGui/rhi/qrhi.h>
 #include <QtGui/rhi/qshader.h>
 
+#include <QColor>
 #include <QRect>
 #include <QSize>
 #include <QString>
@@ -194,15 +195,16 @@ class ViewportCompositePass {
   };
 
   /**
-   * @brief Record one render pass on @p render_target: clear to black, then draw each slot of
-   *        @p slot_draws that has a primary texture, in order.
+   * @brief Clear @p render_target to @p clear_color, then draw each slot with a primary texture.
    *
    * @pre A frame of @p rhi is being recorded on @p command_buffer.
+   * @param clear_color Presentation color in the render target's encoding.
    * @return Drawn when a slot has a primary, NoPhoto when none has one, or Failed with
    *         @ref LastError (also for more than @ref kViewportPhotoSlotCount slots).
    */
   auto Record(QRhi* rhi, QRhiCommandBuffer* command_buffer, QRhiRenderTarget* render_target,
-              std::span<const SlotDraw> slot_draws) -> ViewportCompositeOutcome;
+              std::span<const SlotDraw> slot_draws, const QColor& clear_color = Qt::black)
+      -> ViewportCompositeOutcome;
 
   /// @ref Record of one slot whose area and visible pixels are the whole render target.
   auto Record(QRhi* rhi, QRhiCommandBuffer* command_buffer, QRhiRenderTarget* render_target,

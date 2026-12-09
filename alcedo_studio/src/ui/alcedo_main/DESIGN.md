@@ -180,8 +180,12 @@ updating its height binding.
 
 ## Color and surface hierarchy
 
-Semantic colors follow the active theme (`currentThemeIndex` 0 Alcedo / 1 Classic)
-and notify via `ThemeChanged`.
+Settings → Language / Theme → Theme offers White, Light Gray, Medium Gray,
+Dark Gray, and Darker Gray in that order. Dark Gray is the default. Done saves
+the stable theme identifier and repaints the open window through `ThemeChanged`.
+Closing Settings without confirmation leaves the active theme in place.
+The complete sRGB values and reference captures are recorded in the
+[neutral themes design](../../../../docs/roadmap/alcedo_studio/ui/whole_window_neutral_themes_design.md).
 
 ### Monochrome selection and restrained theme blue
 
@@ -226,22 +230,25 @@ Do not replace it with a blue selection slab, tinted well, or blue side stripe.
   Their colors must not be reused as selection decoration.
 
 The token table below also inventories existing implementation. The Library
-workspace no longer uses `selectedTintColor` or any theme accent, except the
-wordmark and the import progress ring (see "Library workspace chrome"). The
-remaining `selectedTintColor` use is a legacy accent use, not the pattern for
-new or changed selection. This policy update does not claim that all existing
-QML usages have already been replaced. Keep AppTheme values and
-this document synchronized when implementing a visual change; do not create a
-parallel palette to satisfy the policy.
+workspace reserves theme accent for the wordmark and import progress ring (see
+"Library workspace chrome"). `selectedTintColor` is a neutral tint. Keep AppTheme
+and this document synchronized when adding a role.
 
 ### Semantic tokens
 
 | Role | Token | Use |
 | --- | --- | --- |
-| Canvas | `bgCanvasColor` | Outer gap behind blocks |
+| Canvas | `bgCanvasColor` | Outer gap, Editor and Compare surround, and empty viewport |
 | Deep | `bgDeepColor` | Floating modals / popovers |
 | Base | `bgBaseColor` | Sunken inputs, selected rail fill |
-| Panel | `bgPanelColor` | Side panels, header/footer chrome |
+| Panel | `bgPanelColor` | Side panels and rail chrome |
+| Toolbar | `toolbarColor` | Main toolbar and filmstrip header |
+| Adjustment body | `adjustmentBodyColor` | Editor adjustment shell interior |
+| Filmstrip | `filmstripColor` | Filmstrip base under the thumbnail tiles |
+| Active thumbnail | `activeThumbnailColor` / `activeThumbnailTextColor` | Active filmstrip tile background, file name, and photo ring |
+| Focus | `focusOutlineColor` | Keyboard focus and essential control outlines |
+| Photo overlay ink | `photoOverlayTextColor` | Soft light text and icons on a dark photo scrim |
+| Accent action ink | `accentActionTextColor` | Text and icons on the branded action fill |
 | **Card surface** | **`cardSurfaceColor`** | **Library cards + editor cards** (alias of `bgPanelColor`) |
 | **Card border** | **`cardBorderColor`** | **Shared card outline** (alias of `dividerColor`) |
 | Text | `textColor` | Primary copy |
@@ -252,12 +259,12 @@ parallel palette to satisfy the policy.
 | Danger | `dangerColor` (`toneWine`) | Destructive emphasis |
 | Danger tint | `dangerTintColor` | Soft danger wells |
 | Alert badge fill | `alertBadgeFillColor` (`dangerColor`) | `AlertBadge.qml` fill for warning and error messages |
-| Alert badge text | `alertBadgeTextColor` (white) | `AlertBadge.qml` message text |
+| Alert badge text | `alertBadgeTextColor` (soft light ink) | `AlertBadge.qml` message text |
 | Background task finished | `backgroundTaskFinishedColor` | Green status lamp for completed/canceled work |
 | Background task working | `backgroundTaskWorkingColor` | Yellow status lamp for queued/running/canceling work |
 | Background task failed | `backgroundTaskFailedColor` | Red status lamp for failed work |
 | Active model border | `activeModelBorderColor` (`backgroundTaskFinishedColor`) | 2 px border of the AI model card that is active in the open project (Settings > AI Models) |
-| Selected tint | `selectedTintColor` | Legacy accent wash. The Library does not use it; the editor Mask type row (`EditorNodeMaskTypeRow.qml`) still does. New or changed selection follows the monochrome rules above |
+| Selected tint | `selectedTintColor` | Neutral text tint for a subtle state wash |
 | Hover | `hoverColor` | Quiet hover wash |
 | Divider | `dividerColor` | Hairlines, card borders |
 | Glass panel | `glassPanelColor` | Translucent shells when needed |
@@ -267,29 +274,25 @@ parallel palette to satisfy the policy.
 | **Button hovered fill** | **`buttonHoveredFillColor`** | **Opaque hover-state fill** (between panel and engaged) |
 | **Button pressed fill** | **`buttonPressedFillColor`** | **Opaque pressed-state fill** (= hover well) |
 | **Button selected fill** | **`buttonSelectedFillColor`** | **Opaque selected-state fill** (= pressed / hover well) |
-| **Control fill** | **`controlFillColor`** | **Raised control surface**: `DialogActionButton` "normal" (Browse LUTs), `AdjustmentCombo` / `SearchableAdjustmentCombo` fields, AI Mask tool actions. About 0x13 above the panel so the control reads apart from card and `bgBaseColor` surfaces |
+| **Control fill** | **`controlFillColor`** | **Raised control surface**: `DialogActionButton` "normal" (Browse LUTs), `AdjustmentCombo` / `SearchableAdjustmentCombo` fields, AI Mask tool actions. Paired with the theme's text and control edge |
 | **Control hovered fill** | **`controlHoveredFillColor`** | **Hover state of a raised control** |
 | **Control pressed fill** | **`controlPressedFillColor`** | **Pressed state of a raised control** |
-| **Control border** | **`controlBorderColor`** | **1 px edge of a raised control** (white at alpha 28) |
+| **Control border** | **`controlBorderColor`** | **1 px edge of a raised control**, paired with adjacent surfaces |
 | **Disabled surface** | **`disabledSurfaceColor`** | **Reserved muted shell token** (not used for editor side-panel shells) |
-| **List selected fill** | **`editorListSelectedFillColor`** | **Monochrome light well for dense catalog rows** (LUT browser, inverted selection) |
-| **List selected ink** | **`editorListSelectedInkColor`** | **Text / icon ink on the light selected well** (= `bgBaseColor`) |
-| **List favorite idle** | **`editorListFavoriteIdleColor`** | **Unstarred glyph on sunken (dark) rows** |
+| **List selected fill** | **`editorListSelectedFillColor`** | **Monochrome well for dense catalog rows** (LUT browser, inverted selection) |
+| **List selected ink** | **`editorListSelectedInkColor`** | **Text and icon ink paired with the selected fill** |
+| **List favorite idle** | **`editorListFavoriteIdleColor`** | **Unstarred glyph on sunken rows** |
 | **List favorite active** | **`editorListFavoriteActiveColor`** | **Starred glyph on sunken rows** (existing, localized `accentColor` use) |
-| **List favorite idle on selected** | **`editorListFavoriteIdleOnSelectedColor`** | **Unstarred glyph inverted on the light well** |
-| **List favorite active on selected** | **`editorListFavoriteActiveOnSelectedColor`** | **Starred glyph inverted on the light well** (full ink) |
+| **List favorite idle on selected** | **`editorListFavoriteIdleOnSelectedColor`** | **Unstarred glyph inverted on the selected well** |
+| **List favorite active on selected** | **`editorListFavoriteActiveOnSelectedColor`** | **Starred glyph inverted on the selected well** (full ink) |
 | Rating star empty | `ratingStarEmptyColor` | Empty star of Library card ratings, the Inspector rating filter, and the photo Inspector rating; filled stars use `textColor`, the hover preview `textMutedColor` |
-| Thumbnail edit mark fill | `thumbnailEditMarkFillColor` | `bgDeepColor` (alpha 200) fill of the edit mark chip on the top-right corner of a Library card or filmstrip photo |
-| Thumbnail details scrim | `thumbnailDetailsScrimColor` | `bgDeepColor` (alpha 180) fill of the hover details panel on the bottom of a justified-rows Library tile |
+| Thumbnail edit mark fill | `thumbnailEditMarkFillColor` | Dark translucent fill of the edit mark chip on the top-right corner of a Library card or filmstrip photo |
+| Thumbnail details scrim | `thumbnailDetailsScrimColor` | Dark translucent fill of the hover details panel on the bottom of a justified-rows Library tile |
 
-**Monochrome inverted list selection:** dense catalogs (the LUT browser first) keep a
-black-and-white row language — sunken `bgBaseColor` track, light
-`editorListSelectedFillColor` bar, `editorListSelectedInkColor` for title and
-secondary copy. Favorite stars **invert with the row**: muted light idle + the
-documented favorite accent on dark rows; muted ink idle + full ink active on the selected light
-well. Type badges use a white chip (`editorSliderHandleColor`) on dark rows and
-invert to ink-on-bone when the row is selected. Do not reintroduce ad-hoc
-`#D8D4CD` / `Qt.rgba` star or badge colors in feature QML.
+**Monochrome inverted list selection:** dense catalogs use `bgBaseColor` for
+the track and `editorListSelectedFillColor` for the selected row.
+Use `editorListSelectedInkColor` for its title and secondary copy. Favorite stars
+and type badges use their paired tokens for the idle and selected states.
 
 **History/Versions outline selection:** the transaction timeline is a Git
 graph: flat rows sit directly on the sunken `bgBaseColor` well while a
@@ -305,7 +308,7 @@ language. None of these surfaces use the filled `editorListSelectedFillColor`
 well; that filled selection remains reserved for dense catalog rows such as
 LUT and is unchanged by the History/Versions refactor.
 
-**List well inset (required):** the light selected bar must **not** flush the
+**List well inset (required):** the selected bar must **not** flush the
 sunken track border. Use `spaceXs` as list track padding (`ListView` margins)
 and as inter-row gap (`ListView.spacing`) so track color frames every well.
 
@@ -355,54 +358,34 @@ group titles, tooltips, and error badges are plain text. During a drag between
 the two parts, the accepting part draws its well border in `textColor`, and a
 `bgBaseColor` label with the dragged name follows the pointer.
 
-**Editor filmstrip tiles:** the filmstrip shares the Library selection, and a
-tile has two independent states. (User request 2026-10-28: the former bone well
-with an inset ink frame and a square caption bar read as a rubber band around
-the photo, because the three shapes had different corner radii and left gaps.)
-The photo keeps its own aspect ratio: it fits a 3:2 slot, is centered in it,
-and has `controlRadiusSmall` corners (`MultiEffect` mask). There is no well,
-frame, or fill around it; a `bgBaseColor` placeholder with the same radius
-fills the slot while the thumbnail loads or when it is missing. The tile state
-is **one ring** that follows the photo outline: its outer edge is `spaceXs`
-outside the photo and its radius is `controlRadiusSmall + spaceXs`, so the ring
-and the photo corners are concentric and the gap stays even all around.
+**Editor filmstrip tiles:** the filmstrip shares the Library selection.
+The photo fits a 3:2 slot with `controlRadiusSmall` corners. A `bgBaseColor`
+placeholder fills the slot during loading or when the photo is missing.
+The state ring follows the photo outline at a `spaceXs` offset.
 
-| State | Ring | File name |
-| --- | --- | --- |
-| Editing (the image that the editor shows) | 2 px `textColor` | `textColor`, `fontWeightStrong` |
-| Selected (in the Library selection, not open) | 2 px `textMutedColor` | `textColor` |
-| Keyboard focus without a state | 1 px `textMutedColor` | `textMutedColor` |
-| Idle | none | `textMutedColor` |
+| State | Fill | Ring | File name |
+| --- | --- | --- | --- |
+| Editing | `activeThumbnailColor` | 2 px `activeThumbnailTextColor` | `activeThumbnailTextColor`, `fontWeightStrong` |
+| Selected in the Library | Filmstrip base | 2 px `textMutedColor` | `textColor` |
+| Keyboard focus | Filmstrip base | 1 px `focusOutlineColor` | `textColor` |
+| Idle | Filmstrip base | None | `textColor` |
 
-Editing wins when both apply. Hover is a `hoverColor` wash in the ring area,
-behind the photo, and the file name changes to `textColor`; ring and text
-colors change in `motionFadeMs`. A click in the Library changes only the
-selected state; opening an image from the strip (click, Left/Right) also makes
-it the only selected image, so keyboard navigation leaves one highlighted
-tile. The file name is plain text below the ring (caption size, one line,
-centered, middle elision), so it never covers the photo; it has no bar or
-fill. The edit mark is the chip on the top-right corner of the photo (see
-"Library thumbnail cards"). The caption does not show the rating, the date, or
-the camera. The rating is an overlay on the photo: only the filled stars (`★`,
-white, `dataFontFamily`) at the bottom-right corner, on a short shade over the
-bottom part of the photo only (`bgDeepColor` gradient from transparent to alpha
-0.78). The photo, the shade, the stars, and the edit mark are one layer with
-one rounded mask, so none of them shows outside the photo corners. An
-unrated image has no overlay and no shade. There is no container around the
-stars, and they are display only: the user rates with the context menu and the
-keyboard shortcuts. The Saving and Rendering badges of the editing tile sit on
-the top-left corner of the photo. Every slot in the strip has the same size.
-The tile width fits the 3:2 slot to the slot height. The dock minimum and
-default height is 168 px (`EditorFilmstrip.minExpandedHeight`,
-`kFilmstripExpandedHeightMin`), which gives a slot of about 100 px. There
-is no separate rating badge.
+Editing wins when both states apply. Hover on other tiles draws a
+`selectedTintColor` wash behind the photo. The file name is centered below
+the ring and elides in the middle. The rating uses filled stars in
+`photoOverlayTextColor` over a short `thumbnailDetailsScrimColor` shade.
+The photo, shade, stars, and edit mark share the photo's rounded mask.
+An unrated image has neither stars nor a shade. Saving and Rendering badges
+of the editing tile sit at the top left of the photo. Each slot has the
+same size. The dock minimum and default height is 168 px
+(`EditorFilmstrip.minExpandedHeight`, `kFilmstripExpandedHeightMin`).
 
 **Open image outside the list (#957):** the open image always has one filmstrip
 position. After a collection, filter, or search change, the editor keeps the
 open image. When the new list holds it, its tile in the list is the editing
 tile. When the list does not hold it, the strip shows it in a separate slot at
-the left edge, before the list: one editing tile (2 px `textColor` ring, file
-name from the session), then a 1 px `dividerColor` line, then the list. The
+the left edge, before the list: one editing tile, a 1 px `dividerColor` line,
+and then the list. The tile shows the file name from the session. The
 slot does not scroll with the list, has no selected state and no context menu,
 and shows no rating. Keyboard focus starts on the slot, so Right opens the
 first image of the list. The slot ends when the editor opens another image,
@@ -431,14 +414,11 @@ panel-level `selectedPath` (or equivalent) property — do not hide the
 dependency inside a JS helper alone, or re-entry after a workspace switch will
 leave the list without a selected row.
 
-**Surface equality rule:** History/Versions rail and panel, adjustment shell,
-filmstrip dock, and editor viewport placeholder all resolve base fill through
-`cardSurfaceColor` / `colCardSurface`. Collapsed vs expanded must not change the
-base fill — only width/height/opacity via fold progress. Disabled editor tools
-keep that same card fill and mute text/icons / disable controls instead of
-recoloring the shell to a second panel tone (which broke left/right column
-unity). Scope and adjustment-nav tracks use `bgBaseColor` as sunken insets
-inside the card — not a nested second card of the same fill.
+**Editor surfaces:** History/Versions uses `cardSurfaceColor`, the adjustment
+body uses `adjustmentBodyColor`, and the filmstrip uses `filmstripColor`. The
+empty viewport and the photo surround use `bgCanvasColor`. Collapsing a panel
+keeps its base fill. Disabled tools mute their own text and icons. Scope and
+adjustment-nav tracks use `bgBaseColor` for recessed insets.
 
 ---
 
@@ -483,7 +463,7 @@ picker reuses `AdjustmentCombo`. The day hover tip follows the pointer.
 ### Library workspace chrome
 
 The Library workspace (grid, collections sidebar, Inspector, toolbar) is
-monochrome in both themes. A theme accent appears only on the "Alcedo"
+monochrome in all themes. A theme accent appears only on the "Alcedo"
 wordmark and the small import progress ring.
 
 | Surface | Treatment |
@@ -729,7 +709,7 @@ delegate rebuild or a scroll move.
 
 | Token | px | Use |
 | --- | --- | --- |
-| `panelRadius` | theme (10 Alcedo / 8 Classic) | Editor cards, filmstrip, rail shells |
+| `panelRadius` | theme (10 in every theme) | Editor cards, filmstrip, rail shells |
 | `controlRadius` | 10 | Icon actions, nav pills |
 | `controlRadiusSmall` | 8 | Inner wells, collapsible section |
 | `badgeRadius` | 6 | Crop angle badge, small chips |
@@ -884,7 +864,7 @@ on every page and with the Inspect cards alone; the stack in the gap before its 
 | Edge | `spaceSm` wide, size-horizontal cursor; a 1 px `textMutedColor` line, `panelRadius` short of the ends, fades in on hover and while dragged |
 | Widths | Three: the left panel on the LUT page (default `editorLutBrowserPanelWidth`, minimum `editorLutBrowserPanelWidthMin`), the left panel on every other page (default `editorSidePanelWidth`, minimum `editorSidePanelWidthMin`), the stack (the same two tokens). The main window keeps them for the session, as it keeps the collections sidebar width |
 | Maximum | The row width less the rail, the other side's requested width, the 360 px viewport minimum, and the gaps. Each side reads the other's requested width, not its clamped one, so the clamps do not depend on each other |
-| Drag | The width follows the pointer and stops at the minimum. A drag `editorSidePanelFoldDistance` past the minimum folds the panel with the fold motion: the left panel closes its page and the Inspect area, the stack folds as the title-bar button does. A drag back out in the same gesture opens what it folded. A release while folded keeps the width from the start of the drag |
+| Drag | The width follows the pointer and stops at the minimum. A drag `editorSidePanelFoldDistance` past the minimum folds the panel with the fold motion: the left panel closes its page and the Inspect area, the stack folds as the title-bar button does. A drag back out during the same drag opens what it folded. A release while folded keeps the width from the start of the drag |
 | Double click | Restores the default width of the shown page |
 
 ### Photo strip
@@ -1345,8 +1325,8 @@ the detail is the raw error text in full.
 | `viewportAlertButtonHeight` | 32 | Height of the action buttons |
 | `viewportAlertDetailMaxLines` | 8 | Detail lines before the well scrolls |
 | `viewportAlertCopiedMs` | 1500 | Time the Copy tooltip reads "Copied" |
-| `viewportAlertScrimColor` | black at 140/255 | Dim over the blurred viewport; keeps white text readable over a bright photo |
-| `viewportAlertSecondaryTextColor` | `textColor` at 170/255 | Icon, message, Show Details, Copy |
+| `viewportAlertScrimColor` | black at 192/255 | Dim over the blurred viewport to keep light text readable |
+| `viewportAlertSecondaryTextColor` | `#C8C8C8` | Secondary labels and icons over the photo alert |
 | `viewportAlertDetailFillColor` | black at 97/255 | Detail well |
 
 ### Backend error dialog
@@ -1953,7 +1933,7 @@ disabled states where applicable:
 - Filmstrip dock + handle
 - Nodes and Mask Groups, including a selected Mask inside its owner group
 
-For new or changed selection, verify both themes: no blue picture-frame
+For new or changed selection, verify all themes: no blue picture-frame
 decoration or generic accent selection; selected text/icons remain legible;
 hover, selected state, and keyboard focus remain distinguishable. Check
 framework-provided selection items as well as Alcedo-painted chrome. Existing

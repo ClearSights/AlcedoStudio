@@ -18,6 +18,7 @@
 #include <QVariantMap>
 #include <QWidget>
 #include <algorithm>
+#include <array>
 
 #include "alcedo_version.hpp"
 #include "image/color_label.hpp"
@@ -32,134 +33,136 @@ namespace {
 
 constexpr char kThemeFontRoleProperty[] = "puerhlabFontRole";
 
+constexpr char kThemeSetting[] = "ui/theme";
+constexpr int  kDefaultThemeIndex = 3;
+
 struct ThemeColors {
-  QColor tone_gold;
-  QColor tone_wine;
-  QColor tone_steel;
-  QColor tone_graphite;
-  QColor tone_mist;
-  QColor bg_canvas;
-  QColor bg_deep;
-  QColor bg_base;
-  QColor bg_panel;
-  QColor text;
-  QColor text_muted;
-  QColor icon;
-  QColor accent_secondary;
-  QColor danger_tint;
-  QColor selected_tint;
-  QColor hover;
-  QColor divider;
-  QColor glass_panel;
-  QColor glass_stroke;
-  QColor overlay;
-  int    panel_radius;
-  // Phase 4D: opaque button-state fills, pre-computed from bg_panel + hover.
-  QColor button_idle_fill;
-  QColor button_hovered_fill;
-  QColor button_pressed_fill;
-  QColor button_selected_fill;
-  QColor disabled_surface;  // bg_panel blended toward bg_canvas (simulates 0.55 opacity)
-  // Raised controls (secondary buttons, combo fields, tool icon actions).
-  QColor control_fill;
-  QColor control_hovered_fill;
-  QColor control_pressed_fill;
-  QColor control_border;
+  const char* id;
+  int bg_canvas;
+  int toolbar;
+  int bg_panel;
+  int adjustment_body;
+  int bg_base;
+  int bg_deep;
+  int control;
+  int filmstrip;
+  int text;
+  int text_muted;
+  int selection;
+  int selection_text;
+  int thumbnail;
+  int thumbnail_text;
+  int focus_outline;
+  int divider;
 };
+
+// Palette values are encoded as equal-channel sRGB. Keep the picker order and DESIGN.md in sync.
+constexpr std::array<ThemeColors, 5> kThemes{{
+    {.id = "white",
+     .bg_canvas = 0xFE,
+     .toolbar = 0xF1,
+     .bg_panel = 0xF6,
+     .adjustment_body = 0xF6,
+     .bg_base = 0xEE,
+     .bg_deep = 0xFE,
+     .control = 0xEA,
+     .filmstrip = 0xE8,
+     .text = 0x30,
+     .text_muted = 0x5C,
+     .selection = 0x42,
+     .selection_text = 0xE8,
+     .thumbnail = 0xCC,
+     .thumbnail_text = 0x30,
+     .focus_outline = 0x5B,
+     .divider = 0xC6,
+    },
+    {.id = "light-gray",
+     .bg_canvas = 0xD2,
+     .toolbar = 0xC6,
+     .bg_panel = 0xC9,
+     .adjustment_body = 0xD4,
+     .bg_base = 0xC4,
+     .bg_deep = 0xDE,
+     .control = 0xC5,
+     .filmstrip = 0xC4,
+     .text = 0x2D,
+     .text_muted = 0x4A,
+     .selection = 0x43,
+     .selection_text = 0xE8,
+     .thumbnail = 0xAF,
+     .thumbnail_text = 0x2D,
+     .focus_outline = 0x50,
+     .divider = 0xA9,
+    },
+    {.id = "medium-gray",
+     .bg_canvas = 0x80,
+     .toolbar = 0x8F,
+     .bg_panel = 0x8C,
+     .adjustment_body = 0x98,
+     .bg_base = 0x87,
+     .bg_deep = 0xA1,
+     .control = 0x94,
+     .filmstrip = 0x88,
+     .text = 0x15,
+     .text_muted = 0x29,
+     .selection = 0x34,
+     .selection_text = 0xDF,
+     .thumbnail = 0x4A,
+     .thumbnail_text = 0xDF,
+     .focus_outline = 0x30,
+     .divider = 0x71,
+    },
+    {.id = "dark-gray",
+     .bg_canvas = 0x40,
+     .toolbar = 0x11,
+     .bg_panel = 0x29,
+     .adjustment_body = 0x47,
+     .bg_base = 0x38,
+     .bg_deep = 0x47,
+     .control = 0x52,
+     .filmstrip = 0x57,
+     .text = 0xD2,
+     .text_muted = 0xB8,
+     .selection = 0xB2,
+     .selection_text = 0x25,
+     .thumbnail = 0xBF,
+     .thumbnail_text = 0x25,
+     .focus_outline = 0xC4,
+     .divider = 0x36,
+    },
+    {.id = "darker-gray",
+     .bg_canvas = 0x27,
+     .toolbar = 0x10,
+     .bg_panel = 0x20,
+     .adjustment_body = 0x2D,
+     .bg_base = 0x25,
+     .bg_deep = 0x35,
+     .control = 0x3D,
+     .filmstrip = 0x3D,
+     .text = 0xC8,
+     .text_muted = 0xAA,
+     .selection = 0xA0,
+     .selection_text = 0x24,
+     .thumbnail = 0xAF,
+     .thumbnail_text = 0x24,
+     .focus_outline = 0xA6,
+     .divider = 0x3C,
+    },
+}};
+
+auto IsThemeIndex(int index) -> bool {
+  return index >= 0 && index < static_cast<int>(kThemes.size());
+}
+
+auto GetTheme(int index) -> const ThemeColors& {
+  return kThemes[static_cast<std::size_t>(index)];
+}
+
+auto Gray(int value) -> QColor { return QColor(value, value, value); }
 
 auto BrandBlueBase() -> QColor { return QColor(104, 146, 185); }
 auto BrandBlueHover() -> QColor { return QColor(118, 160, 199); }
 auto BrandBluePressed() -> QColor { return QColor(86, 127, 165); }
-
-// Theme 0: Alcedo — deep matte surfaces with tight steps (little lift between
-// canvas / panel / base / deep). The previous ladder peaked at bg_deep 0x2E and
-// read as a pale gray slab on modals and wells; keep the same roles but compress
-// the whole stack toward graphite.
-auto MakePuerhTheme() -> ThemeColors {
-  return ThemeColors{
-      .tone_gold            = BrandBlueBase(),           // primary brand blue / CTA
-      .tone_wine            = QColor(0x8A, 0x3A, 0x3A),  // danger red
-      .tone_steel           = BrandBluePressed(),        // pressed / deeper blue
-      .tone_graphite        = QColor(0x0C, 0x0C, 0x0C),
-      .tone_mist            = QColor(0xE0, 0xE0, 0xE0),
-      // Surface ladder (dark → lifted), ~4 RGB steps each:
-      // canvas 0x0C → panel 0x11 → base 0x16 → deep/hover 0x1A
-      .bg_canvas            = QColor(0x0C, 0x0C, 0x0C),  // floor — outermost surface
-      .bg_deep              = QColor(0x1A, 0x1A, 0x1A),  // floating modals / popovers
-      .bg_base              = QColor(0x16, 0x16, 0x16),  // sunken tracks, inputs
-      .bg_panel             = QColor(0x11, 0x11, 0x11),  // primary workspaces / cards
-      .text                 = QColor(0xE0, 0xE0, 0xE0),
-      .text_muted           = QColor(0x7A, 0x7A, 0x7A),
-      .icon                 = QColor(0xFF, 0xFF, 0xFF),
-      .accent_secondary     = BrandBlueHover(),  // hover / secondary blue
-      .danger_tint          = QColor(138, 58, 58, 80),
-      .selected_tint        = QColor(104, 146, 185, 46),
-      .hover                = QColor(0x1A, 0x1A, 0x1A),
-      .divider              = QColor(200, 200, 200, 14),
-      .glass_panel          = QColor(0x11, 0x11, 0x11),
-      .glass_stroke         = QColor(200, 200, 200, 16),
-      .overlay              = QColor(0x06, 0x06, 0x06, 0xD0),
-      .panel_radius         = 10,
-      // Phase 4D: opaque button fills. Idle matches the card/panel surface so
-      // icon chrome is quiet; hover/pressed/selected step only a few values so
-      // engaged chrome stays in the same deep family as the shell.
-      .button_idle_fill     = QColor(0x11, 0x11, 0x11),  // = bg_panel
-      .button_hovered_fill  = QColor(0x16, 0x16, 0x16),  // = bg_base
-      .button_pressed_fill  = QColor(0x1A, 0x1A, 0x1A),  // = hover / bg_deep
-      .button_selected_fill = QColor(0x1A, 0x1A, 0x1A),  // = pressed / hover
-      .disabled_surface     = QColor(0x0E, 0x0E, 0x0E),  // between panel and canvas
-      // Raised controls: about 0x13 above the panel, so they read apart from it.
-      .control_fill         = QColor(0x24, 0x24, 0x24),
-      .control_hovered_fill = QColor(0x2E, 0x2E, 0x2E),
-      .control_pressed_fill = QColor(0x1E, 0x1E, 0x1E),
-      .control_border       = QColor(255, 255, 255, 28),
-  };
-}
-
-// Theme 1: Classic — same deep, tight surface stack as Alcedo, gold accent.
-// Panel remains the raised card tone (slightly above base); hover no longer
-// climbs to mid-gray 0x2B.
-auto MakeClassicTheme() -> ThemeColors {
-  return ThemeColors{
-      .tone_gold            = QColor(0xFC, 0xC7, 0x04),
-      .tone_wine            = QColor(0x8A, 0x05, 0x26),
-      .tone_steel           = QColor(0x3A, 0x3A, 0x3A),
-      .tone_graphite        = QColor(0x0C, 0x0C, 0x0C),
-      .tone_mist            = QColor(0xE6, 0xE6, 0xE6),
-      .bg_canvas            = QColor(0x0A, 0x0A, 0x0A),
-      .bg_deep              = QColor(0x12, 0x12, 0x12),
-      .bg_base              = QColor(0x12, 0x12, 0x12),
-      .bg_panel             = QColor(0x16, 0x16, 0x16),
-      .text                 = QColor(0xD0, 0xD0, 0xD0),
-      .text_muted           = QColor(0x7A, 0x7A, 0x7A),
-      .icon                 = QColor(0xFF, 0xFF, 0xFF),
-      .accent_secondary     = QColor(0xFC, 0xC7, 0x04),
-      .danger_tint          = QColor(138, 5, 38, 82),
-      .selected_tint        = QColor(252, 199, 4, 46),
-      .hover                = QColor(0x1A, 0x1A, 0x1A),
-      .divider              = QColor(230, 230, 230, 14),
-      .glass_panel          = QColor(0x16, 0x16, 0x16),
-      .glass_stroke         = QColor(230, 230, 230, 18),
-      .overlay              = QColor(0x06, 0x06, 0x06, 0xD0),
-      .panel_radius         = 8,
-      // Phase 4D: opaque button fills — idle = panel; engaged = hover well.
-      .button_idle_fill     = QColor(0x16, 0x16, 0x16),  // = bg_panel
-      .button_hovered_fill  = QColor(0x1A, 0x1A, 0x1A),  // = hover
-      .button_pressed_fill  = QColor(0x1A, 0x1A, 0x1A),  // = hover
-      .button_selected_fill = QColor(0x1A, 0x1A, 0x1A),  // = pressed / hover
-      .disabled_surface     = QColor(0x0E, 0x0E, 0x0E),  // between panel and canvas
-      .control_fill         = QColor(0x27, 0x27, 0x27),
-      .control_hovered_fill = QColor(0x31, 0x31, 0x31),
-      .control_pressed_fill = QColor(0x21, 0x21, 0x21),
-      .control_border       = QColor(255, 255, 255, 28),
-  };
-}
-
-auto GetTheme(int index) -> const ThemeColors& {
-  static const ThemeColors kPuerhTheme   = MakePuerhTheme();
-  static const ThemeColors kClassicTheme = MakeClassicTheme();
-  return index == 1 ? kClassicTheme : kPuerhTheme;
-}
 
 struct FontFamilies {
   QString ui_latin = QStringLiteral("Inter");
@@ -940,24 +943,17 @@ auto AppTheme::EditorSliderBorderColor(bool positive) -> QColor {
   return WithAlpha(accent, positive ? 112 : 104);
 }
 
-auto AppTheme::EditorSliderHandleColor() -> QColor { return QColor(0xF1, 0xEE, 0xEA); }
+auto AppTheme::editorSliderHandleColor() const -> QColor { return textColor(); }
 
-auto AppTheme::EditorSliderHandleBorderColor() -> QColor {
-  return WithAlpha(AppTheme::Instance().bgCanvasColor(), 228);
-}
+auto AppTheme::editorSliderHandleBorderColor() const -> QColor { return focusOutlineColor(); }
 
-// Monochrome inverted list selection: light bone well on sunken tracks
-// (same family as the historical LUT/Look #D8D4CD bar). Ink is the deep
-// base so title/secondary copy invert cleanly. Favorite stars use a light
-// muted idle on dark rows and the same ink (muted/full) on the selected
-// well so the glyph never disappears into the bar.
 auto AppTheme::editorListSelectedFillColor() const -> QColor {
-  // Warm bone, slightly lifted from handle white so selected rows read as a
-  // solid light slab rather than a cool slider accent.
-  return Blend(EditorSliderHandleColor(), QColor(0xD8, 0xD4, 0xCD), 0.55);
+  return Gray(GetTheme(currentThemeIndex()).selection);
 }
 
-auto AppTheme::editorListSelectedInkColor() const -> QColor { return bgBaseColor(); }
+auto AppTheme::editorListSelectedInkColor() const -> QColor {
+  return Gray(GetTheme(currentThemeIndex()).selection_text);
+}
 
 auto AppTheme::editorListFavoriteIdleColor() const -> QColor {
   // Opaque stand-in for the former rgba(1,1,1,0.25) idle star on dark rows.
@@ -987,14 +983,13 @@ auto AppTheme::ratingStarEmptyColor() const -> QColor {
 }
 
 auto AppTheme::thumbnailEditMarkFillColor() const -> QColor {
-  // Deep base under the light icon, so the mark reads on bright and dark photos alike.
-  return WithAlpha(bgDeepColor(), 200);
+  return WithAlpha(Gray(0x18), 200);
 }
 
 auto AppTheme::thumbnailDetailsScrimColor() const -> QColor {
   // Deep base under the hover details of a justified-rows tile: the text and the stars read on
   // bright photos, and the photo stays visible through it.
-  return WithAlpha(bgDeepColor(), 180);
+  return WithAlpha(Gray(0x18), 200);
 }
 
 auto AppTheme::scopeGridColor() const -> QColor {
@@ -1133,7 +1128,7 @@ auto AppTheme::plotGridStrongColor() const -> QColor {
   return Blend(bgBaseColor(), textMutedColor(), 0.55);
 }
 
-auto AppTheme::plotLabelColor() const -> QColor { return textMutedColor(); }
+auto AppTheme::plotLabelColor() const -> QColor { return textColor(); }
 
 auto AppTheme::plotLineColor() const -> QColor { return textColor(); }
 
@@ -1230,33 +1225,52 @@ auto AppTheme::monoFontFamily() const -> QString {
 }
 auto AppTheme::appVersion() const -> QString { return QStringLiteral(ALCEDO_APP_VERSION); }
 
-auto AppTheme::toneGold() const -> QColor { return GetTheme(current_theme_index_).tone_gold; }
-auto AppTheme::toneWine() const -> QColor { return GetTheme(current_theme_index_).tone_wine; }
-auto AppTheme::toneSteel() const -> QColor { return GetTheme(current_theme_index_).tone_steel; }
-auto AppTheme::toneGraphite() const -> QColor {
-  return GetTheme(current_theme_index_).tone_graphite;
+auto AppTheme::toneGold() const -> QColor {
+  return currentThemeIndex() < kDefaultThemeIndex ? QColor(0x29, 0x58, 0x7D) : BrandBlueBase();
 }
-auto AppTheme::toneMist() const -> QColor { return GetTheme(current_theme_index_).tone_mist; }
+auto AppTheme::toneWine() const -> QColor { return QColor(0x8A, 0x3A, 0x3A); }
+auto AppTheme::toneSteel() const -> QColor { return BrandBluePressed(); }
+auto AppTheme::toneGraphite() const -> QColor { return Gray(0x20); }
+auto AppTheme::toneMist() const -> QColor { return Gray(0xE0); }
 
-auto AppTheme::bgCanvasColor() const -> QColor { return GetTheme(current_theme_index_).bg_canvas; }
-auto AppTheme::bgDeepColor() const -> QColor { return GetTheme(current_theme_index_).bg_deep; }
-auto AppTheme::bgBaseColor() const -> QColor { return GetTheme(current_theme_index_).bg_base; }
-auto AppTheme::bgPanelColor() const -> QColor { return GetTheme(current_theme_index_).bg_panel; }
-auto AppTheme::textColor() const -> QColor { return GetTheme(current_theme_index_).text; }
-auto AppTheme::textMutedColor() const -> QColor {
-  return GetTheme(current_theme_index_).text_muted;
+auto AppTheme::bgCanvasColor() const -> QColor {
+  return Gray(GetTheme(currentThemeIndex()).bg_canvas);
 }
-auto AppTheme::iconColor() const -> QColor { return GetTheme(current_theme_index_).icon; }
+auto AppTheme::bgDeepColor() const -> QColor { return Gray(GetTheme(currentThemeIndex()).bg_deep); }
+auto AppTheme::bgBaseColor() const -> QColor { return Gray(GetTheme(currentThemeIndex()).bg_base); }
+auto AppTheme::bgPanelColor() const -> QColor { return Gray(GetTheme(currentThemeIndex()).bg_panel); }
+auto AppTheme::toolbarColor() const -> QColor { return Gray(GetTheme(currentThemeIndex()).toolbar); }
+auto AppTheme::adjustmentBodyColor() const -> QColor {
+  return Gray(GetTheme(currentThemeIndex()).adjustment_body);
+}
+auto AppTheme::filmstripColor() const -> QColor {
+  return Gray(GetTheme(currentThemeIndex()).filmstrip);
+}
+auto AppTheme::activeThumbnailColor() const -> QColor {
+  return Gray(GetTheme(currentThemeIndex()).thumbnail);
+}
+auto AppTheme::activeThumbnailTextColor() const -> QColor {
+  return Gray(GetTheme(currentThemeIndex()).thumbnail_text);
+}
+auto AppTheme::focusOutlineColor() const -> QColor {
+  return Gray(GetTheme(currentThemeIndex()).focus_outline);
+}
+auto AppTheme::textColor() const -> QColor { return Gray(GetTheme(currentThemeIndex()).text); }
+auto AppTheme::textMutedColor() const -> QColor {
+  return Gray(GetTheme(currentThemeIndex()).text_muted);
+}
+auto AppTheme::iconColor() const -> QColor { return textColor(); }
 auto AppTheme::accentColor() const -> QColor { return toneGold(); }
+auto AppTheme::accentActionTextColor() const -> QColor {
+  return currentThemeIndex() < kDefaultThemeIndex ? Gray(0xE8) : Gray(0x18);
+}
 auto AppTheme::accentSecondaryColor() const -> QColor {
-  return GetTheme(current_theme_index_).accent_secondary;
+  return currentThemeIndex() < kDefaultThemeIndex ? toneSteel() : BrandBlueHover();
 }
 auto AppTheme::dangerColor() const -> QColor { return toneWine(); }
-auto AppTheme::dangerTintColor() const -> QColor {
-  return GetTheme(current_theme_index_).danger_tint;
-}
+auto AppTheme::dangerTintColor() const -> QColor { return WithAlpha(dangerColor(), 80); }
 auto AppTheme::alertBadgeFillColor() const -> QColor { return dangerColor(); }
-auto AppTheme::alertBadgeTextColor() const -> QColor { return QColor(0xFF, 0xFF, 0xFF); }
+auto AppTheme::alertBadgeTextColor() const -> QColor { return Gray(0xE8); }
 auto AppTheme::backgroundTaskFinishedColor() const -> QColor { return QColor(0x3F, 0xB9, 0x50); }
 auto AppTheme::backgroundTaskWorkingColor() const -> QColor { return QColor(0xD2, 0xA8, 0x3A); }
 auto AppTheme::importRawRingColor() const -> QColor { return accentColor(); }
@@ -1264,24 +1278,14 @@ auto AppTheme::importRawRingColor() const -> QColor { return accentColor(); }
 auto AppTheme::importOtherRingColor() const -> QColor { return QColor(0x4C, 0xC2, 0x7A); }
 auto AppTheme::backgroundTaskFailedColor() const -> QColor { return dangerColor(); }
 auto AppTheme::activeModelBorderColor() const -> QColor { return backgroundTaskFinishedColor(); }
-auto AppTheme::selectedTintColor() const -> QColor {
-  return GetTheme(current_theme_index_).selected_tint;
-}
-auto AppTheme::hoverColor() const -> QColor { return GetTheme(current_theme_index_).hover; }
-auto AppTheme::dividerColor() const -> QColor { return GetTheme(current_theme_index_).divider; }
-auto AppTheme::glassPanelColor() const -> QColor {
-  return GetTheme(current_theme_index_).glass_panel;
-}
-auto AppTheme::glassStrokeColor() const -> QColor {
-  return GetTheme(current_theme_index_).glass_stroke;
-}
-auto AppTheme::overlayColor() const -> QColor { return GetTheme(current_theme_index_).overlay; }
-auto AppTheme::panelRadius() const -> int { return GetTheme(current_theme_index_).panel_radius; }
+auto AppTheme::selectedTintColor() const -> QColor { return WithAlpha(textColor(), 46); }
+auto AppTheme::hoverColor() const -> QColor { return Blend(bgPanelColor(), textColor(), 0.08); }
+auto AppTheme::dividerColor() const -> QColor { return Gray(GetTheme(currentThemeIndex()).divider); }
+auto AppTheme::glassPanelColor() const -> QColor { return bgPanelColor(); }
+auto AppTheme::glassStrokeColor() const -> QColor { return dividerColor(); }
+auto AppTheme::overlayColor() const -> QColor { return QColor(6, 6, 6, 160); }
+auto AppTheme::panelRadius() const -> int { return 10; }
 
-// ── Design tokens — structural (theme-invariant) ───────────────────────────
-// Values are the canonical VI specification documented in DESIGN.md. Literal
-// getters keep a single source of truth shared by QML and (future) QWidget
-// consumers; do not duplicate these numbers in feature QML.
 auto AppTheme::controlRadius() const -> int { return 10; }
 auto AppTheme::controlRadiusSmall() const -> int { return 8; }
 auto AppTheme::badgeRadius() const -> int { return 6; }
@@ -1316,10 +1320,9 @@ auto AppTheme::viewportAlertWidth() const -> int { return 380; }
 auto AppTheme::viewportAlertButtonHeight() const -> int { return 32; }
 auto AppTheme::viewportAlertDetailMaxLines() const -> int { return 8; }
 auto AppTheme::viewportAlertCopiedMs() const -> int { return 1500; }
-auto AppTheme::viewportAlertScrimColor() const -> QColor { return QColor(0, 0, 0, 140); }
-auto AppTheme::viewportAlertSecondaryTextColor() const -> QColor {
-  return WithAlpha(textColor(), 170);
-}
+auto AppTheme::viewportAlertScrimColor() const -> QColor { return QColor(0, 0, 0, 192); }
+auto AppTheme::photoOverlayTextColor() const -> QColor { return Gray(0xE8); }
+auto AppTheme::viewportAlertSecondaryTextColor() const -> QColor { return Gray(0xC8); }
 auto AppTheme::viewportAlertDetailFillColor() const -> QColor { return QColor(0, 0, 0, 97); }
 // Viewport render progress (DESIGN.md "Viewport render progress", DN14). The pill and the bar
 // stand on the photo, so they are dark and white tints that read on a bright and a dark photo.
@@ -1329,8 +1332,10 @@ auto AppTheme::viewportProgressBarHeight() const -> int { return 3; }
 auto AppTheme::viewportProgressSegmentGap() const -> int { return 2; }
 auto AppTheme::viewportProgressFadeMs() const -> int { return 200; }
 auto AppTheme::viewportProgressPillColor() const -> QColor { return QColor(18, 18, 18, 184); }
-auto AppTheme::viewportProgressTrackColor() const -> QColor { return QColor(255, 255, 255, 36); }
-auto AppTheme::viewportProgressFillColor() const -> QColor { return QColor(255, 255, 255, 230); }
+auto AppTheme::viewportProgressTrackColor() const -> QColor {
+  return WithAlpha(photoOverlayTextColor(), 36);
+}
+auto AppTheme::viewportProgressFillColor() const -> QColor { return photoOverlayTextColor(); }
 // LUT browser rail page (DESIGN.md "LUT browser"): filter card + tile grid card.
 auto AppTheme::editorLutBrowserPanelWidth() const -> int { return 560; }
 auto AppTheme::editorLutBrowserPanelWidthMin() const -> int { return 280; }
@@ -1493,52 +1498,72 @@ auto AppTheme::fontWeightHeading() const -> int { return 700; }
 
 auto AppTheme::cardSurfaceColor() const -> QColor { return bgPanelColor(); }
 auto AppTheme::cardBorderColor() const -> QColor { return dividerColor(); }
-auto AppTheme::buttonIdleFillColor() const -> QColor {
-  return GetTheme(current_theme_index_).button_idle_fill;
-}
-auto AppTheme::buttonHoveredFillColor() const -> QColor {
-  return GetTheme(current_theme_index_).button_hovered_fill;
-}
+auto AppTheme::buttonIdleFillColor() const -> QColor { return bgPanelColor(); }
+auto AppTheme::buttonHoveredFillColor() const -> QColor { return hoverColor(); }
 auto AppTheme::buttonPressedFillColor() const -> QColor {
-  return GetTheme(current_theme_index_).button_pressed_fill;
+  return Blend(bgPanelColor(), textColor(), 0.14);
 }
-auto AppTheme::buttonSelectedFillColor() const -> QColor {
-  return GetTheme(current_theme_index_).button_selected_fill;
-}
+auto AppTheme::buttonSelectedFillColor() const -> QColor { return buttonPressedFillColor(); }
 auto AppTheme::disabledSurfaceColor() const -> QColor {
-  return GetTheme(current_theme_index_).disabled_surface;
+  return Blend(bgPanelColor(), bgCanvasColor(), 0.45);
 }
+
 auto AppTheme::controlFillColor() const -> QColor {
-  return GetTheme(current_theme_index_).control_fill;
+  return Gray(GetTheme(currentThemeIndex()).control);
 }
 auto AppTheme::controlHoveredFillColor() const -> QColor {
-  return GetTheme(current_theme_index_).control_hovered_fill;
+  return Blend(controlFillColor(), textColor(), 0.04);
 }
 auto AppTheme::controlPressedFillColor() const -> QColor {
-  return GetTheme(current_theme_index_).control_pressed_fill;
+  return Blend(controlFillColor(), textColor(), 0.06);
 }
-auto AppTheme::controlBorderColor() const -> QColor {
-  return GetTheme(current_theme_index_).control_border;
-}
+auto AppTheme::controlBorderColor() const -> QColor { return focusOutlineColor(); }
 
-auto AppTheme::currentThemeIndex() const -> int { return current_theme_index_; }
+auto AppTheme::currentThemeIndex() const -> int {
+  if (current_theme_index_ < 0) {
+    const auto saved = QSettings{}.value(QLatin1String(kThemeSetting)).toString();
+    const auto theme = std::ranges::find_if(kThemes, [&saved](const ThemeColors& candidate) {
+      return saved == QLatin1String(candidate.id);
+    });
+    current_theme_index_ = theme == kThemes.end() ? kDefaultThemeIndex
+                                                   : static_cast<int>(theme - kThemes.begin());
+  }
+  return current_theme_index_;
+}
 
 void AppTheme::setCurrentThemeIndex(int index) {
-  if (index < 0 || index > 1) {
-    return;
-  }
-  if (current_theme_index_ == index) {
+  if (!IsThemeIndex(index) || currentThemeIndex() == index) {
     return;
   }
   current_theme_index_ = index;
   emit ThemeChanged();
 }
 
+bool AppTheme::applyTheme(int index) {
+  if (!IsThemeIndex(index)) {
+    return false;
+  }
+  QSettings settings;
+  settings.setValue(QLatin1String(kThemeSetting), QString::fromLatin1(GetTheme(index).id));
+  settings.sync();
+  if (settings.status() != QSettings::NoError) {
+    return false;
+  }
+  setCurrentThemeIndex(index);
+  return true;
+}
+
 auto AppTheme::availableThemes() const -> QVariantList {
-  return QVariantList{
-      QVariantMap{{QStringLiteral("label"), tr("Alcedo")}, {QStringLiteral("index"), 0}},
-      QVariantMap{{QStringLiteral("label"), tr("Classic")}, {QStringLiteral("index"), 1}},
-  };
+  const std::array labels{tr("White"), tr("Light Gray"), tr("Medium Gray"), tr("Dark Gray"),
+                          tr("Darker Gray")};
+  static_assert(labels.size() == kThemes.size());
+  QVariantList themes;
+  themes.reserve(labels.size());
+  for (int index = 0; index < static_cast<int>(labels.size()); ++index) {
+    themes.push_back(QVariantMap{{QStringLiteral("label"), labels[static_cast<std::size_t>(index)]},
+                                 {QStringLiteral("index"), index}});
+  }
+  return themes;
 }
 
 auto AppTheme::ResolveRole(QWidget* widget) -> FontRole {

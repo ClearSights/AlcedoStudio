@@ -136,9 +136,8 @@ Item {
     readonly property real dockHeight: handleHeight
                                        + (expandedHeight - handleHeight) * dockExpandProgress
     readonly property color colText: appTheme.textColor
-    readonly property color colMuted: appTheme.textMutedColor
+    readonly property color colMuted: appTheme.textColor
     readonly property color colHover: appTheme.buttonHoveredFillColor
-    readonly property color colCardSurface: appTheme.cardSurfaceColor
     readonly property color colCardBorder: appTheme.cardBorderColor
     readonly property int panelRadius: appTheme.panelRadius
     readonly property real contentX: filmstripListView ? filmstripListView.contentX : 0
@@ -792,7 +791,7 @@ Item {
         // (corners only visible while the app is unfocused).
         radius: root.panelRadius
         antialiasing: true
-        color: root.colCardSurface
+        color: appTheme.filmstripColor
         border.width: 1
         border.color: root.colCardBorder
         clip: true
@@ -837,8 +836,8 @@ Item {
                 radius: root.panelRadius
                 antialiasing: true
                 color: handleMouse.containsMouse || collapseHandle.activeFocus
-                       ? root.colHover
-                       : "transparent"
+                       ? Qt.tint(appTheme.toolbarColor, appTheme.selectedTintColor)
+                       : appTheme.toolbarColor
             }
 
             RowLayout {
@@ -879,6 +878,7 @@ Item {
                     Connections {
                         target: root
                         function onCollapsedChanged() { chevron.requestPaint() }
+                        function onColMutedChanged() { chevron.requestPaint() }
                     }
                 }
 

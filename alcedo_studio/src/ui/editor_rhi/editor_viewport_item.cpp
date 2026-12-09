@@ -345,6 +345,20 @@ void EditorViewportItem::reportLostMaskCoverage() {
   QMetaObject::invokeMethod(this, [this] { emit MaskCoverageDisplayLost(); }, Qt::QueuedConnection);
 }
 
+void EditorViewportItem::setPhotoSurroundColor(const QColor& color) {
+  if (!color.isValid()) {
+    return;
+  }
+  auto opaque = color.toRgb();
+  opaque.setAlpha(255);
+  if (photo_surround_color_ == opaque) {
+    return;
+  }
+  photo_surround_color_ = opaque;
+  emit PhotoSurroundColorChanged();
+  update();
+}
+
 auto EditorViewportItem::maskCoverageColor() const -> QColor {
   return QColor::fromRgbF(mask_coverage_style_.red, mask_coverage_style_.green,
                           mask_coverage_style_.blue);

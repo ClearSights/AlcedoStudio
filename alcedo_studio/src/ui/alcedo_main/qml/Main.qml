@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import QtQuick.Effects
@@ -134,10 +133,7 @@ ApplicationWindow {
     readonly property color colGlassPanel: appTheme.glassPanelColor
     readonly property color colGlassStroke: appTheme.glassStrokeColor
     readonly property color colOverlay: appTheme.overlayColor
-    // Semantic card surface family — the same base/border the Library grid
-    // (ThumbnailGridView) uses for its card wells. Editor cards resolve here so
-    // History/Versions, adjustment shells, the filmstrip dock, and the viewport
-    // placeholder share one documented surface (see DESIGN.md).
+    // Shared card roles for the Library grid and Editor side rails.
     readonly property color colCardSurface: appTheme.cardSurfaceColor
     readonly property color colCardBorder: appTheme.cardBorderColor
     // Phase 4D: opaque disabled surface (replaces opacity: 0.55 on panel shells).
@@ -296,11 +292,25 @@ ApplicationWindow {
         return enabled ? appTheme.editorListSelectedInkColor : appTheme.textMutedColor
     }
 
-    Material.theme: Material.Dark
-    Material.primary: root.colAccentSecondary
-    Material.accent: root.colAccentPrimary
-    Material.background: root.colBgPanel
-    Material.foreground: root.colText
+    palette.window: appTheme.bgCanvasColor
+    palette.windowText: appTheme.textColor
+    palette.base: appTheme.bgBaseColor
+    palette.alternateBase: appTheme.bgPanelColor
+    palette.text: appTheme.textColor
+    palette.placeholderText: appTheme.textColor
+    palette.button: appTheme.controlFillColor
+    palette.buttonText: appTheme.textColor
+    palette.brightText: appTheme.editorListSelectedInkColor
+    palette.mid: appTheme.dividerColor
+    palette.midlight: appTheme.controlHoveredFillColor
+    palette.light: appTheme.bgDeepColor
+    palette.dark: appTheme.editorListSelectedFillColor
+    palette.highlight: appTheme.editorListSelectedFillColor
+    palette.highlightedText: appTheme.editorListSelectedInkColor
+    palette.toolTipBase: appTheme.bgDeepColor
+    palette.toolTipText: appTheme.textColor
+    palette.link: appTheme.accentColor
+    palette.accent: appTheme.editorListSelectedFillColor
     // Transparent on the DWM / frameless path so the platform does not stroke a
     // second frame around the QML-rounded canvas. Native macOS windows clip
     // themselves, so fill the canvas color out to those system corners.

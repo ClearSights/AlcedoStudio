@@ -94,9 +94,7 @@ Item {
                 radius: appTheme.controlRadiusSmall
                 color: root.colField
                 border.width: 1
-                border.color: combo.activeFocus || combo.hovered
-                              ? root.colMuted
-                              : appTheme.controlBorderColor
+                border.color: combo.activeFocus ? appTheme.focusOutlineColor : root.colBorder
             }
 
             contentItem: Text {

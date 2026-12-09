@@ -4,13 +4,10 @@ import QtQuick.Controls.impl
 import QtQuick.Effects
 
 // One filmstrip tile (DESIGN.md "Editor filmstrip tiles"). The photo keeps its own aspect ratio,
-// fits the photo slot, and has rounded corners. There is no well or frame around it. The tile
-// state is one ring that follows the photo outline at a fixed offset, so the ring and the photo
-// corners are concentric:
-// - editing: the editor shows this image (2 px textColor ring, the strongest state);
-// - selected: the image is in the shared Library selection (2 px textMutedColor ring);
-// - keyboard focus without a state: 1 px textMutedColor ring.
-// Hover is a hoverColor wash in the ring area. The file name is plain text below the photo. The
+// fits the photo slot, and has rounded corners. The active image has a neutral fill under
+// the thumbnail and caption. The ring follows the photo outline at a fixed offset.
+// Library selection and keyboard focus use the ring without the active fill.
+// Hover is a contrast wash in the ring area. The file name is below the photo. The
 // edit mark is a chip on the top-right corner of the photo. The rating is display only: the
 // filled stars on the photo, bottom right, over a short bottom shade. An unrated image has no
 // stars and no shade.
@@ -55,7 +52,9 @@ Item {
                                          && thumbnailImage.implicitWidth > 0
                                          && thumbnailImage.implicitHeight > 0
     readonly property real ringWidth: editing || selected ? 2 : (hasFocusFrame ? 1 : 0)
-    readonly property color ringColor: editing ? appTheme.textColor : appTheme.textMutedColor
+    readonly property color ringColor: editing ? appTheme.activeThumbnailTextColor
+                                               : (selected ? appTheme.textMutedColor
+                                                           : appTheme.focusOutlineColor)
 
     Accessible.ignored: true
 
@@ -68,6 +67,14 @@ Item {
         height: root.slotHeight
     }
 
+    Rectangle {
+        objectName: "editorFilmstripActiveFill"
+        anchors.fill: parent
+        radius: appTheme.controlRadiusSmall
+        color: appTheme.activeThumbnailColor
+        visible: root.editing
+    }
+
     // Hover wash in the ring area, behind the photo.
     Rectangle {
         objectName: "editorFilmstripHoverWash"
@@ -76,8 +83,8 @@ Item {
         width: photo.width + root.ringOffset * 2
         height: photo.height + root.ringOffset * 2
         radius: root.photoRadius + root.ringOffset
-        color: appTheme.hoverColor
-        opacity: root.hovered ? 1 : 0
+        color: appTheme.selectedTintColor
+        opacity: root.hovered && !root.editing ? 1 : 0
         visible: opacity > 0
         Behavior on opacity { NumberAnimation { duration: appTheme.motionFadeMs } }
     }
@@ -136,7 +143,7 @@ Item {
                 fillMode: Image.PreserveAspectFit
             }
 
-            // Rating overlay: the filled stars in white on a short bgDeepColor shade over the
+            // Rating overlay: the filled stars on a short dark shade over the
             // bottom part of the photo only. No container around the stars.
             Item {
                 id: ratingOverlay
@@ -153,13 +160,11 @@ Item {
                     gradient: Gradient {
                         GradientStop {
                             position: 0.0
-                            color: Qt.rgba(appTheme.bgDeepColor.r, appTheme.bgDeepColor.g,
-                                           appTheme.bgDeepColor.b, 0)
+                            color: "transparent"
                         }
                         GradientStop {
                             position: 1.0
-                            color: Qt.rgba(appTheme.bgDeepColor.r, appTheme.bgDeepColor.g,
-                                           appTheme.bgDeepColor.b, 0.78)
+                            color: appTheme.thumbnailDetailsScrimColor
                         }
                     }
                 }
@@ -174,7 +179,7 @@ Item {
                     height: appTheme.lineHeightCaption
                     rating: root.displayRating
                     interactive: false
-                    filledColor: "#FFFFFF"
+                    filledColor: appTheme.photoOverlayTextColor
                 }
             }
 
@@ -298,8 +303,7 @@ Item {
         height: appTheme.lineHeightCaption
         text: root.fileName.length > 0
               ? root.fileName : qsTr("Image %1").arg(root.imageIndex + 1)
-        color: root.editing || root.selected || root.hovered
-               ? appTheme.textColor : appTheme.textMutedColor
+        color: root.editing ? appTheme.activeThumbnailTextColor : appTheme.textColor
         font.pixelSize: appTheme.fontSizeCaption
         font.weight: root.editing ? appTheme.fontWeightStrong : appTheme.fontWeightRegular
         horizontalAlignment: Text.AlignHCenter

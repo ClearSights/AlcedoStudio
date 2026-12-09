@@ -138,7 +138,7 @@ Item {
                 objectName: "editorRenderProgressStep"
                 anchors.verticalCenter: parent.verticalCenter
                 text: root.stepName(root.shown.step || "")
-                color: appTheme.textColor
+                color: appTheme.photoOverlayTextColor
                 font.family: appTheme.uiFontFamily
                 font.pixelSize: appTheme.fontSizeCaption
                 font.weight: appTheme.fontWeightHeading

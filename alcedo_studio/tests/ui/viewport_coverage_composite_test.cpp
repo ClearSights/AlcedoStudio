@@ -1249,6 +1249,41 @@ class ViewportPhotoSlotCompositeTest : public ViewportCoverageCompositeTest {
   }
 };
 
+TEST_F(ViewportPhotoSlotCompositeTest, ChangingSurroundRecolorsMarginsAndKeepsThePhotoPixels) {
+  const QSize size(12, 8);
+  auto* photo = ColumnPhoto(QSize(4, 4), kSlotA);
+  const QRect whole(QPoint(0, 0), size);
+  ViewportCompositeLayout layout;
+  layout.target_size = size;
+  layout.primary = {4, 4, FramePresentationMode::FullFrame, {}};
+  const std::array draws{
+      ViewportCompositePass::SlotDraw{{photo, nullptr, nullptr, nullptr},
+                                      BuildViewportCompositeUniforms(layout), whole, whole}};
+
+  const auto dark = CompositeSlots(size, draws, nullptr, nullptr, QColor(64, 64, 64));
+  const auto light = CompositeSlots(size, draws, nullptr, nullptr, QColor(210, 210, 210));
+  ASSERT_EQ(dark.size(), 12 * 8 * 4);
+  ASSERT_EQ(light.size(), dark.size());
+  for (int y = 0; y < size.height(); ++y) {
+    for (int x = 0; x < size.width(); ++x) {
+      const auto pixel = static_cast<std::size_t>((y * size.width() + x) * 4);
+      for (int channel = 0; channel < 3; ++channel) {
+        if (x < 2 || x >= 10) {
+          EXPECT_NEAR(dark[pixel + channel], 64.0f / 255.0f, 1e-5f);
+          EXPECT_NEAR(light[pixel + channel], 210.0f / 255.0f, 1e-5f);
+        } else {
+          EXPECT_EQ(dark[pixel + channel], light[pixel + channel]);
+        }
+      }
+      EXPECT_EQ(dark[pixel + 3], 1.0f);
+      EXPECT_EQ(light[pixel + 3], 1.0f);
+    }
+  }
+  const auto center = static_cast<std::size_t>((4 * size.width() + 6) * 4);
+  EXPECT_FLOAT_EQ(dark[center + 1], kSlotA.green);
+  EXPECT_FLOAT_EQ(dark[center + 2], kSlotA.blue);
+}
+
 TEST_F(ViewportPhotoSlotCompositeTest, DividerShowsEachSlotOnItsSideOfTheDividerColumn) {
   const QSize size(64, 16);
   auto*       photo_a = ColumnPhoto(size, kSlotA);

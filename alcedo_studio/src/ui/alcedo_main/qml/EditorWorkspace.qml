@@ -22,21 +22,12 @@ Item {
     // viewport keeps its size and scales the presented frame, and renders once at the final size.
     property bool geometryAnimating: false
 
-    readonly property color colPanel: theme ? theme.colGlassPanel : "#1C1C1D"
-    readonly property color colStroke: theme ? theme.colGlassStroke : Qt.rgba(1, 1, 1, 0.08)
-    readonly property color colText: theme ? theme.colText : "#F5F1EA"
-    readonly property color colMuted: theme ? theme.colTextMuted : "#AAA59D"
-    readonly property color colAccent: theme ? theme.colAccentPrimary : "#457B9D"
-    readonly property color colBg: theme ? theme.colBgCanvas : "#111214"
-    readonly property color colDeep: theme ? theme.colBgDeep : "#0C0D0F"
-    readonly property color colHover: theme ? theme.colHover : Qt.rgba(1, 1, 1, 0.07)
-    // Card surface family — shared with the Library grid (see DESIGN.md). The
-    // viewport placeholder resolves here so it matches the editor card family.
-    readonly property color colCardSurface: theme ? theme.colCardSurface : "#161719"
-    readonly property color colCardBorder: theme ? theme.colCardBorder : Qt.rgba(1, 1, 1, 0.08)
-    readonly property int panelRadius: theme ? theme.panelRadius : 12
-    readonly property int controlRadius: theme ? theme.controlRadius : 10
-    readonly property string headlineFont: theme ? theme.headlineFontFamily : appTheme.headlineFontFamily
+    readonly property color colText: appTheme.textColor
+    readonly property color colMuted: appTheme.textMutedColor
+    readonly property color colCardBorder: appTheme.cardBorderColor
+    readonly property int panelRadius: appTheme.panelRadius
+    readonly property int controlRadius: appTheme.controlRadius
+    readonly property string headlineFont: appTheme.headlineFontFamily
     // The session backend may finish closing after the router has entered the
     // explicit empty-editor route; require both sources to agree before
     // exposing image-only controls or presentation state.
@@ -174,7 +165,7 @@ Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     radius: root.panelRadius
-                    color: root.colCardSurface
+                    color: appTheme.bgCanvasColor
                     border.width: 1
                     border.color: root.colCardBorder
                     clip: true
@@ -212,7 +203,7 @@ Item {
                             wrapMode: Text.WordWrap
                             horizontalAlignment: Text.AlignHCenter
                             text: qsTr("Open an image from the library, or keep this workspace ready for search results.")
-                            color: root.colMuted
+                            color: appTheme.textColor
                             font.pixelSize: appTheme.fontSizeTitle
                         }
                     }
@@ -233,6 +224,7 @@ Item {
                         height: viewportSlot.stageHeight
                         scale: viewportSlot.stageScale
                         visible: root.hasImage
+                        photoSurroundColor: appTheme.bgCanvasColor
                         // imageIdentity is the durable DB id; sessionEpoch is stamped
                         // from EditorSessionController::SyncViewportIdentity on the GUI thread.
                         imageIdentity: root.focusedImageId
@@ -450,14 +442,14 @@ Item {
                         width: cropAngleLabel.implicitWidth + 14
                         height: cropAngleLabel.implicitHeight + 10
                         radius: appTheme.badgeRadius
-                        color: Qt.rgba(18 / 255, 18 / 255, 18 / 255, 210 / 255)
+                        color: appTheme.thumbnailDetailsScrimColor
                         z: 4
 
                         Label {
                             id: cropAngleLabel
                             anchors.centerIn: parent
                             text: qsTr("%1°").arg(editorInteraction.rotationLabelDegrees.toFixed(1))
-                            color: Qt.rgba(1, 1, 1, 0.96)
+                            color: appTheme.photoOverlayTextColor
                             font.pixelSize: appTheme.fontSizeBody
                             font.family: appTheme.dataFontFamily
                         }
@@ -870,7 +862,7 @@ Item {
                         }
                     }
 
-                    // Phase 5D: TapHandler.gesturePolicy uses DragThreshold so a left-button drag
+                    // The tap handler uses DragThreshold so a left-button drag
                     // (now owned by viewportPanDrag above) cancels the tap instead
                     // of being held as a would-be double-tap. A clean double-click
                     // (two clicks without a drag) still fires onDoubleTapped and
