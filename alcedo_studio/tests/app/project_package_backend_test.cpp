@@ -11,20 +11,24 @@
 #include <gtest/gtest.h>
 #include <xxhash.h>
 
+#include <QLockFile>
 #include <QString>
 #include <array>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <json.hpp>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <string>
 #include <system_error>
 #include <vector>
 
+#include "app/project_package_writer.hpp"
 #include "app/project_service.hpp"
 #include "../support/storage_test_access.hpp"
 #include "support/test_temp_directory.hpp"
@@ -158,6 +162,62 @@ class ProjectPackageBackendTest : public ::testing::Test {
   test::TestTempDirectory temp_dir_;
   std::filesystem::path   root_;
 };
+
+TEST_F(ProjectPackageBackendTest, WriterReportsEachPublicationAndCanRetryAfterLockFailure) {
+  const auto metadata = root_ / "live.json";
+  const auto package = root_ / "project.alcd";
+  auto project = std::make_shared<ProjectService>(root_ / "live.db", metadata,
+                                                  ProjectOpenMode::kCreateNew);
+  ProjectPackageWriter writer(project, metadata, package, std::make_shared<std::mutex>());
+  using Publication = ProjectPackageWriter::Publication;
+  ASSERT_TRUE(writer.SaveAndWait(Publication::kReplace).succeeded());
+  const auto before = ReadAll(package);
+  ASSERT_FALSE(before.empty());
+
+  QString error;
+  auto write_lock = project_pack::LockPackedProjectWrite(package, &error);
+  ASSERT_TRUE(write_lock) << error.toStdString();
+
+  std::promise<void> prepare_entered;
+  std::promise<void> allow_capture;
+  std::promise<ProjectSaveResult> first_result;
+  std::promise<ProjectSaveResult> second_result;
+  std::promise<void> allow_retry;
+  auto first = first_result.get_future();
+  auto second = second_result.get_future();
+  writer.RequestSave(Publication::kReplace, [&] {
+    prepare_entered.set_value();
+    allow_capture.get_future().wait();
+  }, [&](ProjectSaveResult result) { first_result.set_value(std::move(result)); });
+  prepare_entered.get_future().wait();
+  writer.RequestSave(Publication::kReplace, [&] { allow_retry.get_future().wait(); },
+                     [&](ProjectSaveResult result) {
+                       second_result.set_value(std::move(result));
+                     });
+  EXPECT_EQ(second.wait_for(std::chrono::seconds(0)), std::future_status::timeout);
+  EXPECT_EQ(ReadAll(package), before);
+  allow_capture.set_value();
+
+  const auto failed = first.get();
+  EXPECT_EQ(failed.step, ProjectSaveStep::kPublish);
+  EXPECT_FALSE(failed.error.isEmpty());
+  EXPECT_EQ(ReadAll(package), before);
+  write_lock.reset();
+  allow_retry.set_value();
+  const auto saved = second.get();
+  ASSERT_TRUE(saved.succeeded()) << saved.error.toStdString();
+  writer.Stop();
+
+  const auto reopen = root_ / "reopen";
+  ASSERT_TRUE(std::filesystem::create_directory(reopen));
+  std::filesystem::path db;
+  std::filesystem::path meta;
+  ASSERT_TRUE(project_pack::UnpackProjectToWorkspace(package, reopen, QStringLiteral("reopened"),
+                                                     &db, &meta, &error))
+      << error.toStdString();
+  ProjectService reopened(db, meta, ProjectOpenMode::kLoadExisting);
+  EXPECT_EQ(reopened.GetProjectUUID(), project->GetProjectUUID());
+}
 
 // ── Streaming of large payloads ─────────────────────────────────────────────
 

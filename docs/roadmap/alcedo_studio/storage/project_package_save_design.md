@@ -1,7 +1,7 @@
 # Background saves for project packages
 
 - Date: 2026-12-08
-- Status: planned
+- Status: PS1 complete. PS2 through PS5 are planned.
 - Source audit: upstream main, `9430e63ae0bd2cc62b881ba82af2e81d42321ddb`
 
 ## Decisions
@@ -229,7 +229,7 @@ package that covers the full journal and has no pending editor records permits c
 
 | Phase | Deliverable | Dependencies | Expected changed lines | Status |
 | --- | --- | --- | ---: | --- |
-| PS1 | One package writer and immediate lifecycle saves | Existing package and storage owners | 750–1,200 | Planned |
+| PS1 | One package writer and immediate lifecycle saves | Existing package and storage owners | 750–1,200 | Complete |
 | PS2 | Local base, journal, and recovery publication | PS1 and editor recovery | 1,200–1,850 | Planned |
 | PS3 | Replay for Library mutations | PS2 | 1,050–1,650 | Planned |
 | PS4a | Replay for editor history and assets | PS2–PS3 | 700–1,200 | Planned |
@@ -256,6 +256,62 @@ Failure — capture or replace fails → report failed step → retain the runti
 `PreviewCloseLeavesPackageBytesUnchanged`. Use `ProjectPackageBackendTest`,
 `AlbumBackendProjectTest`, and `ApplicationCloseCoordinatorTest`. Finish when the modified
 immediate callers preserve their success and failure behavior.
+
+#### PS1 completion record (2026-12-09)
+
+**Status:** Complete. Each loaded project has a joined package writer. Explicit save, close,
+switch, and exit wait for publication through their existing entry points.
+
+**Primary success paths**
+
+~~~text
+File > Save Project or project.save
+  -> ProjectModule waits for editor and accepted library work
+  -> ProjectHandler requests publication
+  -> ProjectPackageWriter captures DuckDB and reads metadata from the staged database
+  -> ProjectPackageService replaces the package
+  -> ProjectModule reports the result or completes the automation reply
+
+Project close, application exit, or session.shutdown
+  -> ApplicationCloseCoordinator waits for the editor, project work, and the stopped mount worker
+  -> ProjectModule requests the same writer
+  -> ProjectModule retires the runtime after publication
+
+Project switch
+  -> ProjectHandler's loader waits for the editor, library work, and stopped mount worker
+  -> the departing project's writer publishes before the loader activates the replacement
+~~~
+
+A write or capture failure reaches the original caller with the failing step. The open project and
+previous package remain available. The quit dialog offers **Retry** and **Keep Project Open**. A
+preview close only flushes the thumbnail index. Maintenance apply and restore share the writer's
+exclusion, including when restore runs after runtime retirement. Existing immediate library callers
+can await the writer's result.
+
+| Verification | Test |
+| --- | --- |
+| Two immediate requests get separate results. A lock failure preserves the existing package and a subsequent save reopens. | `WriterReportsEachPublicationAndCanRetryAfterLockFailure` |
+| The first package write follows the editor checkpoint and accepted library work. | `SaveWaitsForThePendingEditorCheckpoint`, `SaveWaitsForAnAcceptedLibraryWrite` |
+| Final capture waits for the mount worker. Discard waits for the retained editor image to close. | `ProjectCloseWaitsForTheStoppedScanWorker`, `DiscardClosesTheRetainedImageBeforeQuitting` |
+| A failed close or switch keeps the current project and a retry can finish. | `CloseSaveFailureKeepsProjectOpen`, `FailedDepartingSaveKeepsTheEnteredProject` |
+| Preview close preserves the package bytes and modification time. | `PreviewCloseLeavesPackageBytesUnchanged` |
+| Automation receives publication failure and the app stays available to retry shutdown. | `SaveAndShutdownReportPublicationFailureAndKeepProject` |
+| Maintenance keeps the newer package after a conflict and can restore a verified backup. | `ConflictingMarkSaveRequiresConfirmationToReloadNewerSave`, `ActivationFailureRestoresVerifiedBackupAndReopens` |
+
+Windows Release verification finished with 89 passing cases and three optional external
+package cases skipped. The run used the worktree's Release build and the shared dependencies on C:.
+The build used a local copy of the pinned QuickQanava sources to keep Qt's generated paths on D:.
+The three edited QML files parsed successfully.
+
+~~~powershell
+cmd /c scripts\msvc_env.cmd --build --preset win_release_shared --target ProjectPackageBackendTest AlbumBackendProjectTest ApplicationCloseCoordinatorTest ProjectModuleTest AutomationProjectCommandsTest ProjectMaintenanceControllerTest AlbumBackendFolderTest AlbumBackendImageDeleteTest AlbumBackendImportTest --parallel 8
+ctest --test-dir build/release -R '^(ProjectPackageBackendTest|AlbumBackendProjectTest|ApplicationCloseCoordinatorTest|ProjectModuleTest|AutomationProjectCommandsTest|ProjectMaintenanceControllerTest)\.|(RenameAndMove_PersistAfterProjectReopen|AddToAlbumSurvivesReload|ImportIntoSubfolder_PersistsAcrossFreshProjectLoad)$' --output-on-failure
+~~~
+
+The writer implementation is 135 lines. The existing host wires the editor, background tasks,
+and mount coordinator. The package service retains publication and checksum handling.
+
+PS2 owns local crash recovery. PS5 owns timed publication and the single-photo rating latency target.
 
 ### PS2 — Base storage, journal, and recovery
 
