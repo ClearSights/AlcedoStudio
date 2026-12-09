@@ -33,19 +33,13 @@ alcedo_add_slang_kernels(AlcedoVulkanKernels
 )
 
 # Phase VK4: the RAW operators before the highlight reconstruction, the forms of the OpenCL
-# programs raw_processor_core, raw_processor_debayer_rcd, raw_processor_xtrans, and the pack
-# kernels of raw_processor_cvt_ref_space.
+# programs raw_processor_core, raw_processor_xtrans, and the pack kernels of
+# raw_processor_cvt_ref_space.
 set(_alcedo_vulkan_raw_shader_dir "${ALCEDO_SRC_ROOT}/decoders/processor/operators/gpu/vulkan_shader")
 alcedo_add_slang_kernels(AlcedoVulkanKernels
     GROUP raw_core
     SOURCE "${_alcedo_vulkan_raw_shader_dir}/raw_core.slang"
     KERNELS linearize_rgb to_linear_ref_u16_to_f32 cfa_clamp01_f32
-)
-alcedo_add_slang_kernels(AlcedoVulkanKernels
-    GROUP debayer_rcd
-    SOURCE "${_alcedo_vulkan_raw_shader_dir}/debayer_rcd.slang"
-    KERNELS rcd_init_and_vh rcd_green_at_rb rcd_pq_dir rcd_rb_at_rb rcd_rb_at_g
-    INCLUDE_DIRS "${ALCEDO_SRC_ROOT}"
 )
 # The LMMSE Bayer demosaic (Zhang and Wu, 2005), written from the paper: the CFA code in place,
 # the difference words, and the two output kernels.
@@ -149,8 +143,7 @@ alcedo_add_slang_kernels(AlcedoVulkanKernels
     KERNELS ai_mask_morphology_r8 ai_mask_feather_rows_r32f ai_mask_feather_columns_r8
 )
 
-# Phase VK12: the DiffusionFilter and the display transform of the DRT (OpenCL program
-# opencl_dag_drt: drt.cl with the ACES 2.0 and OpenDRT math of cst.cl).
+# Phase VK12: the DiffusionFilter and the display transform of the DRT (ACES 2.0 and ALDRT).
 alcedo_add_slang_kernels(AlcedoVulkanKernels
     GROUP diffusion_filter
     SOURCE "${ALCEDO_SRC_ROOT}/edit/runtime/vulkan/shader/diffusion_filter.slang"
@@ -230,11 +223,13 @@ alcedo_add_slang_kernels(AlcedoVulkanKernels
 )
 
 # Phase VK17: the histogram and the waveform of the final display image (the image kernels of the
-# OpenCL scope program scope_analyzer.cl).
+# OpenCL scope program scope_analyzer.cl), the Overview, RGB Parade, and Vectorscope of the
+# Inspect cards (#1379), and the color probe with its host copy (#1388).
 alcedo_add_slang_kernels(AlcedoVulkanKernels
     GROUP scope
     SOURCE "${ALCEDO_SRC_ROOT}/edit/scope/vulkan_shader/scope.slang"
-    KERNELS scope_accumulate_histogram scope_accumulate_waveform
+    KERNELS scope_accumulate_histogram scope_accumulate_waveform scope_overview
+            scope_accumulate_parade scope_accumulate_vectorscope scope_probe scope_probe_image
 )
 
 set(_alcedo_vulkan_context_sources
@@ -254,11 +249,11 @@ set(_alcedo_vulkan_context_sources
     "${ALCEDO_SRC_ROOT}/vulkan/vulkan_test_fault.cpp"
 )
 
-# VulkanContext is a process singleton. When the first-party CUDA targets are DLLs
-# (EditPipeline, RawProcessorOp, ...), a static VulkanContext would give each DLL and the
-# executable a copy of its own, as the OpenClContext note in opencl/CMakeLists.txt describes.
-# The same rule as OpenClContext: a DLL in that configuration, static otherwise.
-if(WIN32 AND ALCEDO_CUDA_ENABLED AND ALCEDO_BUILD_CUDA_DLLS)
+# VulkanContext is a process singleton. It has one link form on each platform (#1413), the rule
+# of AlcedoLog in utils/CMakeLists.txt: a DLL on Windows, static elsewhere. One DLL gives one copy
+# whatever other first-party DLL links it. Other platforms build every first-party target static,
+# so the executable holds the one copy.
+if(WIN32)
     def_library(VulkanContext
         TYPE SHARED
         SOURCES ${_alcedo_vulkan_context_sources}
@@ -266,7 +261,8 @@ if(WIN32 AND ALCEDO_CUDA_ENABLED AND ALCEDO_BUILD_CUDA_DLLS)
         PRIVATE_DEPS volk::volk AlcedoLog Sha256Digest
     )
     set_target_properties(VulkanContext PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
-    # Same /GL- note as def_cuda_library: the CMake export scan needs regular COFF.
+    # CMake cannot extract an automatic .def from MSVC /GL objects: the export scan needs regular
+    # COFF. A DLL is already an optimization boundary.
     target_compile_options(VulkanContext PRIVATE
         $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>,$<CONFIG:MinSizeRel>>>:/GL->
     )

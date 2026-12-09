@@ -1,6 +1,5 @@
 //  Copyright 2026 Yurun Zi
-//  SPDX-License-Identifier: GPL-3.0-only
-//  Additional permission under GPLv3 section 7 applies; see the LICENSE file.
+//  SPDX-License-Identifier: Apache-2.0
 
 #pragma once
 
@@ -64,6 +63,10 @@ inline constexpr const char* kPhotoRatingSet2                = "photoRating.set2
 inline constexpr const char* kPhotoRatingSet3                = "photoRating.set3";
 inline constexpr const char* kPhotoRatingSet4                = "photoRating.set4";
 inline constexpr const char* kPhotoRatingSet5                = "photoRating.set5";
+
+inline constexpr const char* kEditorPinColorSample          = "editor.pinColorSample";
+inline constexpr const char* kEditorClearColorSamples       = "editor.clearColorSamples";
+inline constexpr const char* kEditorToggleColorProbe        = "editor.toggleColorProbe";
 
 inline constexpr const char* kFilmstripPreviousImage        = "filmstrip.previousImage";
 inline constexpr const char* kFilmstripNextImage            = "filmstrip.nextImage";
@@ -233,6 +236,10 @@ class ShortcutRegistry final : public QAbstractListModel {
   /// Removes the saved override and restores every built-in default alias.
   Q_INVOKABLE QVariantMap restoreDefault(const QString& command_id);
   Q_INVOKABLE QString     shortcutText(const QString& command_id) const;
+  /// The keys of the first effective binding in native text, one entry per key in the order
+  /// of shortcutText(): {"Shift", "P"}, or the modifier symbols on macOS. Empty without a
+  /// binding. For key caps (KeyCapCombo.qml).
+  Q_INVOKABLE QStringList shortcutKeyCaps(const QString& command_id) const;
   Q_INVOKABLE QString decorateTooltip(const QString& base_text, const QString& command_id) const;
   /// Native-text rendering of a captured-but-not-yet-saved candidate for the
   /// settings capture field: a modifier mask without a key renders as modifier

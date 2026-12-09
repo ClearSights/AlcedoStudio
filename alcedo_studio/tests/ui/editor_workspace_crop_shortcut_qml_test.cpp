@@ -246,7 +246,7 @@ TEST_F(EditorWorkspaceCropShortcutQmlTest, GuidePreferenceChangesDoNotCreateHist
 
 TEST_F(EditorWorkspaceCropShortcutQmlTest, CropGuideDoesNotChangeExportedPixels) {
   try {
-    (void)ResolveAcceleratorBackend(AcceleratorBackendPreference::Auto);
+    (void)ResolveAcceleratorBackend(AcceleratorBackendPreference::Vulkan);
   } catch (const std::exception& error) {
     GTEST_SKIP() << error.what();
   }

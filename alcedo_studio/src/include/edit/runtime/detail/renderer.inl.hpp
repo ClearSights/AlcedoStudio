@@ -1,6 +1,5 @@
 //  Copyright 2026 Yurun Zi
-//  SPDX-License-Identifier: GPL-3.0-only
-//  Additional permission under GPLv3 section 7 applies; see the LICENSE file.
+//  SPDX-License-Identifier: Apache-2.0
 
 #pragma once
 
@@ -390,11 +389,10 @@ auto Renderer<Backend>::RenderImageOnce(const PipelineGraphSnapshot&        snap
         break;
     }
     const auto* develop_node = document.Develop();
-    const auto  method =
-        develop_node == nullptr
-            ? RawDemosaicMethod::Legacy
-            : ResolveDevelopDemosaicMethod(develop_node->Params().Params(), prepared.CompileSource(),
-                                           DevelopDemosaicSupportOf<Backend>());
+    const auto  method       = develop_node == nullptr
+                                   ? RawDemosaicMethod::Legacy
+                                   : ResolveDevelopDemosaicMethod(develop_node->Params().Params(),
+                                                                  prepared.CompileSource());
     develop.demosaic         = method == RawDemosaicMethod::NeuralEngine
                                    ? diag::PreviewDemosaicMethod::NeuralEngine
                                : method == RawDemosaicMethod::Lmmse ? diag::PreviewDemosaicMethod::Lmmse
@@ -513,6 +511,9 @@ auto Renderer<Backend>::RenderImageOnce(const PipelineGraphSnapshot&        snap
     if (histogram->recorded) {
       result.counts       = ReadCurveInputHistogramCounts(*render_device, histogram->grade_id);
       result.sample_count = histogram->sample_count;
+      if (histogram->map.has_value()) {
+        result.input_map = ReadCurveInputMap(*render_device, histogram->grade_id, *histogram->map);
+      }
     }
     request.curve_input_histogram->sink->PublishCurveInputHistogram(std::move(result));
   };

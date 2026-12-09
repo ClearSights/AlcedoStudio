@@ -1,6 +1,5 @@
 //  Copyright 2026 Yurun Zi
-//  SPDX-License-Identifier: GPL-3.0-only
-//  Additional permission under GPLv3 section 7 applies; see the LICENSE file.
+//  SPDX-License-Identifier: Apache-2.0
 
 /// @file simplified_chinese_catalog_test.cpp
 /// @brief Audited zh_CN catalog coverage for the PR93-176 UI translation plan.
@@ -45,12 +44,12 @@ const QMap<QString, int>& ExpectedContextMessageCounts() {
       {QStringLiteral("AdjustmentTransferItemPane"), 14},
       {QStringLiteral("AdjustmentTransferNodePane"), 4},
       {QStringLiteral("AdjustmentTransferVersionPane"), 4},
-      {QStringLiteral("CollectionsPanel"), 36},
+      {QStringLiteral("CollectionsPanel"), 39},
       {QStringLiteral("EditorAdjustmentHeader"), 4},
       {QStringLiteral("EditorAdjustmentStack"), 11},
       {QStringLiteral("EditorAiMaskPanel"), 40},
       {QStringLiteral("EditorEndpointNodeDelegate"), 2},
-      {QStringLiteral("EditorGeometryPanel"), 16},
+      {QStringLiteral("EditorGeometryPanel"), 44},
       {QStringLiteral("EditorMaskGroupDelegate"), 20},
       {QStringLiteral("EditorMaskGroupMaskRow"), 12},
       {QStringLiteral("EditorMaskGroupsPanel"), 10},
@@ -62,16 +61,16 @@ const QMap<QString, int>& ExpectedContextMessageCounts() {
       {QStringLiteral("EditorNodesPanel"), 14},
       {QStringLiteral("EditorPostProcessPanel"), 10},
       {QStringLiteral("EditorWhiteBalanceSection"), 5},
-      {QStringLiteral("EditorWorkspaceRail"), 18},
+      {QStringLiteral("EditorWorkspaceRail"), 21},
       {QStringLiteral("InspectorToggleButton"), 4},
-      {QStringLiteral("TopToolbar"), 8},
+      {QStringLiteral("TopToolbar"), 9},
       {QStringLiteral("alcedo::ui::EditorAiMaskTool"), 22},
       {QStringLiteral("alcedo::ui::EditorNodeController"), 27},
   };
   return counts;
 }
 
-constexpr int kExpectedTargetMessageTotal = 329;
+constexpr int kExpectedTargetMessageTotal = 364;
 
 /// Parses a Qt TS catalog into context -> messages. Numerus translations keep
 /// their combined <numerusform> text so placeholder checks stay meaningful.

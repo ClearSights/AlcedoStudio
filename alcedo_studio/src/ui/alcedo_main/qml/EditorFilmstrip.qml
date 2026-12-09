@@ -955,10 +955,10 @@ Item {
                         }
                         if (star === openRatingStars.clampedRating) {
                             return ShortcutRegistry.decorateTooltip(qsTr("Clear rating"),
-                                                                    "editor.clearRating")
+                                                                    "photoRating.clear")
                         }
                         return ShortcutRegistry.decorateTooltip(qsTr("%n star(s)", "", star),
-                                                                "editor.rate" + star)
+                                                                "photoRating.set" + star)
                     }
 
                     onAllowedChanged: {

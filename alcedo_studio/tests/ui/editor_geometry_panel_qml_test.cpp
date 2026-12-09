@@ -1,6 +1,5 @@
 //  Copyright 2026 Yurun Zi
-//  SPDX-License-Identifier: GPL-3.0-only
-//  Additional permission under GPLv3 section 7 applies; see the LICENSE file.
+//  SPDX-License-Identifier: Apache-2.0
 
 #include <gtest/gtest.h>
 
@@ -1001,7 +1000,7 @@ TEST(EditorGeometryPanelQmlTest, TransformRejectionRestoresAcceptedValueAndShows
   QCoreApplication::processEvents();
   EXPECT_DOUBLE_EQ(model->value(), -10.0);
   ASSERT_TRUE(QMetaObject::invokeMethod(slider, "valueEntered", Q_ARG(double, -12.0)));
-  const auto render_error = QStringLiteral("CUDA could not present the geometry frame");
+  const auto render_error = QStringLiteral("Vulkan could not present the geometry frame");
   session.reportRenderError(render_error);
   EXPECT_EQ(error->property("text").toString(), render_error);
   EXPECT_DOUBLE_EQ(model->value(), -12.0);

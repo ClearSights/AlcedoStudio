@@ -154,18 +154,10 @@ class EditorSourceReplacementRenderingTest : public ::testing::Test {
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory_->path());
     TimeProvider::Refresh();
-#ifdef _WIN32
-    constexpr auto backend = editor_rhi::EditorBackend::Cuda;
-#elif defined(__APPLE__)
-    constexpr auto backend = editor_rhi::EditorBackend::Metal;
-#else
-    constexpr auto backend = editor_rhi::EditorBackend::OpenCl;
-#endif
-    const auto error = StartHeadlessEditorBackend(backend);
+    const auto error = StartHeadlessEditorBackend();
     ASSERT_TRUE(error.isEmpty()) << error.toStdString();
     session_ = std::make_unique<test::InProcessAutomationSession>();
-    session_->host().project()->SetRuntimeAcceleratorPreference(
-        HeadlessAcceleratorPreference(backend));
+    session_->host().project()->SetRuntimeAcceleratorPreference(AcceleratorBackendPreference::Vulkan);
     ASSERT_TRUE(
         session_->host().editor_session()->BindHeadlessPresentationSink(&sink_, kWidth, kHeight));
   }

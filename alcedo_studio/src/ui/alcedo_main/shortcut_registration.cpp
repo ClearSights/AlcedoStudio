@@ -1,6 +1,5 @@
 //  Copyright 2026 Yurun Zi
-//  SPDX-License-Identifier: GPL-3.0-only
-//  Additional permission under GPLv3 section 7 applies; see the LICENSE file.
+//  SPDX-License-Identifier: Apache-2.0
 
 /// @file shortcut_registration.cpp
 /// @brief Built-in shortcut command table: ids, labels, scopes, defaults.
@@ -130,6 +129,13 @@ void RegisterEditorShortcuts(ShortcutRegistry* registry) {
   AddSpec(registry, shortcut_id::kEditorResetView, "Editor", "Reset view",
           {Chord(Qt::Key_Home), Chord(Qt::Key_0, Qt::ControlModifier)},
           shortcut_scope::kEditorViewport, ShortcutInputKind::KeyChord, false);
+  // The color probe (#1388): Ctrl+P pins the live sample, Ctrl+Shift+P removes the pins,
+  // and Alt+P turns the probe off and on (#1404).
+  add(shortcut_id::kEditorPinColorSample, "Pin color sample", {Chord(Qt::Key_P, Qt::ControlModifier)});
+  add(shortcut_id::kEditorClearColorSamples, "Remove color sample pins",
+      {Chord(Qt::Key_P, Qt::ControlModifier | Qt::ShiftModifier)});
+  add(shortcut_id::kEditorToggleColorProbe, "Turn color probe on or off",
+      {Chord(Qt::Key_P, Qt::AltModifier)});
 }
 
 void RegisterFilmstripShortcuts(ShortcutRegistry* registry) {

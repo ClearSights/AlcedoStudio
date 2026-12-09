@@ -56,6 +56,12 @@ ApplicationWindow {
     // false after the shown workspace has its final size (collectionsSidebarFoldAnimation).
     property bool collectionsSidebarFolding: false
     property bool editorAdjustmentStackExpanded: true
+    // Drag-resized widths of the editor side panels (#1401): the left panel on the LUT page,
+    // on every other page, and the adjustment stack. They last for the session (the editor
+    // Loader does not reset them), as collectionsSidebarWidth does.
+    property real editorToolPanelWidth: appTheme.editorSidePanelWidth
+    property real editorLutPanelWidth: appTheme.editorLutBrowserPanelWidth
+    property real editorAdjustmentStackWidth: appTheme.editorSidePanelWidth
     // Luminance/Hue Range section of the Mask panel (#605): collapsed at the start of the session;
     // the user's choice survives the editor Loader.
     property bool editorMaskRangeSectionExpanded: false
@@ -350,9 +356,6 @@ ApplicationWindow {
     // install hand-off.
     property bool allowApplicationClose: false
     property bool updateInstallPending: false
-    // "Use <backend> and Restart" of the backend error dialog (#1300): the accepted close asks
-    // main() to start the application again.
-    property bool backendRestartPending: false
 
     // A scroll anchor names occurrences of one project's result.
     Connections {
@@ -404,7 +407,6 @@ ApplicationWindow {
 
     function cancelEditorCloseConfirm() {
         appModules.applicationClose.Cancel()
-        root.backendRestartPending = false
         if (root.updateInstallPending) {
             root.updateInstallPending = false
             appModules.updates.CancelInstall()
@@ -431,7 +433,6 @@ ApplicationWindow {
     }
 
     function abortEditorCloseSave(messageText) {
-        root.backendRestartPending = false
         if (root.updateInstallPending) {
             root.updateInstallPending = false
             appModules.updates.CancelInstall()
@@ -475,10 +476,6 @@ ApplicationWindow {
                     close.accepted = false
                     root.showSnackbar(appModules.updates.errorText)
                 }
-            }
-            if (close.accepted && root.backendRestartPending) {
-                root.backendRestartPending = false
-                appModules.backendStart.requestRestart()
             }
             return
         }
@@ -1113,6 +1110,44 @@ ApplicationWindow {
             onActivated: imageActionsController.requestPhotoFlagShortcut(modelData.flag,
                                                                           modelData.advance)
         }
+    }
+
+    // The color probe of the editor (#1388): pin the live sample, remove the pins. A focused
+    // text field keeps the keys (suppressWhileEditing).
+    readonly property var editorColorProbe: appModules.editorSession
+                                            ? appModules.editorSession.colorProbe : null
+
+    RegisteredShortcut {
+        objectName: "editorPinColorSampleShortcut"
+        commandId: "editor.pinColorSample"
+        activeScope: root.activeShortcutScope
+        commandEnabled: !appDialogs.anyDialogOpened()
+                        && appModules.editorSession
+                        && appModules.editorSession.hasImage === true
+                        && root.editorColorProbe !== null
+                        && root.editorColorProbe.hasLiveSample === true
+        onActivated: root.editorColorProbe.pinLivePoint()
+    }
+
+    RegisteredShortcut {
+        objectName: "editorClearColorSamplesShortcut"
+        commandId: "editor.clearColorSamples"
+        activeScope: root.activeShortcutScope
+        commandEnabled: !appDialogs.anyDialogOpened()
+                        && root.editorColorProbe !== null
+                        && root.editorColorProbe.pinCount > 0
+        onActivated: root.editorColorProbe.clearPins()
+    }
+
+    // Alt+P turns the probe off and on (#1404).
+    RegisteredShortcut {
+        objectName: "editorToggleColorProbeShortcut"
+        commandId: "editor.toggleColorProbe"
+        activeScope: root.activeShortcutScope
+        commandEnabled: !appDialogs.anyDialogOpened()
+                        && root.editorColorProbe !== null
+                        && root.editorColorProbe.available === true
+        onActivated: root.editorColorProbe.enabled = !root.editorColorProbe.enabled
     }
 
     // ── Accelerator preparation overlay ───────────────────────────────

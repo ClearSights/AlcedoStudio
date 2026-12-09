@@ -1,6 +1,5 @@
 //  Copyright 2026 Yurun Zi
-//  SPDX-License-Identifier: GPL-3.0-only
-//  Additional permission under GPLv3 section 7 applies; see the LICENSE file.
+//  SPDX-License-Identifier: Apache-2.0
 
 #include <gtest/gtest.h>
 
@@ -525,7 +524,7 @@ TEST_F(PipelineFrameSinkTest, SetAcceleratorBackendPreservesFrameSink) {
   exec->AttachFrameSink(&sink);
   EXPECT_EQ(exec->GetFrameSink(), &sink);
 
-  exec->SetAcceleratorBackendPreference(AcceleratorBackendPreference::CPU);
+  exec->SetAcceleratorBackendPreference(AcceleratorBackendPreference::None);
   EXPECT_EQ(exec->GetFrameSink(), &sink);
 }
 
@@ -729,8 +728,8 @@ TEST_F(PipelineFrameSinkTest, AcceleratorPreferenceResolvesRuntimeBackend) {
   EXPECT_EQ(exec->GetResolvedAcceleratorBackend(),
             ResolveAcceleratorBackend(AcceleratorBackendPreference::TestDefault));
 
-  exec->SetAcceleratorBackendPreference(AcceleratorBackendPreference::CPU);
-  EXPECT_EQ(exec->GetAcceleratorBackendPreference(), AcceleratorBackendPreference::CPU);
+  exec->SetAcceleratorBackendPreference(AcceleratorBackendPreference::None);
+  EXPECT_EQ(exec->GetAcceleratorBackendPreference(), AcceleratorBackendPreference::None);
   EXPECT_EQ(exec->GetResolvedAcceleratorBackend(), GpuBackendKind::None);
 }
 
