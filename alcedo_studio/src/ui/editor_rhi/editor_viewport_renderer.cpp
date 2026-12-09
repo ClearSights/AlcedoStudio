@@ -259,6 +259,11 @@ void EditorViewportRenderer::synchronize(QQuickRhiItem* item) {
     return;
   }
   connectFrameEnd(item_->window());
+  const auto surround = item_->photoSurroundColor();
+  if (photo_surround_color_ != surround) {
+    photo_surround_color_ = surround;
+    content_dirty_ = true;
+  }
   for (auto& slot : slots_) {
     const auto& queue = item_->photoSlotQueue(slot.index);
     if (slot.present_queue != queue) {
@@ -857,7 +862,8 @@ void EditorViewportRenderer::render(QRhiCommandBuffer* command_buffer) {
     drawn_primaries.push_back(primary_layer);
   }
 
-  const auto outcome      = composite_.Record(rhi_, command_buffer, render_target, draws);
+  const auto outcome =
+      composite_.Record(rhi_, command_buffer, render_target, draws, photo_surround_color_);
   const bool drew_primary = outcome == ViewportCompositeOutcome::Drawn;
   if (outcome == ViewportCompositeOutcome::Failed) {
     qCWarning(editorPresentLog, "[EditorPresent] %s", composite_.LastError().c_str());

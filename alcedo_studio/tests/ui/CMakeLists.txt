@@ -77,6 +77,12 @@ function(alcedo_ui_gtest_discover_tests target_name)
     DISCOVERY_TIMEOUT 120)
 endfunction()
 
+add_executable(ApplicationThemeTest ${ALCEDO_TEST_ROOT}/ui/application_theme_test.cpp)
+target_include_directories(ApplicationThemeTest PRIVATE ${ALCEDO_INCLUDE_DIR})
+target_link_libraries(ApplicationThemeTest PRIVATE AppTheme GTest::gtest Qt6::Test)
+alcedo_ui_gtest_discover_tests(ApplicationThemeTest TEST_PREFIX "ApplicationThemeTest.")
+alcedo_register_test_target(ApplicationThemeTest ui)
+
 # The display color of the editor windows on macOS: Qt Quick on Metal for the Vulkan editor too.
 if(APPLE)
   add_executable(EditorWindowColorManagementTest

@@ -40,7 +40,6 @@ Popup {
     readonly property color accentHoverColor: appTheme.accentSecondaryColor
     readonly property color grayButtonColor: appTheme.bgBaseColor
     readonly property color grayButtonHoverColor: appTheme.hoverColor
-    readonly property color buttonTextColor: "#FFFFFF"
     readonly property color textColor: appTheme.textColor
     readonly property color mutedTextColor: appTheme.textMutedColor
     readonly property color dividerColor: appTheme.dividerColor
@@ -462,7 +461,7 @@ Popup {
                     }
                     contentItem: Label {
                         text: cancelButton.text
-                        color: cancelButton.enabled ? root.buttonTextColor : Qt.darker(root.mutedTextColor, 1.25)
+                        color: cancelButton.enabled ? root.textColor : root.mutedTextColor
                         font: cancelButton.font
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
@@ -492,7 +491,7 @@ Popup {
                     }
                     contentItem: Label {
                         text: convertButton.text
-                        color: convertButton.enabled ? root.buttonTextColor : root.mutedTextColor
+                        color: convertButton.enabled ? appTheme.accentActionTextColor : root.mutedTextColor
                         font: convertButton.font
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter

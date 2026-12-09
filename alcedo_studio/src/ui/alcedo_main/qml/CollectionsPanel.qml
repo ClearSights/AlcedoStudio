@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Controls.impl
 import QtQuick.Dialogs
 import QtQuick.Layouts
@@ -1873,7 +1872,7 @@ ColumnLayout {
                 // Neutral filled action: the light list well with its ink (colours from the
                 // Main shell). The button stays enabled: its menu shows which actions apply.
                 readonly property color inkColor: theme.filledActionInk(enabled)
-                Material.foreground: inkColor
+                palette.buttonText: inkColor
                 font.family: appTheme.uiFontFamily
                 font.pixelSize: appTheme.fontSizeTitle
                 font.weight: appTheme.fontWeightStrong

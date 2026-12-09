@@ -22,7 +22,7 @@ Rectangle {
         width: appTheme.iconOpticalSizeCompact
         height: width
         source: "qrc:/panel_icons/photo-off.svg"
-        color: appTheme.textColor
+        color: appTheme.photoOverlayTextColor
     }
     HoverHandler { id: pointer }
 }

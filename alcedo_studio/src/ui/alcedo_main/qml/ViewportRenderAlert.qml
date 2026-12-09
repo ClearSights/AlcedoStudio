@@ -76,7 +76,7 @@ Item {
             Layout.fillWidth: true
             Layout.topMargin: appTheme.spaceMd
             text: root.title
-            color: appTheme.textColor
+            color: appTheme.photoOverlayTextColor
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
             font.family: appTheme.headlineFontFamily
@@ -110,7 +110,7 @@ Item {
             onClicked: root.detailsOpen = !root.detailsOpen
 
             readonly property color inkColor: hovered || visualFocus
-                                              ? appTheme.textColor
+                                              ? appTheme.photoOverlayTextColor
                                               : appTheme.viewportAlertSecondaryTextColor
 
             contentItem: Row {
@@ -186,9 +186,9 @@ Item {
                     readOnly: true
                     selectByMouse: true
                     wrapMode: TextEdit.WrapAtWordBoundaryOrAnywhere
-                    color: appTheme.textColor
-                    selectedTextColor: appTheme.bgCanvasColor
-                    selectionColor: appTheme.textColor
+                    color: appTheme.photoOverlayTextColor
+                    selectedTextColor: appTheme.editorListSelectedInkColor
+                    selectionColor: appTheme.editorListSelectedFillColor
                     font.family: appTheme.monoFontFamily
                     font.pixelSize: appTheme.fontSizeCaption
                 }
@@ -219,7 +219,7 @@ Item {
                                             appTheme.iconSourceSizeCompact)
                         source: "qrc:/panel_icons/clipboard.svg"
                         color: copyButton.hovered || copyButton.visualFocus
-                               ? appTheme.textColor
+                               ? appTheme.photoOverlayTextColor
                                : appTheme.viewportAlertSecondaryTextColor
                     }
                 }

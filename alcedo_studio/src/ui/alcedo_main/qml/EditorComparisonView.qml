@@ -44,9 +44,9 @@ Item {
     readonly property real dividerX: dividerPosition * width
     readonly property real dividerY: dividerPosition * height
 
-    readonly property color colSurface: appTheme.cardSurfaceColor
+    readonly property color colSurface: appTheme.bgCanvasColor
     readonly property color colText: appTheme.textColor
-    readonly property color colMuted: appTheme.textMutedColor
+    readonly property color colMuted: appTheme.textColor
     readonly property color colDanger: appTheme.dangerColor
     readonly property color colGrip: appTheme.bgBaseColor
     readonly property color colGripActive: appTheme.buttonHoveredFillColor

@@ -102,7 +102,7 @@ Popup {
 
             readonly property color inkColor: hovered || visualFocus
                                               ? appTheme.textColor
-                                              : appTheme.viewportAlertSecondaryTextColor
+                                              : appTheme.textMutedColor
 
             contentItem: Row {
                 spacing: appTheme.spaceXs
@@ -192,7 +192,7 @@ Popup {
             readOnly: true
             selectByMouse: true
             wrapMode: TextEdit.WrapAtWordBoundaryOrAnywhere
-            color: appTheme.viewportAlertSecondaryTextColor
+            color: appTheme.textMutedColor
             selectedTextColor: appTheme.bgCanvasColor
             selectionColor: appTheme.textColor
             font.family: appTheme.uiFontFamily

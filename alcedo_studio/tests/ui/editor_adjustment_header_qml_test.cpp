@@ -652,7 +652,7 @@ TEST(EditorAdjustmentHeaderQmlTest, ReservedMaskButtonsKeepApprovedIconsAndDoNot
   EXPECT_EQ(session.activeAdjustmentPanel(), QStringLiteral("tone"));
 }
 
-TEST(EditorAdjustmentHeaderQmlTest, BothThemesMapHeaderInkToAppThemeTokens) {
+TEST(EditorAdjustmentHeaderQmlTest, EveryThemeMapsHeaderInkToAppThemeTokens) {
   HeaderSession      session;
   FakeNodeController nodes;
   nodes.setSelection(QStringLiteral("Develop"), QStringLiteral("develop"),
@@ -1043,7 +1043,7 @@ TEST(EditorAdjustmentHeaderQmlTest, MaskSelectionDoesNotSubmitOrJumpScroll) {
   EXPECT_NEAR(scroll->property("contentY").toReal(), 0.0, 0.5);
 }
 
-TEST(EditorAdjustmentHeaderQmlTest, MaskPageLoadsAtPanelWidthsInBothThemesWithoutMotion) {
+TEST(EditorAdjustmentHeaderQmlTest, MaskPageLoadsAtPanelWidthsInEveryThemeWithoutMotion) {
   FakeMaskCreation   mask_creation;
   HeaderSession      session(&mask_creation);
   FakeNodeController nodes;

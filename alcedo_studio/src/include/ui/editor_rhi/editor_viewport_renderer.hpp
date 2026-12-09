@@ -5,6 +5,7 @@
 
 #include <QtGui/rhi/qrhi.h>
 
+#include <QColor>
 #include <QMetaObject>
 #include <QQuickRhiItem>
 #include <QQuickWindow>
@@ -130,6 +131,7 @@ class EditorViewportRenderer final : public QQuickRhiItemRenderer {
   ViewportCompositePass                                 composite_;
   // Copied from EditorViewportItem::maskCoverageStyle in synchronize().
   MaskCoverageDisplayStyle                              coverage_style_{};
+  QColor                                                photo_surround_color_{Qt::black};
   std::unique_ptr<ILeaseTargetAdapter> adapter_;
   // afterFrameEnd of the window of the item (render thread, direct): the adapter counts the
   // submitted QRhi frames (VulkanLeaseAdapter::NoteRendererFrameSubmitted).

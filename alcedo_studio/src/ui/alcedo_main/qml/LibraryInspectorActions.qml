@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Controls.impl
 import QtQuick.Layouts
 
@@ -97,7 +96,7 @@ RowLayout {
                 ColorAnimation { duration: 120; easing.type: Easing.OutCubic }
             }
         }
-        Material.foreground: root.textColor
+        palette.buttonText: root.textColor
         onClicked: root.addSelectedToExportQueue()
     }
 
