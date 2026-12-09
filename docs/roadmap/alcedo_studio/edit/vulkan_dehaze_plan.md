@@ -1,7 +1,7 @@
 # Vulkan Dehaze slider
 
 - Date: 2026-12-08
-- Status: planned
+- Status: DH1 complete. DH2–DH4 planned.
 - Source audit: `9430e63ae0bd2cc62b881ba82af2e81d42321ddb` (`upstream/main`)
 - Parent: [Roadmap](../../roadmap.md#still-planned)
 - Dependencies: [Vulkan backend](vulkan_compute_backend_plan.md), [Vulkan-only policy](vulkan_only_backend_plan.md), and [Editor QML design](../../../../alcedo_studio/src/ui/alcedo_main/DESIGN.md).
@@ -76,7 +76,7 @@ Estimates include source, tests, build files, and documentation. Separate GPU ma
 
 | Phase | Result | Depends on | Expected changed lines | Status |
 | --- | --- | --- | ---: | --- |
-| DH1 | Vulkan estimation and reconstruction with analytic image tests | Vulkan runtime | 800–1,250 | Planned |
+| DH1 | Vulkan estimation and reconstruction with analytic image tests | Vulkan runtime | 800–1,250 | Complete |
 | DH2 | Whole-image analysis request, result retention, and region mapping | DH1 | 850–1,500 | Planned |
 | DH3 | One project field and a complete editor-to-render path | DH2 | 750–1,500 | Planned |
 | DH4 | Real-image, viewport, performance, and export qualification | DH3 | 350–850 | Planned |
@@ -97,8 +97,60 @@ Estimates include source, tests, build files, and documentation. Separate GPU ma
 
 **Run and completion.** Build and run `VulkanDehazeTest` using the targeted commands below.
 
-- [ ] The Vulkan invariants pass, and a zero strength allocates no Dehaze resources.
-- [ ] The DH1 completion record contains the pass call chain and commands.
+- [x] The Vulkan invariants pass, and a zero strength allocates no Dehaze resources.
+- [x] The DH1 completion record contains the pass call chain and commands.
+
+#### DH1 completion record (2026-12-08)
+
+**Status.** Complete on `design/vulkan-dehaze` after plan commit `efb24dfd8`.
+
+**Implementation.** `ExecuteVulkanDehaze` records the standalone Vulkan pass. Separable patch
+minima and half-stop GPU histograms select the upper 0.1% dark-channel candidates and estimate
+the luminance P90. A bounded average estimates atmospheric RGB. A joint bilateral filter
+refines the normalized transmission with luminance guidance. The pass reconstructs into the
+free scene-work member. Zero forwards the source without analysis, allocation, or dispatch.
+Transient textures use the workspace pool.
+
+**Success.** Vulkan scene binding and optional R8 coverage → scene and extent validation →
+patch minima → histogram and atmospheric-light reductions → guided transmission →
+signed reconstruction → frame-local output binding.
+
+**Failure.** An invalid amount or extent throws before dispatch. The caller cancels the frame
+if recording fails. Scratch leases return to the workspace, and the pass does not publish a result.
+
+**Verification.** Windows Debug used shared Qt 6.12, vcpkg, Slang 2025.17.2, and ccache in
+the worktree-local `build/debug`. The shared OpenCV package required its installed
+`cudart64_12.dll` beside the worktree's test executable. The renderer and tests selected
+the RTX 3080 through Vulkan (driver 621.40, Vulkan API 1.4.357). The CMake shader build
+validated all nine entry points with `spirv-val`. The system had no Khronos runtime
+validation layer.
+
+```powershell
+& $sharedBuild -Step Build -Preset win_debug -Parallel 8 -Target VulkanDehazeTest,VulkanComputePipelineCacheTest
+$env:ALCEDO_VULKAN_DEVICE = 'RTX 3080'
+$dehazeDh1Tests = '^Vulkan(DehazeTest|ComputePipelineCacheTest)\.'
+ctest --test-dir build/debug -N -R $dehazeDh1Tests
+ctest --test-dir build/debug --output-on-failure --no-tests=error -R $dehazeDh1Tests
+```
+
+The final build and CTest run exited with code 0. CTest discovered and passed 22 tests,
+including seven Dehaze tests and 15 Vulkan kernel and cache tests. There were zero failures
+and zero skips. The direct Dehaze suite also passed all seven tests and recorded these results.
+
+- The hazier patch gained 22.0%, 56.6%, and 118.3% RMS contrast at +25, +50, and +75.
+  The clearer patch gained less at each setting.
+- The clear image lost 5.7%, 11.5%, and 17.2% contrast at −25, −50, and −75. Its dark
+  neutral patch became lighter at each setting.
+- The first run found that the +100 HDR fixture dropped one highlight to 0.339 in linear
+  AP1. A smooth highlight protection term from scene-linear luminance 1 to 2 raised
+  that value to 3.406. The endpoint test also checked finite RGB, preserved alpha, and
+  highlight separation.
+- The remaining tests verified the zero-cost bypass, step-edge limits, coverage exclusion,
+  and rejection before dispatch. The kernel catalog test created pipelines for every
+  registered kernel.
+
+The completion record retains the results from the temporary build and test logs. The plan
+assigns real-photo review, render latency, zoom, and export measurements to DH4.
 
 ### DH2 — Canonical analysis and cache lifetime
 

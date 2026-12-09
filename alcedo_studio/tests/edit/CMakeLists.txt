@@ -314,6 +314,15 @@ if(ALCEDO_VULKAN_ENABLED)
     PROPERTIES LABELS "gpu;edit;runtime;vulkan;mask")
   alcedo_register_test_target(VulkanMaskTest gpu)
 
+  add_executable(VulkanDehazeTest ${ALCEDO_TEST_ROOT}/edit/runtime/vulkan_dehaze_test.cpp)
+  target_include_directories(VulkanDehazeTest PUBLIC ${ALCEDO_INCLUDE_DIR} ${ALCEDO_TEST_DIR})
+  target_link_libraries(VulkanDehazeTest PRIVATE GTest::gtest_main EditRuntimeVulkanPasses)
+  add_dependencies(VulkanDehazeTest AlcedoVulkanKernels)
+  gtest_discover_tests(VulkanDehazeTest TEST_PREFIX "VulkanDehazeTest."
+    DISCOVERY_TIMEOUT 60
+    PROPERTIES LABELS "gpu;edit;runtime;vulkan;dehaze")
+  alcedo_register_test_target(VulkanDehazeTest gpu)
+
   # The DiffusionFilter and the DRT on Vulkan against the CPU reference of the scatter and the
   # host ALDRT (#1036, phase VK12).
   add_executable(VulkanDrtTest
