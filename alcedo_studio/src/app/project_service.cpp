@@ -3,6 +3,8 @@
 
 #include "app/project_service.hpp"
 
+#include <limits>
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QMetaObject>
@@ -447,6 +449,29 @@ ProjectService::~ProjectService() {
   storage_.reset();
 }
 
+void ProjectService::UseRecoveryIdentity(const std::string& uuid) {
+  if (!project_uuid_from_metadata_) {
+    project_uuid_ = uuid;
+  }
+  if (project_uuid_ != uuid) {
+    throw std::runtime_error("The recovery journal has a different project identity");
+  }
+}
+
+void ProjectService::ReplayRecoveryRating(ProjectRatingRecoveryRecord record) {
+  auto& store = storage_->GetImageStore();
+  if (record.image_id == 0 || record.image_id > std::numeric_limits<image_id_t>::max() ||
+      record.rating > 5) {
+    throw std::runtime_error("Invalid rating in the project recovery journal");
+  }
+  auto image = store.GetImageById(static_cast<image_id_t>(record.image_id));
+  if (!image) {
+    throw std::runtime_error("A project recovery rating refers to a missing image");
+  }
+  image->exif_display_.rating_ = record.rating;
+  store.UpdateImage(image);
+}
+
 void ProjectService::SaveProject(const std::filesystem::path& meta_path) {
   if (!sleeve_service_) {
     throw std::runtime_error("SleeveService is not initialized");
@@ -520,7 +545,9 @@ void ProjectService::LoadProject(const std::filesystem::path& meta_path) {
     }
   }
 
-  if (metadata.contains("project_uuid") && metadata.at("project_uuid").is_string()) {
+  project_uuid_from_metadata_ =
+      metadata.contains("project_uuid") && metadata.at("project_uuid").is_string();
+  if (project_uuid_from_metadata_) {
     project_uuid_ = metadata.at("project_uuid").get<std::string>();
   } else {
     project_uuid_ = GenerateProjectUUID();

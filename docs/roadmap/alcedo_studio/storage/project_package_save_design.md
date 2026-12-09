@@ -1,7 +1,7 @@
 # Background saves for project packages
 
 - Date: 2026-12-08
-- Status: PS1 complete. PS2 through PS5 are planned.
+- Status: PS1 and PS2 complete. PS3 through PS5 are planned.
 - Source audit: upstream main, `9430e63ae0bd2cc62b881ba82af2e81d42321ddb`
 
 ## Decisions
@@ -230,7 +230,7 @@ package that covers the full journal and has no pending editor records permits c
 | Phase | Deliverable | Dependencies | Expected changed lines | Status |
 | --- | --- | --- | ---: | --- |
 | PS1 | One package writer and immediate lifecycle saves | Existing package and storage owners | 750–1,200 | Complete |
-| PS2 | Local base, journal, and recovery publication | PS1 and editor recovery | 1,200–1,850 | Planned |
+| PS2 | Local base, journal, and recovery publication | PS1 and editor recovery | 1,200–1,850 | Complete |
 | PS3 | Replay for Library mutations | PS2 | 1,050–1,650 | Planned |
 | PS4a | Replay for editor history and assets | PS2–PS3 | 700–1,200 | Planned |
 | PS4b | Replay for import, mounts, and semantic data | PS2–PS3 | 1,000–1,650 | Planned |
@@ -333,6 +333,53 @@ Verify `InterruptedAppendLeavesEarlierEditsRecoverable`,
 `RecoverAsCopyLeavesOriginalPackageIntact`. Use `ProjectPackageBackendTest` and
 `AlbumBackendProjectTest`. Finish when each interrupted publication point restores the expected
 state and both conflict choices retain the other version.
+
+#### PS2 completion record (2026-12-09)
+
+**Status:** Complete on `design/project-package-saves` at PS1 revision `a29b87416` plus the
+PS2 working-tree changes. The portable package format is unchanged. The per-user recovery
+directory contains versioned session records, shared checksum-addressed base packages, and
+framed rating records. A new project starts from its recorded UUID and an empty database.
+
+- Project load → `ProjectHandler` → `OpenProjectWithRecovery` → verify and unpack the
+  same staged package bytes → attach the recovery store before enabling edits.
+- Typed rating commit → `ProjectRecoveryStore::CommitRating` → image-store database
+  commit → flush and sync the framed record. A failed append retains the exact pending record
+  and blocks the next typed mutation and package capture. Retry resumes at the last durable
+  offset.
+- Save → `ProjectPackageWriter` → capture the database and durable offset together →
+  `ProjectPackageService` → record the staged checksum and offset while holding the
+  replacement lock → replace the package → record the published checksum and offset.
+- Reopen after termination → verify the package checksum → select the matching offset →
+  replay its suffix through `ProjectService`. Corrupt complete records report an error and
+  keep the recovery files.
+- Divergent package → `ProjectModule` → Open Saved Project keeps the local recovery
+  entry available, or Recover as Copy replays from the pinned base and publishes to an unused
+  path. The original package stays available. The recovered entry is retired after activation.
+
+The process fixture terminates a child after a partial append, after staging and before
+replacement, and after replacement and before the publication record advances. The Library
+project test exercises both conflict choices through `ProjectModule`. Normal Library mutations
+start using the journal in PS3, and editor history replay is PS4a.
+
+The loader uses a private temporary copy under the recovery directory. Termination during this
+initial copy can leave unregistered staging files. Normal loader completion removes them.
+
+Verification used the Windows Release build in the D: worktree with shared dependencies.
+
+~~~powershell
+cmd /c scripts\msvc_env.cmd --build --preset win_release_shared --target ProjectPackageBackendTest AlbumBackendProjectTest ProjectMaintenanceControllerTest --parallel 4
+ctest --test-dir build/release -R '(InterruptedAppendLeavesEarlierEditsRecoverable|FailedJournalAppendBlocksPublication|ReplaceBeforePublicationRecordUpdateReplaysOnlyTheSuffix|PreparedPackageBeforeReplaceKeepsPublishedOffset|CorruptCompleteJournalRecordKeepsEarlierRecoveryFiles|RecoverAsCopyLeavesOriginalPackageIntact)$' --output-on-failure
+ctest --test-dir build/release -R '^(ProjectPackageBackendTest|AlbumBackendProjectTest|ProjectMaintenanceControllerTest)\.' --output-on-failure
+~~~
+
+The Release build and final targeted runs exited with code 0. All six recovery tests passed.
+Across the three suites, 71 tests passed and three optional tests skipped because
+`ALCEDO_TEST_PACKED_PROJECT_PATH` was unset. The crash fixtures use short Windows paths and
+persist Library file bindings, so normal project-open cleanup retains their photos. The package
+suite also verified byte compatibility and a database larger than 2 GiB. The QML parsed with
+`qmlformat`; the translation file parsed as XML. The desktop dialog was not exercised manually.
+Package latency was not measured in PS2.
 
 ### PS3 — Library mutation replay
 
@@ -451,4 +498,4 @@ operation is missing, revise the phase before implementation proceeds.
 
 For each phase, record the date, branch and revision, changed owners, success and failure call
 chains, commands and exit codes, test totals, manual verification, and performance evidence.
-PS1, PS2, PS3, PS4a, PS4b, and PS5 each await implementation evidence.
+PS3, PS4a, PS4b, and PS5 await implementation evidence.

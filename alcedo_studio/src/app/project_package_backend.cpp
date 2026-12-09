@@ -1086,12 +1086,23 @@ auto CheckPackedProjectChecksum(const std::filesystem::path& packedPath,
   throw PackedProjectChanged();
 }
 
+auto VerifyPackedProject(const std::filesystem::path& path, uint64_t* checksum,
+                         QString* error) -> bool {
+  PackedProjectReader reader;
+  if (!reader.Open(path, error) || !reader.VerifyChecksum(error)) {
+    return false;
+  }
+  *checksum = reader.checksum();
+  return true;
+}
+
 namespace {
 
 auto WritePackedProjectImpl(const std::filesystem::path& packedPath,
                             const std::filesystem::path& metaPath,
                             const std::filesystem::path& dbPath, QString* errorOut,
-                            std::optional<uint64_t>* sessionChecksum, bool requireCurrent) -> bool {
+                            std::optional<uint64_t>* sessionChecksum, bool requireCurrent,
+                            const BeforePackageReplace& before_replace) -> bool {
   if (!album_util::EnsureDirectoryExists(packedPath.parent_path())) {
     if (errorOut) {
       *errorOut = Tr("Packed project destination folder is not writable.");
@@ -1111,6 +1122,15 @@ auto WritePackedProjectImpl(const std::filesystem::path& packedPath,
   if (!WritePackedProjectFile(temp_path, metaPath, dbPath, checksum, errorOut)) {
     std::filesystem::remove(temp_path, ec);
     return false;
+  }
+
+  try {
+    if (before_replace) {
+      before_replace(checksum);
+    }
+  } catch (...) {
+    std::filesystem::remove(temp_path, ec);
+    throw;
   }
 
   if (std::filesystem::exists(packedPath, ec) && !ec) {
@@ -1151,15 +1171,19 @@ auto WritePackedProjectImpl(const std::filesystem::path& packedPath,
 
 auto WritePackedProject(const std::filesystem::path& packedPath,
                         const std::filesystem::path& metaPath, const std::filesystem::path& dbPath,
-                        QString* errorOut, std::optional<uint64_t>* sessionChecksum) -> bool {
-  return WritePackedProjectImpl(packedPath, metaPath, dbPath, errorOut, sessionChecksum, false);
+                        QString* errorOut, std::optional<uint64_t>* sessionChecksum,
+                        const BeforePackageReplace& before_replace) -> bool {
+  return WritePackedProjectImpl(packedPath, metaPath, dbPath, errorOut, sessionChecksum, false,
+                                before_replace);
 }
 
 auto WritePackedProjectIfCurrent(const std::filesystem::path& packedPath,
                                  const std::filesystem::path& metaPath,
                                  const std::filesystem::path& dbPath, QString* errorOut,
-                                 std::optional<uint64_t>& sessionChecksum) -> bool {
-  return WritePackedProjectImpl(packedPath, metaPath, dbPath, errorOut, &sessionChecksum, true);
+                                 std::optional<uint64_t>& sessionChecksum,
+                                 const BeforePackageReplace& before_replace) -> bool {
+  return WritePackedProjectImpl(packedPath, metaPath, dbPath, errorOut, &sessionChecksum, true,
+                                before_replace);
 }
 
 auto ReadPackedProject(const std::filesystem::path& packedPath, std::string* metaBytes,

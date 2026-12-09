@@ -108,20 +108,42 @@ auto ProjectPackageWriter::Save(const Request& request) -> ProjectSaveResult {
       std::filesystem::remove(metadata, ignored);
       std::filesystem::remove(snapshot, ignored);
     });
-    if (!packages->CreateLiveDbSnapshot(project_, snapshot, &error)) {
-      return {step, error};
+    const auto& recovery = project_->GetRecoveryStore();
+    const auto capture = [&] {
+      if (!packages->CreateLiveDbSnapshot(project_, snapshot, &error)) {
+        throw std::runtime_error(error.toStdString());
+      }
+    };
+    uint64_t offset = 0;
+    if (recovery) {
+      offset = recovery->Capture(capture);
+    } else {
+      capture();
     }
 
     step = ProjectSaveStep::kMetadata;
     project_->WritePackageMetadata(metadata, snapshot);
 
+    std::optional<ProjectRecoveryPublication> publication;
+    const project_pack::BeforePackageReplace prepare = [&](uint64_t checksum) {
+      publication = ProjectRecoveryPublication{checksum, offset};
+      if (recovery) {
+        recovery->RecordPrepared(*publication);
+      }
+    };
     step = ProjectSaveStep::kPublish;
     const bool published = request.publication == Publication::kRequireCurrent
                                ? packages->SaveMaintenanceMarks(package_path_, metadata, snapshot,
-                                                                &error)
+                                                                &error, prepare)
                                : packages->SaveProjectPackage(package_path_, metadata, snapshot,
-                                                              &error);
-    return published ? ProjectSaveResult{} : ProjectSaveResult{step, error};
+                                                              &error, prepare);
+    if (!published) {
+      return {step, error};
+    }
+    if (recovery) {
+      recovery->RecordPublished(*publication);
+    }
+    return {ProjectSaveStep::kComplete, {}, {}, publication->checksum};
   } catch (const project_pack::PackedProjectChanged&) {
     // The existing Maintenance job reports this conflict separately from an I/O failure.
     return {step, QString(), std::current_exception()};

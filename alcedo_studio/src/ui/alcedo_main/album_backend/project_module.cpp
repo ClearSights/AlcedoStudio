@@ -404,13 +404,17 @@ auto ProjectModule::ProjectCloseBlockReason() const -> QString {
   return ProjectSwitchBlockReason();
 }
 
-void ProjectModule::RequestCloseProject(bool persist, SaveCompletion completion) {
-  QString reason = ProjectCloseBlockReason();
+auto ProjectModule::FinalProjectCloseBlockReason() const -> QString {
+  const auto reason = ProjectCloseBlockReason();
   if (reason.isEmpty() && lifecycle_hooks_.editor_session_busy &&
       lifecycle_hooks_.editor_session_busy()) {
-    reason = PL_TEXT("Close the editor image before you close the project.").Render();
+    return PL_TEXT("Close the editor image before you close the project.").Render();
   }
-  if (!reason.isEmpty()) {
+  return reason;
+}
+
+void ProjectModule::RequestCloseProject(bool persist, SaveCompletion completion) {
+  if (const auto reason = FinalProjectCloseBlockReason(); !reason.isEmpty()) {
     SetServiceMessageForCurrentProject(PL_TEXT("%1", reason));
     completion(false, reason);
     return;
@@ -419,7 +423,7 @@ void ProjectModule::RequestCloseProject(bool persist, SaveCompletion completion)
   // The editor and mount scans have finished. Forget the last image of the old project.
   FinalizeEditorSession();
   if (!persist) {
-    CompleteProjectClose();
+    CompleteProjectClose(true);
     completion(true, {});
     return;
   }
@@ -436,13 +440,17 @@ void ProjectModule::RequestCloseProject(bool persist, SaveCompletion completion)
 }
 
 bool ProjectModule::CloseProjectWithoutSaving() {
-  bool closed = false;
-  RequestCloseProject(false, [&closed](bool success, const QString&) { closed = success; });
-  return closed;
+  if (const auto reason = FinalProjectCloseBlockReason(); !reason.isEmpty()) {
+    SetServiceMessageForCurrentProject(PL_TEXT("%1", reason));
+    return false;
+  }
+  FinalizeEditorSession();
+  CompleteProjectClose();
+  return true;
 }
 
-void ProjectModule::CompleteProjectClose() {
-  handler_.CloseProject();
+void ProjectModule::CompleteProjectClose(bool discard_recovery) {
+  handler_.CloseProject(discard_recovery);
   welcome_project_path_.clear();
   preview_error_message_.clear();
   SetServiceState(false, PL_TEXT("Project closed."));
@@ -455,19 +463,43 @@ void ProjectModule::CompleteProjectClose() {
 bool ProjectModule::StartPackedProjectLoad(const std::filesystem::path& projectPath,
                                            const ProjectEntryMode       entryMode,
                                            i18n::LocalizedText* error, bool* fileRejected,
-                                           bool persistPrevious) {
+                                           bool persistPrevious, ProjectRecoveryOpenRequest recovery) {
   std::error_code ec;
-  if (!std::filesystem::is_regular_file(projectPath, ec) || ec) {
+  const bool exists = std::filesystem::is_regular_file(projectPath, ec);
+  bool recoverable_missing_package = false;
+  if (!exists && recovery.mode != ProjectRecoveryOpenMode::kOpenSaved) {
+    try {
+      recoverable_missing_package = !ProjectRecoveryStore::Discover(
+          ProjectRecoveryStore::DefaultRoot(), projectPath).empty();
+    } catch (const std::exception& failure) {
+      *error = PL_TEXT("%1", QString::fromUtf8(failure.what()));
+      return false;
+    }
+  }
+  if (!exists && !recoverable_missing_package) {
     *fileRejected = true;
     *error        = PL_TEXT("Project file was not found.");
     return false;
   }
 
   ProjectPackageService package_service;
-  if (!package_service.IsSupportedProjectFile(projectPath)) {
-    *fileRejected = true;
-    *error = PL_TEXT("Unsupported or damaged project package. Choose a valid .alcd file.");
-    return false;
+  if (exists && !package_service.IsSupportedProjectFile(projectPath) &&
+      recovery.mode != ProjectRecoveryOpenMode::kRecoverAsCopy) {
+    bool recoverable = false;
+    if (recovery.mode == ProjectRecoveryOpenMode::kDetect) {
+      try {
+        recoverable = !ProjectRecoveryStore::Discover(ProjectRecoveryStore::DefaultRoot(),
+                                                     projectPath).empty();
+      } catch (const std::exception& failure) {
+        *error = PL_TEXT("%1", QString::fromUtf8(failure.what()));
+        return false;
+      }
+    }
+    if (!recoverable) {
+      *fileRejected = true;
+      *error = PL_TEXT("Unsupported or damaged project package. Choose a valid .alcd file.");
+      return false;
+    }
   }
 
   if (!package_service.IsPackedProjectPath(projectPath)) {
@@ -489,11 +521,92 @@ bool ProjectModule::StartPackedProjectLoad(const std::filesystem::path& projectP
   // The loader thread unpacks the package, so the UI shows the loading state meanwhile.
   const bool started =
       handler_.OpenPackedProject(projectPath, workspace_dir, std::move(workspace_lock),
-                                 project_name, entryMode, persistPrevious);
+                                 project_name, entryMode, persistPrevious, std::move(recovery));
   if (!started) {
     CleanupWorkspaceDirectory(workspace_dir);
   }
   return started;
+}
+
+void ProjectModule::OfferProjectRecovery(std::filesystem::path package, ProjectEntryMode mode,
+                                         bool persist_previous,
+                                         std::vector<ProjectRecoveryEntry> entries) {
+  recovery_package_ = std::move(package);
+  recovery_entry_mode_ = mode;
+  recovery_persist_previous_ = persist_previous;
+  recovery_choices_ = std::move(entries);
+  SetServiceMessageForCurrentProject(PL_TEXT("Choose how to open the project recovery."));
+  SetTaskState(PL_TEXT("Project recovery"), 0, false);
+  emit projectRecoveryChanged();
+  emit projectRecoveryRequested();
+}
+
+auto ProjectModule::RecoveryChoices() const -> QStringList {
+  QStringList choices;
+  for (const auto& entry : recovery_choices_) {
+    const auto info = QFileInfo(PathToQString(entry.directory / "edits.journal"));
+    choices.push_back(info.lastModified().toString(Qt::ISODateWithMs) +
+                      QStringLiteral(" ") + PathToQString(entry.directory.filename()));
+  }
+  return choices;
+}
+
+bool ProjectModule::RecoveryCanOpenSaved() const {
+  std::error_code error;
+  return !recovery_package_.empty() && std::filesystem::is_regular_file(recovery_package_, error);
+}
+
+bool ProjectModule::ContinueProjectRecovery(ProjectRecoveryOpenRequest request) {
+  if (recovery_choices_.empty()) {
+    return false;
+  }
+  i18n::LocalizedText error;
+  bool rejected = false;
+  if (!StartPackedProjectLoad(recovery_package_, recovery_entry_mode_, &error, &rejected,
+                              recovery_persist_previous_, std::move(request))) {
+    if (!error.Render().isEmpty()) {
+      SetServiceMessageForCurrentProject(error);
+    }
+    return false;
+  }
+  recovery_choices_.clear();
+  recovery_package_.clear();
+  emit projectRecoveryChanged();
+  return true;
+}
+
+bool ProjectModule::OpenSavedProject() {
+  return ContinueProjectRecovery({ProjectRecoveryOpenMode::kOpenSaved});
+}
+
+bool ProjectModule::RecoverProjectAsCopy(int index) {
+  if (index < 0 || static_cast<size_t>(index) >= recovery_choices_.size()) {
+    return false;
+  }
+  auto suggested = recovery_package_.parent_path() /
+                   (recovery_package_.stem().wstring() + L" recovered.alcd");
+  const auto selected = QFileDialog::getSaveFileName(
+      nullptr, tr("Recover Project as Copy"), PathToQString(suggested), tr("Alcedo Project (*.alcd)"));
+  return RecoverProjectAsCopyTo(index, selected);
+}
+
+bool ProjectModule::RecoverProjectAsCopyTo(int index, const QString& destination) {
+  if (index < 0 || static_cast<size_t>(index) >= recovery_choices_.size()) {
+    return false;
+  }
+  auto path = InputToPath(destination);
+  if (!path) {
+    return false;
+  }
+  if (path->extension().empty()) {
+    *path += ".alcd";
+  }
+  if (!project_pack::IsPackedProjectPath(*path) || std::filesystem::exists(*path)) {
+    SetServiceMessageForCurrentProject(PL_TEXT("Choose a new .alcd file for the recovery copy."));
+    return false;
+  }
+  return ContinueProjectRecovery({ProjectRecoveryOpenMode::kRecoverAsCopy,
+                                 recovery_choices_[index].directory, std::move(*path)});
 }
 
 bool ProjectModule::CreateProjectInFolder(const QString& folderUrlOrPath) {

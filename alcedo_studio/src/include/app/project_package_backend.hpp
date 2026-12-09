@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -139,20 +140,29 @@ class PackedProjectChanged : public std::runtime_error {
 auto CheckPackedProjectChecksum(const std::filesystem::path& packedPath,
                                 std::optional<uint64_t> expected, QString* errorOut) -> bool;
 
+/// Verify package contents and return the checksum of the verified bytes.
+auto VerifyPackedProject(const std::filesystem::path& path, uint64_t* checksum,
+                         QString* error) -> bool;
+
+/// Called with the staged checksum under the package write lock before replacement.
+/// Throwing prevents replacement and removes the stage.
+using BeforePackageReplace = std::function<void(uint64_t)>;
+
 /// Writes the package to `<packedPath>.tmp` and renames it to @p packedPath. Both payloads are
 /// copied from their files in 1 MiB chunks, so the memory use does not depend on the database
 /// size. When @p sessionChecksum is supplied, record the checksum after a successful replacement.
 /// A failed write removes its temporary file.
 auto WritePackedProject(const std::filesystem::path& packedPath,
                         const std::filesystem::path& metaPath, const std::filesystem::path& dbPath,
-                        QString* errorOut, std::optional<uint64_t>* sessionChecksum = nullptr)
-    -> bool;
+                        QString* errorOut, std::optional<uint64_t>* sessionChecksum = nullptr,
+                        const BeforePackageReplace& before_replace = {}) -> bool;
 /// As WritePackedProject, but verify the session checksum under the same write lock before writing.
 /// Throws PackedProjectChanged if another session has saved a different version.
 auto WritePackedProjectIfCurrent(const std::filesystem::path& packedPath,
                                  const std::filesystem::path& metaPath,
                                  const std::filesystem::path& dbPath, QString* errorOut,
-                                 std::optional<uint64_t>& sessionChecksum) -> bool;
+                                 std::optional<uint64_t>& sessionChecksum,
+                                 const BeforePackageReplace& before_replace = {}) -> bool;
 /// Reads the metadata payload of @p packedPath into @p metaBytes and copies the database
 /// payload to @p dbOutPath in 1 MiB chunks, then verifies the checksum. Rejects a header whose
 /// sizes do not add up to the file size. A failure removes @p dbOutPath.

@@ -1010,7 +1010,15 @@ gtest_discover_tests(ProjectServiceTest TEST_PREFIX "ProjectServiceTest."
   PROPERTIES LABELS "ci_core_flow")
 alcedo_register_test_target(ProjectServiceTest app ci_core)
 
+add_executable(ProjectRecoveryProcessFixture ${ALCEDO_TEST_ROOT}/app/project_recovery_process_main.cpp)
+target_include_directories(ProjectRecoveryProcessFixture PRIVATE ${ALCEDO_INCLUDE_DIR})
+target_link_libraries(ProjectRecoveryProcessFixture PRIVATE ProjectService Qt6::Core)
+alcedo_register_test_target(ProjectRecoveryProcessFixture app)
+
 add_executable(ProjectPackageBackendTest ${ALCEDO_TEST_ROOT}/app/project_package_backend_test.cpp)
+target_compile_definitions(ProjectPackageBackendTest PRIVATE
+  ALCEDO_PROJECT_RECOVERY_PROCESS_PATH="$<TARGET_FILE:ProjectRecoveryProcessFixture>")
+add_dependencies(ProjectPackageBackendTest ProjectRecoveryProcessFixture)
 target_include_directories(ProjectPackageBackendTest PUBLIC ${ALCEDO_INCLUDE_DIR} ${ALCEDO_TEST_DIR})
 target_link_libraries(ProjectPackageBackendTest ProjectService GTest::gtest_main)
 gtest_discover_tests(ProjectPackageBackendTest TEST_PREFIX "ProjectPackageBackendTest."

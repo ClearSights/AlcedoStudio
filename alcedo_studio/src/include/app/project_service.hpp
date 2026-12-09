@@ -7,10 +7,12 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 
 #include "app/ai_sidecar_runtime_service.hpp"
 #include "app/album_browse_service.hpp"
 #include "app/mount_service.hpp"
+#include "app/project_recovery_store.hpp"
 #include "app/sleeve_filter_service.hpp"
 #include "app/sleeve_service.hpp"
 #include "image_pool_service.hpp"
@@ -39,6 +41,17 @@ class ProjectService {
   /// Keeps project identity and counters. Throws on invalid JSON or a failed checked write.
   static void RefreshPackageDataSummary(const std::filesystem::path& meta_path, Storage& storage);
   void LoadProject(const std::filesystem::path& meta_path);
+  /// The loader binds recovery before it shares this project with the runtime owners.
+  void SetRecoveryStore(std::shared_ptr<ProjectRecoveryStore> store) {
+    recovery_store_ = std::move(store);
+  }
+  [[nodiscard]] auto GetRecoveryStore() const -> const std::shared_ptr<ProjectRecoveryStore>& {
+    return recovery_store_;
+  }
+  /// Verify the journal identity or supply it for an empty or older base without a stored UUID.
+  void UseRecoveryIdentity(const std::string& uuid);
+  /// Replay a committed rating through the image store before publishing this runtime.
+  void ReplayRecoveryRating(ProjectRatingRecoveryRecord record);
 
   auto GetStorage() const -> std::shared_ptr<Storage> { return storage_; }
 
@@ -84,6 +97,7 @@ class ProjectService {
   std::filesystem::path                 db_path_;
   std::filesystem::path                 meta_path_;
   std::string                           project_uuid_;
+  bool                                  project_uuid_from_metadata_ = false;
   std::shared_ptr<Storage>       storage_;
   std::shared_ptr<SleeveServiceImpl>    sleeve_service_;
   // TODO: Add ImagePoolService and store its start_id into the metadata
@@ -91,6 +105,7 @@ class ProjectService {
   std::shared_ptr<SleeveFilterService>   filter_service_;
   std::shared_ptr<AlbumBrowseService>    browse_service_;
   std::shared_ptr<ProjectPackageService> package_service_;
+  std::shared_ptr<ProjectRecoveryStore> recovery_store_;
   std::shared_ptr<MountService>                    mount_service_;
   // A rating batch saves from a worker thread while the UI thread can also save.
   std::mutex                             save_project_mutex_;

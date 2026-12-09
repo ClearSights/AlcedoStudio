@@ -36,6 +36,8 @@
 #include "app/model_asset_catalog.hpp"
 #include "app/pipeline_service.hpp"
 #include "app/project_package_backend.hpp"
+#include "app/project_package_writer.hpp"
+#include "app/project_recovery_open.hpp"
 #include "app/project_service.hpp"
 #include "sleeve/storage.hpp"
 #include "ui/alcedo_main/album_backend/album_thumbnail_model.hpp"
@@ -902,6 +904,68 @@ TEST_F(WelcomePreviewTests, EnterDuringPreviewLoadEntersOnCompletion) {
   EXPECT_TRUE(host.project()->ProjectEntered());
   EXPECT_TRUE(IsLoadedPackage(host, older));
   EXPECT_EQ(RecentEntryIndex(*host.project(), older), 0);
+}
+
+TEST_F(WelcomePreviewTests, RecoverAsCopyLeavesOriginalPackageIntact) {
+  ScopedRecentProjectSettings settings(temp_dir_);
+  const auto populated = CreatePopulatedPackedProject(temp_dir_);
+  ASSERT_TRUE(populated.has_value());
+  const auto& package = populated->packed_path_;
+  const auto root = ProjectRecoveryStore::DefaultRoot();
+  const auto early_workspace = temp_dir_ / "early";
+  const auto later_workspace = temp_dir_ / "later";
+  std::filesystem::create_directory(early_workspace);
+  std::filesystem::create_directory(later_workspace);
+  {
+    auto early = OpenProjectWithRecovery(root, package, early_workspace, QStringLiteral("early"));
+    ASSERT_TRUE(early.project);
+    const ProjectRatingRecoveryRecord edit{populated->image_id_, 5};
+    early.project->GetRecoveryStore()->CommitRating(
+        edit, [&] { early.project->ReplayRecoveryRating(edit); });
+  }
+  {
+    auto later = OpenProjectWithRecovery(root, package, later_workspace, QStringLiteral("later"),
+                                         {ProjectRecoveryOpenMode::kOpenSaved});
+    ASSERT_TRUE(later.project);
+    later.project->ReplayRecoveryRating({populated->image_id_, 2});
+    ProjectPackageWriter writer(later.project, later.project->GetMetaPath(), package,
+                                std::make_shared<std::mutex>());
+    ASSERT_TRUE(writer.SaveAndWait(ProjectPackageWriter::Publication::kReplace).succeeded());
+    later.project->GetRecoveryStore()->Retire();
+  }
+  const auto saved_bytes = ReadFileBytes(package);
+  ASSERT_FALSE(saved_bytes.empty());
+
+  ApplicationModuleHost host;
+  auto* project = host.project();
+  QSignalSpy choice(project, &ProjectModule::projectRecoveryRequested);
+  ASSERT_TRUE(project->LoadProject(PathToQString(package)));
+  ASSERT_TRUE(WaitForSignal(choice, 15000));
+  EXPECT_FALSE(project->ServiceReady());
+  ASSERT_EQ(project->RecoveryChoices().size(), 1);
+
+  ASSERT_TRUE(project->OpenSavedProject());
+  ASSERT_TRUE(WaitForProjectLoadIdle(host));
+  ASSERT_TRUE(IsLoadedPackage(host, package));
+  EXPECT_EQ(project->handler().project()->GetStorage()->GetImageStore()
+                 .GetImageById(populated->image_id_)->exif_display_.rating_, 2);
+  EXPECT_EQ(ReadFileBytes(package), saved_bytes);
+  QSignalSpy closed(host.application_close(), &ApplicationCloseCoordinator::ProjectCloseFinished);
+  ASSERT_TRUE(host.application_close()->BeginProjectClose(false).isEmpty());
+  ASSERT_TRUE(WaitForSignal(closed, 15000));
+  ASSERT_TRUE(closed.first().first().toBool());
+
+  choice.clear();
+  ASSERT_TRUE(project->LoadProject(PathToQString(package)));
+  ASSERT_TRUE(WaitForSignal(choice, 15000));
+  ASSERT_EQ(project->RecoveryChoices().size(), 1);
+  const auto copy = temp_dir_ / "recovered.alcd";
+  ASSERT_TRUE(project->RecoverProjectAsCopyTo(0, PathToQString(copy)));
+  ASSERT_TRUE(WaitForProjectLoadIdle(host));
+  ASSERT_TRUE(IsLoadedPackage(host, copy));
+  EXPECT_EQ(project->handler().project()->GetStorage()->GetImageStore()
+                 .GetImageById(populated->image_id_)->exif_display_.rating_, 5);
+  EXPECT_EQ(ReadFileBytes(package), saved_bytes);
 }
 
 TEST_F(WelcomePreviewTests, PreviewCloseLeavesPackageBytesUnchanged) {
