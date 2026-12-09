@@ -53,6 +53,14 @@ class GraphCompiler {
                                               const RenderRequest& request);
 
   /**
+   * @brief Bind an explicit Dehaze request to the rotated, uncropped source.
+   *
+   * Zero removes the request. Other values must be finite and in [-100, 100].
+   * The analysis uses its own fixed geometry and shares the prepared source and document.
+   */
+  static void BindDehaze(ExecutionPlan& plan, const PipelineDocument& document, float strength);
+
+  /**
    * @brief CompileStatic plus BindFrameGeometry. Existing tests and one-shot callers use this.
    */
   [[nodiscard]] static auto Compile(const PipelineDocument&     document,

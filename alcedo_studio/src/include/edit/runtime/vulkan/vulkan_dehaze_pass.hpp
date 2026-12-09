@@ -6,11 +6,26 @@
 #ifdef HAVE_VULKAN
 
 #include "edit/geometry/resolved_render_geometry.hpp"
+#include "edit/runtime/execution_plan.hpp"
 #include "edit/runtime/frame_scene_binding.hpp"
 #include "edit/runtime/vulkan/vulkan_backend.hpp"
 #include "edit/runtime/vulkan/vulkan_render_device.hpp"
 
 namespace alcedo {
+
+/// Bind both current published results for the fixed-size analysis, or report a cache miss.
+[[nodiscard]] auto BindVulkanDehazeAnalysis(VulkanRenderDevice& device, const ExecutionPlan& plan)
+    -> bool;
+
+/// Decode the canonical scene and record both analysis results on the open render.
+/// The executor publishes them only when the complete output succeeds.
+void               RecordVulkanDehazeAnalysis(VulkanRenderDevice& device, const ExecutionPlan& plan,
+                                              const FrameSceneBinding& acescc);
+
+/// Decode the request's scene and reconstruct it using the bound whole-image analysis.
+/// The returned work binding contains linear AP1 at the request extent.
+[[nodiscard]] auto ApplyVulkanDehazeAnalysis(VulkanRenderDevice& device, const ExecutionPlan& plan,
+                                             const FrameSceneBinding& acescc) -> FrameSceneBinding;
 
 /**
  * @brief Estimate and apply Dehaze to one linear AP1 analysis frame.

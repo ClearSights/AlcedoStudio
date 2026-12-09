@@ -1,7 +1,7 @@
 # Vulkan Dehaze slider
 
 - Date: 2026-12-08
-- Status: DH1 complete. DH2–DH4 planned.
+- Status: DH1 and DH2 complete. DH3 and DH4 planned.
 - Source audit: `9430e63ae0bd2cc62b881ba82af2e81d42321ddb` (`upstream/main`)
 - Parent: [Roadmap](../../roadmap.md#still-planned)
 - Dependencies: [Vulkan backend](vulkan_compute_backend_plan.md), [Vulkan-only policy](vulkan_only_backend_plan.md), and [Editor QML design](../../../../alcedo_studio/src/ui/alcedo_main/DESIGN.md).
@@ -77,7 +77,7 @@ Estimates include source, tests, build files, and documentation. Separate GPU ma
 | Phase | Result | Depends on | Expected changed lines | Status |
 | --- | --- | --- | ---: | --- |
 | DH1 | Vulkan estimation and reconstruction with analytic image tests | Vulkan runtime | 800–1,250 | Complete |
-| DH2 | Whole-image analysis request, result retention, and region mapping | DH1 | 850–1,500 | Planned |
+| DH2 | Whole-image analysis request, result retention, and region mapping | DH1 | 850–1,500 | Complete |
 | DH3 | One project field and a complete editor-to-render path | DH2 | 750–1,500 | Planned |
 | DH4 | Real-image, viewport, performance, and export qualification | DH3 | 350–850 | Planned |
 
@@ -168,8 +168,61 @@ assigns real-photo review, render latency, zoom, and export measurements to DH4.
 
 **Run and completion.** Build and run `VulkanDehazeTest`, `GpuDagRawInputTest`, and `VulkanDrtTest`.
 
-- [ ] The region and invalidation tests pass, including the cold detail path.
-- [ ] The DH2 completion record contains the render call chain and analysis build counts.
+- [x] The region and invalidation tests pass, including the cold detail path.
+- [x] The DH2 completion record contains the render call chain and analysis build counts.
+
+#### DH2 completion record (2026-12-09)
+
+**Status.** Complete on `design/vulkan-dehaze` after DH1 commit `7d0443813`.
+
+**Implementation.** `GraphCompiler::BindDehaze` accepts an explicit render amount and binds the
+rotated, uncropped analysis geometry with a 2048-pixel maximum long edge. The executor runs the
+same geometry, color, and grade prefix on a cache miss. It keeps the transmission, luminance
+guide, and validity in one GPU image and atmospheric light in one texel. It releases the
+temporary prefix images before rendering the output view. The output samples the analysis in
+reference coordinates and applies the effect in linear AP1 before Diffusion.
+
+**Success.** Compile the requested view and fixed analysis → reuse Sensor Develop → bind cached
+analysis or record the full-scene prefix → sample the analysis at the requested pixel footprint
+→ apply Dehaze and Diffusion → run DRT → publish the successful result.
+
+**Failure.** Analysis or downstream render error → cancel the frame → discard unpublished
+analysis writes → keep any previously published analysis → rebuild on the next valid request.
+
+**Verification.** Windows Debug, RTX 3080, shared Qt, vcpkg, Slang, and ccache. Slang compilation
+and SPIR-V validation passed. The Khronos runtime validation layer was unavailable.
+
+```powershell
+& $sharedBuild -Step Build -Preset win_debug -Parallel 8 -Target VulkanDehazeTest,GpuDagRawInputTest,VulkanDrtTest,VulkanComputePipelineCacheTest
+$env:ALCEDO_VULKAN_DEVICE = 'RTX 3080'
+$dh2Tests = '^(VulkanDehazeTest|VulkanDrtTest|GpuDagRawInputTest|VulkanComputePipelineCacheTest)\.'
+ctest --test-dir build/debug -N -R $dh2Tests
+ctest --test-dir build/debug --output-on-failure --no-tests=error -R $dh2Tests
+ctest --test-dir build/debug --output-on-failure --no-tests=error -R '^VulkanDehazeTest\.'
+```
+
+| Suite | Selected | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: | ---: |
+| Vulkan Dehaze | 13 | 13 | 0 | 0 |
+| Vulkan DRT and Diffusion | 26 | 26 | 0 | 0 |
+| Graph and RAW input | 292 | 284 | 0 | 8 |
+| Vulkan kernel and pipeline cache | 15 | 15 | 0 | 0 |
+
+The eight skips require optional RAW fixtures or Film Grain lab data. The first grouped run had
+one Dehaze failure because the RAW fixture loaded pixels without the imported camera matrices.
+The fixture now uses the production metadata importer, and the targeted Dehaze rerun exited
+with code 0. The failure-path fixture uses an invalid HDR peak to reach the DRT error after
+analysis recording. SDR uses its fixed peak.
+
+- A cold detail render built analysis once. Its overlapping pixels agreed with a full render
+  within the `1e-4` relative limit. The measured maximum printed as `0.000000`.
+- A settled base frame published both analysis images for the detail patch. Strength, Diffusion,
+  crop, and output size or color changes reused the same analysis. Exposure, mask, and source
+  changes each caused a rebuild.
+- A failed cold render published neither image. A failed render with a changed source kept the
+  earlier analysis. The retry with a valid output setting replaced it only after success.
+- The Sony ARW used the full decode and imported camera profile. The first export built the
+  fixed analysis and ran Sensor Develop once. A second, smaller HDR render reused that analysis.
 
 ### DH3 — Project field and editor control
 

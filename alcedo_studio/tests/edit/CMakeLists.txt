@@ -314,7 +314,11 @@ if(ALCEDO_VULKAN_ENABLED)
     PROPERTIES LABELS "gpu;edit;runtime;vulkan;mask")
   alcedo_register_test_target(VulkanMaskTest gpu)
 
-  add_executable(VulkanDehazeTest ${ALCEDO_TEST_ROOT}/edit/runtime/vulkan_dehaze_test.cpp)
+  add_executable(VulkanDehazeTest
+    ${ALCEDO_TEST_ROOT}/edit/runtime/vulkan_dehaze_test.cpp
+    ${ALCEDO_TEST_ROOT}/edit/runtime/vulkan_dehaze_render_test.cpp)
+  target_compile_definitions(VulkanDehazeTest PRIVATE
+    ALCEDO_CI_RAW_FIXTURE_ROOT="${ALCEDO_TEST_ROOT}/resources/sample_images/ci_rawfiles")
   target_include_directories(VulkanDehazeTest PUBLIC ${ALCEDO_INCLUDE_DIR} ${ALCEDO_TEST_DIR})
   target_link_libraries(VulkanDehazeTest PRIVATE GTest::gtest_main EditRuntimeVulkanPasses)
   add_dependencies(VulkanDehazeTest AlcedoVulkanKernels)

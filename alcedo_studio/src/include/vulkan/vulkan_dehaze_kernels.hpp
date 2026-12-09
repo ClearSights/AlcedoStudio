@@ -40,6 +40,14 @@ enum class Kernel : std::size_t {
   Count,
 };
 
+/// Affine mapping into a sample grid. Zero dimensions disable the decoded-domain check.
+struct SamplingGrid {
+  float         transform[6]{};
+  std::uint32_t width  = 0;
+  std::uint32_t height = 0;
+};
+static_assert(sizeof(SamplingGrid) == 32);
+
 /// Push layouts also appear in dehaze.slang.
 struct SceneConstants {
   VkDeviceAddress source       = 0;
@@ -49,8 +57,9 @@ struct SceneConstants {
   std::uint32_t   radius_y     = 0;
   std::uint32_t   has_coverage = 0;
   std::uint32_t   normalize    = 0;
+  SamplingGrid    decoded;
 };
-static_assert(sizeof(SceneConstants) == 32);
+static_assert(sizeof(SceneConstants) == 64);
 
 struct ReductionConstants {
   std::uint32_t width    = 0;
@@ -67,8 +76,10 @@ struct ApplyConstants {
   std::uint32_t   height       = 0;
   std::uint32_t   has_coverage = 0;
   float           amount       = 0.0F;
+  SamplingGrid    analysis;
+  SamplingGrid    decoded;
 };
-static_assert(sizeof(ApplyConstants) == 32);
+static_assert(sizeof(ApplyConstants) == 96);
 
 /// Storage image descriptors in dispatch order. The scene addresses use scalar layout.
 [[nodiscard]] inline auto AllDescriptors()
@@ -97,9 +108,9 @@ static_assert(sizeof(ApplyConstants) == 32);
       descriptor("dehaze_reduce_airlight", sizeof(ReductionConstants),
                  {kReductionInput, kReductionOutput, kAtmosphere}),
       descriptor("dehaze_refine_transmission", sizeof(SceneConstants),
-                 {kScene, kCoverage, kScalarInput, kScalarOutput, kAtmosphere}),
+                 {kScene, kCoverage, kScalarInput, kReductionOutput, kAtmosphere}),
       descriptor("dehaze_apply", sizeof(ApplyConstants),
-                 {kScene, kCoverage, kScalarInput, kAtmosphere}),
+                 {kScene, kCoverage, kReductionInput, kAtmosphere}),
   }};
 }
 

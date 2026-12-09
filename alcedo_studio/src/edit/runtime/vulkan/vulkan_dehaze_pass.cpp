@@ -13,8 +13,10 @@
 #include <span>
 #include <stdexcept>
 
+#include "edit/runtime/dehaze_analysis_plan.hpp"
 #include "edit/runtime/texture_format.hpp"
 #include "edit/runtime/texture_pool.hpp"
+#include "edit/runtime/vulkan/vulkan_diffusion_filter_pass.hpp"
 #include "edit/runtime/vulkan/vulkan_kernel_dispatch.hpp"
 #include "edit/runtime/vulkan/vulkan_scene_view.hpp"
 #include "vulkan/vulkan_dehaze_kernels.hpp"
@@ -25,6 +27,7 @@ namespace {
 namespace kernels = vulkan::dehaze_kernels;
 using kernels::Kernel;
 using Texture = VulkanBackend::Texture2D;
+static_assert(kDehazeAnalysisLongEdge <= kernels::kMaxAnalysisEdge);
 
 /// Filter radius in analysis pixels. The two radii account for the reference pixel spacing.
 auto RadiusInAnalysisPixels(float reference_radius, float pixel_span) -> std::uint32_t {
@@ -33,6 +36,15 @@ auto RadiusInAnalysisPixels(float reference_radius, float pixel_span) -> std::ui
   }
   return static_cast<std::uint32_t>(
       std::clamp(std::ceil(reference_radius / pixel_span), 1.0F, 16.0F));
+}
+
+/// Pack the affine and dimensions shared by the analysis and reconstruction kernels.
+auto SamplingGrid(const Matrix3x3& transform, Extent2D extent) -> kernels::SamplingGrid {
+  kernels::SamplingGrid grid{};
+  std::copy_n(&transform.m[0], 6, grid.transform);
+  grid.width  = extent.width;
+  grid.height = extent.height;
+  return grid;
 }
 
 /// Check the active frame and map a 0.4% reference radius to the analysis image axes.
@@ -59,7 +71,8 @@ auto AnalysisConstants(const VulkanSceneView& source, const ResolvedRenderGeomet
           RadiusInAnalysisPixels(reference_radius, std::hypot(transform[0], transform[3])),
           RadiusInAnalysisPixels(reference_radius, std::hypot(transform[1], transform[4])),
           coverage != nullptr ? 1U : 0U,
-          0U};
+          0U,
+          SamplingGrid(geometry.render_to_decoded, geometry.decoded_extent)};
 }
 
 /// Record one kernel on the device's frame command context.
@@ -171,12 +184,122 @@ void BuildTransmission(VulkanRenderDevice& device, kernels::SceneConstants const
            {{kernels::kScene, &scene},
             {kernels::kCoverage, &coverage},
             {kernels::kScalarInput, &minima.Texture()},
-            {kernels::kScalarOutput, &transmission},
+            {kernels::kReductionOutput, &transmission},
             {kernels::kAtmosphere, &atmosphere}},
            constants, groups);
 }
 
+/// Borrow the R8 coverage or a dummy descriptor when only alpha and geometry are used.
+auto CoverageImage(VulkanRenderDevice& device, const Texture* coverage) -> const Texture& {
+  return coverage != nullptr ? *coverage
+                             : device.Workspace().Device().DummyStorageImage(TextureFormat::R8);
+}
+
+/// Record the analysis kernels from a linear scene into caller-owned output textures.
+void EstimateDehaze(VulkanRenderDevice& device, const VulkanSceneView& source,
+                    const kernels::SceneConstants& constants, const Texture* coverage,
+                    const Texture& transmission, const Texture& atmosphere) {
+  auto&      backend = device.Workspace().Device();
+  const auto groups =
+      WorkgroupsCovering(source.width, source.height, kernels::kGroupSize, kernels::kGroupSize);
+  BuildTransmission(device, constants, groups, *VulkanSceneImageBinding(backend, source),
+                    CoverageImage(device, coverage), atmosphere, transmission);
+}
+
+/// Apply the analysis to an output-sized linear scene on the open recording.
+auto ApplyDehaze(VulkanRenderDevice& device, const FrameSceneBinding& scene,
+                 const ResolvedRenderGeometry& geometry, const Matrix3x3& render_to_analysis,
+                 float strength, const Texture* coverage, const Texture& transmission,
+                 const Texture& atmosphere) -> FrameSceneBinding {
+  const auto source      = VulkanBindScene(device, scene);
+  const auto destination = FrameSceneBinding::WorkImage(DestinationWorkMember(scene));
+  const auto output      = VulkanBindScene(device, destination);
+  if (output.width != source.width || output.height != source.height ||
+      geometry.render_extent != Extent2D{source.width, source.height}) {
+    throw std::invalid_argument("Vulkan Dehaze: scene-work extent does not match the input");
+  }
+
+  auto&      backend = device.Workspace().Device();
+  const auto groups =
+      WorkgroupsCovering(source.width, source.height, kernels::kGroupSize, kernels::kGroupSize);
+  Dispatch(device, Kernel::Apply,
+           {{kernels::kScene, VulkanSceneImageBinding(backend, source)},
+            {kernels::kCoverage, &CoverageImage(device, coverage)},
+            {kernels::kReductionInput, &transmission},
+            {kernels::kAtmosphere, &atmosphere}},
+           kernels::ApplyConstants{
+               source.buffer, output.buffer, source.width, source.height,
+               coverage != nullptr ? 1U : 0U, strength / 100.0F,
+               SamplingGrid(render_to_analysis, {transmission.Width(), transmission.Height()}),
+               SamplingGrid(geometry.render_to_decoded, geometry.decoded_extent)},
+           groups);
+  return destination;
+}
+
+/// Analysis reads require a write from this recording or a bound published result.
+auto RequireAnalysisTexture(VulkanRenderDevice& device, const GraphValueId& id) -> const Texture& {
+  const auto* result = device.Workspace().Images().Find(id);
+  if (result == nullptr || result->Empty()) {
+    throw std::runtime_error("Vulkan Dehaze: missing whole-image analysis");
+  }
+  return result->Texture();
+}
+
 }  // namespace
+
+auto BindVulkanDehazeAnalysis(VulkanRenderDevice& device, const ExecutionPlan& plan) -> bool {
+  auto&       workspace = device.Workspace();
+  const auto  extent    = plan.dehaze.value().analysis_geometry.render_extent;
+  const auto& validity  = workspace.ResultInvalidation();
+  const auto  completed = workspace.Device().CompletedSubmission();
+  const auto  bind      = [&](const GraphValueId& id, ImageExtent size) {
+    const auto representation = validity.MakeImageRepresentation(id, size, TextureFormat::Rgba32f);
+    return workspace.Images().BindValidResult(id, validity.RequiredRevision(id), representation,
+                                              completed) != nullptr;
+  };
+  const bool transmission =
+      bind(DehazeTransmissionId(plan.drt.node_id), {extent.width, extent.height});
+  const bool atmosphere = bind(DehazeAtmosphereId(plan.drt.node_id), {1, 1});
+  return transmission && atmosphere;
+}
+
+void RecordVulkanDehazeAnalysis(VulkanRenderDevice& device, const ExecutionPlan& plan,
+                                const FrameSceneBinding& acescc) {
+  const auto& geometry      = plan.dehaze.value().analysis_geometry;
+  const auto  scene         = DecodeVulkanSceneToLinear(device, acescc);
+  const auto  source        = VulkanBindScene(device, scene);
+  const auto  constants     = AnalysisConstants(source, geometry, nullptr);
+  const auto  map_id        = DehazeTransmissionId(plan.drt.node_id);
+  const auto  atmosphere_id = DehazeAtmosphereId(plan.drt.node_id);
+  auto&       workspace     = device.Workspace();
+  const auto& transmission =
+      workspace.AcquireImageForWrite(map_id, {source.width, source.height, TextureFormat::Rgba32f})
+          .Texture();
+  const auto& atmosphere =
+      workspace.AcquireImageForWrite(atmosphere_id, {1, 1, TextureFormat::Rgba32f}).Texture();
+  EstimateDehaze(device, source, constants, nullptr, transmission, atmosphere);
+
+  const auto& validity = workspace.ResultInvalidation();
+  const auto  record   = [&](const GraphValueId& id, ImageExtent size) {
+    const auto representation = validity.MakeImageRepresentation(id, size, TextureFormat::Rgba32f);
+    workspace.Images().RecordUnpublished(id, validity.RequiredRevision(id), representation,
+                                         device.CommandContext().SubmissionId());
+  };
+  record(map_id, {source.width, source.height});
+  record(atmosphere_id, {1, 1});
+}
+
+auto ApplyVulkanDehazeAnalysis(VulkanRenderDevice& device, const ExecutionPlan& plan,
+                               const FrameSceneBinding& acescc) -> FrameSceneBinding {
+  const auto& settings   = plan.dehaze.value();
+  const auto& map        = RequireAnalysisTexture(device, DehazeTransmissionId(plan.drt.node_id));
+  const auto& atmosphere = RequireAnalysisTexture(device, DehazeAtmosphereId(plan.drt.node_id));
+  const auto  linear     = DecodeVulkanSceneToLinear(device, acescc);
+  return ApplyDehaze(
+      device, linear, plan.geometry,
+      settings.analysis_geometry.reference_to_render * plan.geometry.render_to_reference,
+      settings.strength, nullptr, map, atmosphere);
+}
 
 auto ExecuteVulkanDehaze(VulkanRenderDevice& device, const FrameSceneBinding& scene,
                          const ResolvedRenderGeometry& geometry, float strength,
@@ -187,39 +310,18 @@ auto ExecuteVulkanDehaze(VulkanRenderDevice& device, const FrameSceneBinding& sc
   if (strength == 0.0F) {
     return scene;
   }
-
   auto& workspace = device.Workspace();
   if (!workspace.IsRendering()) {
     throw std::runtime_error("Vulkan Dehaze: BeginRender has not been called");
   }
-  const auto source      = VulkanBindScene(device, scene);
-  const auto constants   = AnalysisConstants(source, geometry, coverage);
-  const auto destination = FrameSceneBinding::WorkImage(DestinationWorkMember(scene));
-  const auto output      = VulkanBindScene(device, destination);
-  if (output.width != source.width || output.height != source.height) {
-    throw std::invalid_argument("Vulkan Dehaze: scene-work extent does not match the input");
-  }
-
-  auto&       backend     = workspace.Device();
-  const auto& scene_image = *VulkanSceneImageBinding(backend, source);
-  const auto& coverage_image =
-      coverage != nullptr ? *coverage : backend.DummyStorageImage(TextureFormat::R8);
-  const auto groups =
-      WorkgroupsCovering(source.width, source.height, kernels::kGroupSize, kernels::kGroupSize);
+  const auto source     = VulkanBindScene(device, scene);
+  const auto constants  = AnalysisConstants(source, geometry, coverage);
   const auto atmosphere = workspace.Textures().Acquire({1, 1, TextureFormat::Rgba32f});
   const auto transmission =
-      workspace.Textures().Acquire({source.width, source.height, TextureFormat::R32f});
-  BuildTransmission(device, constants, groups, scene_image, coverage_image, atmosphere.Texture(),
-                    transmission.Texture());
-  Dispatch(device, Kernel::Apply,
-           {{kernels::kScene, &scene_image},
-            {kernels::kCoverage, &coverage_image},
-            {kernels::kScalarInput, &transmission.Texture()},
-            {kernels::kAtmosphere, &atmosphere.Texture()}},
-           kernels::ApplyConstants{source.buffer, output.buffer, source.width, source.height,
-                                   constants.has_coverage, strength / 100.0F},
-           groups);
-  return destination;
+      workspace.Textures().Acquire({source.width, source.height, TextureFormat::Rgba32f});
+  EstimateDehaze(device, source, constants, coverage, transmission.Texture(), atmosphere.Texture());
+  return ApplyDehaze(device, scene, geometry, Matrix3x3::Identity(), strength, coverage,
+                     transmission.Texture(), atmosphere.Texture());
 }
 
 }  // namespace alcedo

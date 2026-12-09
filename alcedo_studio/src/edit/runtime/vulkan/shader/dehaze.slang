@@ -12,6 +12,13 @@
 [[vk::binding(5, 0)]] [vk::image_format("rgba32f")] RWTexture2D<float4> reduction_output;
 [[vk::binding(6, 0)]] [vk::image_format("rgba32f")] RWTexture2D<float4> atmosphere_image;
 
+// An affine transform from this render's pixel centers to another image grid.
+struct SamplingGrid {
+  float transform[6];
+  uint width;
+  uint height;
+};
+
 struct SceneConstants {
   uint64_t source;
   uint width;
@@ -20,6 +27,7 @@ struct SceneConstants {
   uint radius_y;
   uint has_coverage;
   uint normalize;
+  SamplingGrid decoded;
 };
 
 struct ReductionConstants {
@@ -36,6 +44,8 @@ struct ApplyConstants {
   uint height;
   uint has_coverage;
   float amount;
+  SamplingGrid analysis;
+  SamplingGrid decoded;
 };
 
 static const float kMinLight = 1e-4f;
@@ -59,6 +69,24 @@ static float4 ScenePixel(uint64_t source, uint width, uint2 xy) {
 /// Zero coverage and zero alpha are outside the scene statistics.
 static bool IsValid(float4 pixel, uint2 xy, uint has_coverage) {
   return pixel.w > 0.0f && (has_coverage == 0u || coverage_image[xy] > 0.0f);
+}
+
+static float2 Transform(SamplingGrid grid, float2 xy) {
+  return float2(grid.transform[0] * xy.x + grid.transform[1] * xy.y + grid.transform[2],
+                grid.transform[3] * xy.x + grid.transform[4] * xy.y + grid.transform[5]);
+}
+
+/// A rotated, uncropped frame can include padding outside the decoded source.
+static bool InsideDecodedGrid(SamplingGrid decoded, uint2 xy) {
+  if (decoded.width == 0u) {
+    return true;
+  }
+  const float2 source = Transform(decoded, float2(xy) + 0.5f);
+  return all(source >= 0.0f) && all(source < float2(decoded.width, decoded.height));
+}
+
+static bool IsAnalysisPixel(float4 pixel, uint2 xy, SceneConstants push) {
+  return InsideDecodedGrid(push.decoded, xy) && IsValid(pixel, xy, push.has_coverage);
 }
 
 /// Positive proxies are for analysis only. Bound their range before its reductions.
@@ -106,7 +134,7 @@ void dehaze_minimum_x(uint3 id: SV_DispatchThreadID, uniform SceneConstants push
     const uint2 xy = uint2(uint(x), id.y);
     const float4 pixel = ScenePixel(push.source, push.width, xy);
     const float3 rgb = PositiveRgb(pixel.rgb);
-    if (IsValid(pixel, xy, push.has_coverage) &&
+    if (IsAnalysisPixel(pixel, xy, push) &&
         (push.normalize == 0u || !AcrossEdge(center, rgb, light))) {
       minimum = min(minimum, DarkChannel(rgb / divisor));
     }
@@ -135,7 +163,7 @@ void dehaze_minimum_y(uint3 id: SV_DispatchThreadID, uniform SceneConstants push
     const uint2 xy = uint2(id.x, uint(y));
     if (push.normalize != 0u) {
       const float4 pixel = ScenePixel(push.source, push.width, xy);
-      if (!IsValid(pixel, xy, push.has_coverage) ||
+      if (!IsAnalysisPixel(pixel, xy, push) ||
           AcrossEdge(center, PositiveRgb(pixel.rgb), light)) {
         continue;
       }
@@ -157,7 +185,7 @@ void dehaze_tile_histograms(uint3 id: SV_DispatchThreadID, uint3 tile: SV_GroupI
 
   if (id.x < push.width && id.y < push.height) {
     const float4 pixel = ScenePixel(push.source, push.width, id.xy);
-    if (IsValid(pixel, id.xy, push.has_coverage)) {
+    if (IsAnalysisPixel(pixel, id.xy, push)) {
       InterlockedAdd(dark_histogram[LogBin(scalar_input[id.xy])], 1u);
       InterlockedAdd(light_histogram[LogBin(Luminance(PositiveRgb(pixel.rgb)))], 1u);
     }
@@ -245,7 +273,7 @@ void dehaze_airlight_tiles(uint3 id: SV_DispatchThreadID, uint3 tile: SV_GroupID
   float4 candidate = float4(0.0f);
   if (id.x < push.width && id.y < push.height) {
     const float4 pixel = ScenePixel(push.source, push.width, id.xy);
-    if (IsValid(pixel, id.xy, push.has_coverage) &&
+    if (IsAnalysisPixel(pixel, id.xy, push) &&
         float(LogBin(scalar_input[id.xy])) >= thresholds.x) {
       const float3 rgb = PositiveRgb(pixel.rgb);
       // Limit the effect of isolated highlights within the top dark-channel bin.
@@ -290,8 +318,8 @@ void dehaze_refine_transmission(uint3 id: SV_DispatchThreadID, uniform SceneCons
   }
 
   const float4 center = ScenePixel(push.source, push.width, id.xy);
-  if (!IsValid(center, id.xy, push.has_coverage)) {
-    scalar_output[id.xy] = 1.0f;
+  if (!IsAnalysisPixel(center, id.xy, push)) {
+    reduction_output[id.xy] = float4(0.0f);
     return;
   }
 
@@ -307,7 +335,7 @@ void dehaze_refine_transmission(uint3 id: SV_DispatchThreadID, uniform SceneCons
     for (int x = first.x; x <= last.x; ++x) {
       const uint2 xy = uint2(uint(x), uint(y));
       const float4 pixel = ScenePixel(push.source, push.width, xy);
-      if (IsValid(pixel, xy, push.has_coverage)) {
+      if (IsAnalysisPixel(pixel, xy, push)) {
         const float2 offset = float2(int2(x, y) - int2(id.xy)) / float2(radius);
         const float difference = (Luminance(PositiveRgb(pixel.rgb)) - center_light) / range_sigma;
         const float weight = exp(-0.5f * (dot(offset, offset) + difference * difference));
@@ -316,7 +344,7 @@ void dehaze_refine_transmission(uint3 id: SV_DispatchThreadID, uniform SceneCons
       }
     }
   }
-  scalar_output[id.xy] = saturate(weighted / weights);
+  reduction_output[id.xy] = float4(saturate(weighted / weights), center_light, 1.0f, 0.0f);
 }
 
 /// Reduce the correction for bright neutral subjects and regions close to atmospheric light.
@@ -336,6 +364,33 @@ static float RemovalConfidence(float3 color, float3 atmosphere, float transmissi
   return (1.0f - 0.96f * protected_light) * (1.0f - 0.65f * near_atmosphere);
 }
 
+/// Reconstruct transmission on any render grid. Compare the four taps' guide
+/// luminance with the full-resolution scene pixel to avoid crossing strong edges.
+static float SampleTransmission(ApplyConstants push, uint2 xy, float scene_light,
+                                float atmospheric_light) {
+  const float2 p = Transform(push.analysis, float2(xy) + 0.5f) - 0.5f;
+  const int2 low = int2(floor(p));
+  const float2 fraction = frac(p);
+  const int2 limit = int2(push.analysis.width, push.analysis.height) - 1;
+  const float sigma = max(0.05f * atmospheric_light, kMinLight);
+  float sum = 0.0f;
+  float weights = 0.0f;
+  for (int y = 0; y < 2; ++y) {
+    for (int x = 0; x < 2; ++x) {
+      const uint2 tap = uint2(clamp(low + int2(x, y), int2(0), limit));
+      const float3 value = reduction_input[tap].xyz;
+      const float2 bilinear = lerp(1.0f - fraction, fraction, float2(x, y));
+      const float distance = (value.y - scene_light) / sigma;
+      const float weight = bilinear.x * bilinear.y * value.z *
+                           exp(-min(0.5f * distance * distance, 20.0f));
+      sum += weight * value.x;
+      weights += weight;
+    }
+  }
+  // Padding contributes zero haze. At the boundary, an empty footprint has full transmission.
+  return weights > 0.0f ? saturate(sum / weights) : 1.0f;
+}
+
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void dehaze_apply(uint3 id: SV_DispatchThreadID, uniform ApplyConstants push) {
@@ -344,11 +399,13 @@ void dehaze_apply(uint3 id: SV_DispatchThreadID, uniform ApplyConstants push) {
   }
 
   float4 pixel = ScenePixel(push.source, push.width, id.xy);
-  if (IsValid(pixel, id.xy, push.has_coverage)) {
+  if (InsideDecodedGrid(push.decoded, id.xy) && IsValid(pixel, id.xy, push.has_coverage)) {
     const float4 atmosphere = atmosphere_image[uint2(0, 0)];
-    const float transmission = scalar_input[id.xy];
+    const float3 positive = PositiveRgb(pixel.rgb);
+    const float transmission =
+        SampleTransmission(push, id.xy, Luminance(positive), Luminance(atmosphere.rgb));
     if (push.amount > 0.0f) {
-      const float confidence = RemovalConfidence(PositiveRgb(pixel.rgb), atmosphere.rgb,
+      const float confidence = RemovalConfidence(positive, atmosphere.rgb,
                                                   transmission);
       const float removed = min(0.8f, push.amount * confidence * (1.0f - transmission));
       const float scale = removed / (1.0f - removed);
