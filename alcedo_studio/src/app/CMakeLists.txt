@@ -418,6 +418,7 @@ def_library(ProjectService
         "${ALCEDO_APP_ROOT}/project_package_service.cpp"
         "${ALCEDO_APP_ROOT}/project_package_writer.cpp"
         "${ALCEDO_APP_ROOT}/project_recovery_store.cpp"
+        "${ALCEDO_APP_ROOT}/project_editor_recovery.cpp"
         "${ALCEDO_APP_ROOT}/project_library_mutations.cpp"
         "${ALCEDO_APP_ROOT}/project_recovery_open.cpp"
         "${ALCEDO_SRC_ROOT}/ui/alcedo_main/album_backend/path_utils.cpp"
@@ -429,6 +430,7 @@ def_library(ProjectService
         Qt6::Core
         Qt6::Gui
         opencv_core
+        PipelineHistoryApplier
 )
 if(WIN32)
     # Restart Manager names the processes that hold a runtime workspace file open

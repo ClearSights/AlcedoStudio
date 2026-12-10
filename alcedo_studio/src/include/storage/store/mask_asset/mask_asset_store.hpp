@@ -52,6 +52,9 @@ class MaskAssetStore {
    */
   auto Read(const MaskAssetKey& key) -> MaskAsset;
 
+  /// Check whether a content-addressed asset already belongs to the database.
+  auto Contains(const MaskAssetKey& key) -> bool;
+
   /// Every stored key in ascending order.
   auto ListKeys() -> std::vector<MaskAssetKey>;
 

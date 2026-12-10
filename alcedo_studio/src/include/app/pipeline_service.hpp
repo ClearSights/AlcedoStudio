@@ -17,6 +17,7 @@
 #include "app/committed_snapshot_cache.hpp"
 #include "app/pipeline_root_state.hpp"
 #include "app/project_mask_asset_reader.hpp"
+#include "app/project_recovery_store.hpp"
 #include "decoders/processor/raw_color_context.hpp"
 #include "edit/graph/pipeline_document.hpp"
 #include "edit/graph/pipeline_graph_snapshot.hpp"
@@ -122,6 +123,7 @@ struct EditorHistoryLease {
 class PipelineMgmtService final {
  private:
   std::shared_ptr<Storage>            storage_;
+  std::shared_ptr<ProjectRecoveryStore> recovery_;
 
   /// Guards editor_leases_ and editor_pipeline_history_rebuild_count_.
   std::mutex                          lock_;
@@ -164,8 +166,10 @@ class PipelineMgmtService final {
   explicit PipelineMgmtService(
       std::shared_ptr<Storage>     storage_service,
       AcceleratorBackendPreference accelerator_preference      = AcceleratorBackendPreference::TestDefault,
-      std::shared_ptr<const LutResourceResolver> lut_resources = nullptr)
+      std::shared_ptr<const LutResourceResolver> lut_resources = nullptr,
+      std::shared_ptr<ProjectRecoveryStore> recovery = {})
       : storage_(storage_service),
+        recovery_(std::move(recovery)),
         accelerator_preference_(accelerator_preference),
         lut_resources_(lut_resources ? std::move(lut_resources) : DefaultLutResourceResolver()),
         mask_assets_(std::make_shared<const ProjectMaskAssetReader>(storage_service)),

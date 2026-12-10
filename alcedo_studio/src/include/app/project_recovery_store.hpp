@@ -28,6 +28,8 @@ struct ProjectRatingRecoveryRecord {
 enum class ProjectRecoveryOperation : uint8_t {
   kRating = 1,
   kLibrary = 2,
+  kEditorCheckpoint = 3,
+  kMaskAsset = 4,
 };
 
 struct ProjectRecoveryRecord {
@@ -94,6 +96,8 @@ class ProjectRecoveryStore {
   void AdoptVerifiedPublication(std::optional<uint64_t> checksum);
   [[nodiscard]] auto project_uuid() const -> const std::string& { return entry_.project_uuid; }
   [[nodiscard]] auto journal_path() const -> std::filesystem::path;
+  [[nodiscard]] auto editor_journal_directory() const -> std::filesystem::path;
+  [[nodiscard]] bool HasEditorJournalRecords() const;
 
   /// Run the storage owner operation, then append and flush its validated recovery record.
   /// Every later mutation and capture fails until a failed append is retried successfully.

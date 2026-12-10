@@ -1,7 +1,7 @@
 # Background saves for project packages
 
 - Date: 2026-12-08
-- Status: PS1, PS2, and PS3 complete. PS4a through PS5 are planned.
+- Status: PS1, PS2, PS3, and PS4a complete. PS4b and PS5 are planned.
 - Source audit: upstream main, `9430e63ae0bd2cc62b881ba82af2e81d42321ddb`
 
 ## Decisions
@@ -232,7 +232,7 @@ package that covers the full journal and has no pending editor records permits c
 | PS1 | One package writer and immediate lifecycle saves | Existing package and storage owners | 750–1,200 | Complete |
 | PS2 | Local base, journal, and recovery publication | PS1 and editor recovery | 1,200–1,850 | Complete |
 | PS3 | Replay for Library mutations | PS2 | 1,050–1,650 | Complete |
-| PS4a | Replay for editor history and assets | PS2–PS3 | 700–1,200 | Planned |
+| PS4a | Replay for editor history and assets | PS2–PS3 | 700–1,200 | Complete |
 | PS4b | Replay for import, mounts, and semantic data | PS2–PS3 | 1,000–1,650 | Planned |
 | PS5 | Activate bounded autosave and migrate package callers | PS1–PS4b | 1,000–1,700 | Planned |
 
@@ -450,6 +450,39 @@ Verify `ReplayedCheckpointKeepsVersionHeadsAndMaskAssets` and
 and `AlbumBackendProjectTest`. Finish when both a truncated and retained editor journal
 recover the same history after package publication.
 
+#### PS4a completion record (2026-12-09)
+
+**Status:** Complete on `design/project-package-saves` after `402054903`.
+
+- Editor checkpoint → `EditorMiniGitMaterializer` → persist the existing immutable
+  materialization and append its recovery record under the project capture lock. The editor
+  owner can then consume the captured sequence range. A failed append leaves the editor
+  journal available and blocks package capture until the same append succeeds.
+- Version changes and history writes outside the editor → `PipelineMgmtService` → persist
+  Version refs, checkpoint labels, and new commit objects in one recovery record. Mask
+  insertion journals compressed pixels only when the asset key is absent from the project.
+- Project open → select the verified package offset → apply package records → align the
+  session's editor records against stored history → apply a missing suffix through the
+  existing history applier. The loader makes that suffix durable before consuming it.
+  Recover as Copy reads the original editor records until the new package activates.
+
+The project record uses the existing commit, Version ref, and edit-state serializers. It
+keeps editor journals alongside their session record. Normal saves let the live
+journal owner drop the captured sequence range, so later records stay available.
+
+Windows Release verification used the worktree's shared dependency preset.
+
+~~~powershell
+cmd /c scripts\msvc_env.cmd --build --preset win_release_shared --target EditorMiniGitMaterializerTest AlbumBackendProjectTest ProjectPackageBackendTest --parallel 4
+ctest --test-dir build/release -R '(ReplayedCheckpointKeepsVersionHeadsAndMaskAssets|CheckpointReplayConsumesTheMatchingEditorJournalPrefix|FailedProjectAppendPreservesEditorJournal)$' --output-on-failure
+ctest --test-dir build/release -R '^(EditorMiniGitMaterializerTest|AlbumBackendProjectTest|ProjectPackageBackendTest)\.' --output-on-failure
+~~~
+
+The build and both runs exited with code 0. All three focused tests passed. The project-open
+test checked a retained and an already-consumed editor prefix against the same two-commit
+history. The three affected suites reported 78 passes, three optional external package
+fixture skips, and zero failures. The automated controller tests ran offscreen.
+
 ### PS4b — Import, mount, and semantic replay
 
 1. Record committed import and mount batches. Preserve allocated IDs and captured metadata.
@@ -534,4 +567,4 @@ operation is missing, revise the phase before implementation proceeds.
 
 For each phase, record the date, branch and revision, changed owners, success and failure call
 chains, commands and exit codes, test totals, manual verification, and performance evidence.
-PS4a, PS4b, and PS5 await implementation evidence.
+PS4b and PS5 await implementation evidence.

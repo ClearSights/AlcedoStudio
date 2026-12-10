@@ -152,6 +152,12 @@ auto MaskAssetStore::Read(const MaskAssetKey& key) -> MaskAsset {
   return asset;
 }
 
+auto MaskAssetStore::Contains(const MaskAssetKey& key) -> bool {
+  return duckorm::query_one<MaskAssetKeyRow>(
+      conn_, {"SELECT asset_key FROM MaskAsset WHERE asset_key = ?;",
+              {std::string(key.Value())}}).has_value();
+}
+
 auto MaskAssetStore::ListKeys() -> std::vector<MaskAssetKey> {
   auto rows = duckorm::query<MaskAssetKeyRow>(conn_, duckorm::SqlFragment{kListKeysSql, {}});
   std::vector<MaskAssetKey> keys;

@@ -31,17 +31,20 @@ auto EditorSessionCheckpointStore::MakeMaterializer()
     -> std::unique_ptr<alcedo::EditorMiniGitMaterializer> {
   std::function<std::shared_ptr<alcedo::Storage>()>        storage_service;
   std::shared_ptr<alcedo::EditorSaveCheckpointCoordinator> save_coordinator;
+  std::function<std::shared_ptr<alcedo::ProjectRecoveryStore>()> recovery_service;
   {
     std::scoped_lock lock(mutex_);
     storage_service  = services_.storage_service;
     save_coordinator = services_.save_coordinator;
+    recovery_service = services_.recovery_service;
   }
   if (!storage_service || !save_coordinator) return nullptr;
   auto storage = storage_service();
   if (!storage) return nullptr;
   try {
-    return std::make_unique<alcedo::EditorMiniGitMaterializer>(std::move(storage),
-                                                               std::move(save_coordinator));
+    return std::make_unique<alcedo::EditorMiniGitMaterializer>(
+        std::move(storage), std::move(save_coordinator),
+        recovery_service ? recovery_service() : nullptr);
   } catch (...) {
     return nullptr;
   }

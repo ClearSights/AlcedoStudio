@@ -33,12 +33,17 @@
 #include <duckdb.h>
 #include <json.hpp>
 
+#include "app/editor_mini_git_materializer.hpp"
+#include "app/editor_save_checkpoint_coordinator.hpp"
 #include "app/model_asset_catalog.hpp"
+#include "app/pipeline_history_applier.hpp"
 #include "app/pipeline_service.hpp"
 #include "app/project_package_backend.hpp"
 #include "app/project_package_writer.hpp"
 #include "app/project_recovery_open.hpp"
 #include "app/project_service.hpp"
+#include "edit/history/pipeline_document_checkpoint.hpp"
+#include "storage/store/storage_session.hpp"
 #include "sleeve/storage.hpp"
 #include "ui/alcedo_main/album_backend/album_thumbnail_model.hpp"
 #include "ui/alcedo_main/album_backend/model_download_controller.hpp"
@@ -966,6 +971,104 @@ TEST_F(WelcomePreviewTests, RecoverAsCopyLeavesOriginalPackageIntact) {
   EXPECT_EQ(project->handler().project()->GetStorage()->GetImageStore()
                  .GetImageById(populated->image_id_)->exif_display_.rating_, 5);
   EXPECT_EQ(ReadFileBytes(package), saved_bytes);
+}
+
+TEST_F(WelcomePreviewTests, CheckpointReplayConsumesTheMatchingEditorJournalPrefix) {
+  ScopedRecentProjectSettings settings(temp_dir_);
+  for (const auto consume_editor_prefix : {false, true}) {
+    SCOPED_TRACE(consume_editor_prefix);
+    const auto test_dir = temp_dir_ / (consume_editor_prefix ? "cleared" : "retained");
+    std::filesystem::create_directory(test_dir);
+    const auto fixture = CreatePopulatedPackedProject(test_dir);
+    ASSERT_TRUE(fixture);
+    const auto file = fixture->file_id_;
+    const auto workspace = test_dir / "edit";
+    std::filesystem::create_directory(workspace);
+    std::filesystem::path journal_path;
+    head_commit_hash_t last_head;
+    {
+      auto opened = OpenProjectWithRecovery(ProjectRecoveryStore::DefaultRoot(), fixture->packed_path_,
+                                            workspace, QStringLiteral("edit"));
+      ASSERT_TRUE(opened.project);
+      auto storage = opened.project->GetStorage();
+      auto recovery = opened.project->GetRecoveryStore();
+      const auto directory = recovery->editor_journal_directory();
+      std::filesystem::create_directories(directory);
+      journal_path = directory / ("image-" + std::to_string(file) + ".mini-git.wal");
+      auto graph = storage->OpenSession().CommitGraph().LoadGraph(file);
+      ASSERT_TRUE(graph);
+      auto shared_graph = std::make_shared<CommitGraph>(std::move(*graph));
+      auto journal = std::make_shared<MiniGitJournal>(journal_path);
+      MiniGitWorkingHistory history(shared_graph, journal);
+      const auto mix = [](float before, float after) {
+        const SetNodeMixChange change{NodeId{"grade.primary"}, before, after};
+        return PipelineEditBatch::Make(PipelineEditOperationKind::SetNodeMix, {change},
+                                       "history.operation.set_node_mix");
+      };
+      ASSERT_TRUE(history.AppendEdit(mix(1.0f, 0.5f)).committed);
+
+      const auto root_bytes = storage->OpenSession().CommitGraph().GetRootSerializedPipelineState(
+          file, shared_graph->GetRootId());
+      ASSERT_TRUE(root_bytes);
+      auto root = DecodePipelineRootState(*root_bytes);
+      std::string error;
+      ASSERT_TRUE(ApplyPipelineEditBatch(root.document, mix(1.0f, 0.5f),
+                                        PipelineEditApplyDirection::Forward, &error)) << error;
+      const auto first_head = shared_graph->GetActiveVersionRef().head_commit_hash;
+      const auto chain = shared_graph->ChainHashForHead(first_head);
+      const auto snapshot = journal->Snapshot();
+      EditorMiniGitSaveCapture capture{
+          .element_id = file,
+          .version_id = shared_graph->GetActiveVersionId(),
+          .root_id = shared_graph->GetRootId(),
+          .working_head = first_head,
+          .transaction_chain_hash = chain,
+          .materialization = shared_graph->CaptureMaterializationWithSerializedPipelineState(
+              EncodePipelineDocumentCheckpoint(shared_graph->GetRootId(), first_head, chain,
+                                               root.document)),
+          .journal_records = snapshot.records,
+          .journal_path = journal_path,
+          .first_journal_sequence = snapshot.first_sequence,
+          .last_journal_sequence = snapshot.last_sequence,
+      };
+      auto coordinator = std::make_shared<EditorSaveCheckpointCoordinator>();
+      EditorMiniGitMaterializer checkpoint(storage, coordinator, recovery);
+      {
+        auto lock = coordinator->AcquireBlocking(file);
+        ASSERT_TRUE(lock.owns_lock());
+        const auto result = checkpoint.Materialize(capture, &error);
+        ASSERT_TRUE(result.materialized) << error << result.error;
+        if (consume_editor_prefix) {
+          ASSERT_TRUE(journal->TruncateThroughSequence(*capture.last_journal_sequence, &error))
+              << error;
+        } else {
+          // Termination can leave the editor journal after the checkpoint record is durable.
+          EXPECT_GT(std::filesystem::file_size(journal_path), 0u);
+        }
+      }
+      {
+        ProjectPackageWriter writer(opened.project, opened.project->GetMetaPath(), fixture->packed_path_,
+                                    std::make_shared<std::mutex>());
+        ASSERT_TRUE(writer.SaveAndWait(ProjectPackageWriter::Publication::kReplace).succeeded());
+      }
+      ASSERT_TRUE(history.AppendEdit(mix(0.5f, 0.25f)).committed);
+      last_head = shared_graph->GetActiveVersionRef().head_commit_hash;
+      ASSERT_EQ(journal->Snapshot().records.size(), consume_editor_prefix ? 1u : 2u);
+    }
+
+    ApplicationModuleHost host;
+    ASSERT_TRUE(LoadPackedProject(host, fixture->packed_path_));
+    auto storage = host.project()->handler().project()->GetStorage();
+    const auto graph = storage->OpenSession().CommitGraph().LoadGraph(file);
+    ASSERT_TRUE(graph);
+    EXPECT_EQ(graph->CommitCount(), 2u);
+    EXPECT_EQ(graph->GetActiveVersionRef().head_commit_hash, last_head);
+    const auto& persisted = graph->GetImageEditState().serialized_pipeline_state;
+    ASSERT_TRUE(persisted);
+    EXPECT_FLOAT_EQ(DecodePipelineDocumentCheckpoint(*persisted).document.PrimaryGrade()->Mix(),
+                    0.25f);
+    EXPECT_EQ(std::filesystem::file_size(journal_path), 0u);
+  }
 }
 
 TEST_F(WelcomePreviewTests, PreviewCloseLeavesPackageBytesUnchanged) {

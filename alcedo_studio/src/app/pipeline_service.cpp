@@ -3,6 +3,8 @@
 
 #include "app/pipeline_service.hpp"
 
+#include "app/project_editor_recovery.hpp"
+
 #include <cstddef>
 #include <exception>
 #include <filesystem>
@@ -286,7 +288,7 @@ auto PipelineMgmtService::PersistHistoryWrites(std::span<PreparedHistoryWrite> w
   }
 
   std::vector<std::size_t> written;
-  try {
+  const auto persist = [&]() -> std::optional<ProjectRecoveryRecord> {
     auto       session       = storage_->OpenSession();
     auto&      graph_service = session.CommitGraph();
     const auto stored_labels = graph_service.ListMaterializedHistoryLabels(pending_ids);
@@ -303,7 +305,17 @@ auto PipelineMgmtService::PersistHistoryWrites(std::span<PreparedHistoryWrite> w
       materializations.push_back(&writes[index].materialization);
       written.push_back(index);
     }
+    auto record = recovery_ ? EncodeEditorCheckpoints(graph_service, materializations)
+                            : std::nullopt;
     graph_service.MaterializeAll(materializations);
+    return record;
+  };
+  try {
+    if (recovery_) {
+      recovery_->CommitGenerated(persist);
+    } else {
+      (void)persist();
+    }
   } catch (const std::exception& e) {
     // The transaction wrote nothing, so every image that was still to be written failed.
     for (const auto index : pending) {
@@ -448,7 +460,7 @@ auto PipelineMgmtService::PersistEditorHistory(CommitGraph&            graph,
     const auto materialization =
         graph.CaptureMaterializationWithSerializedPipelineState(EncodePipelineDocumentCheckpoint(
             graph.GetRootId(), head, graph.ChainHashForHead(head), document));
-    {
+    const auto persist = [&]() -> std::optional<ProjectRecoveryRecord> {
       auto             session       = storage_->OpenSession();
       auto&            graph_service = session.CommitGraph();
       const auto       stored_state  = graph_service.GetMaterializedHistoryLabel(id);
@@ -457,7 +469,15 @@ auto PipelineMgmtService::PersistEditorHistory(CommitGraph&            graph,
         throw std::runtime_error(
             "PipelineMgmtService: persisted history changed before editor history persistence");
       }
+      const CommitGraphMaterialization* writes[] = {&materialization};
+      auto record = recovery_ ? EncodeEditorCheckpoints(graph_service, writes) : std::nullopt;
       graph_service.Materialize(materialization);
+      return record;
+    };
+    if (recovery_) {
+      recovery_->CommitGenerated(persist);
+    } else {
+      (void)persist();
     }
     graph.ApplyMaterializedState(materialization.image_state);
     return true;
@@ -475,8 +495,7 @@ auto PipelineMgmtService::CollectUnreachableEditCommits() -> std::size_t {
 }
 
 void PipelineMgmtService::PutMaskAsset(const MaskAsset& asset) {
-  auto session = storage_->OpenSession();
-  (void)session.MaskAssets().Put(asset);
+  CommitEditorMaskAsset(*storage_, recovery_.get(), asset);
 }
 
 auto PipelineMgmtService::ReadMaskAsset(const MaskAssetKey& key) -> MaskAsset {

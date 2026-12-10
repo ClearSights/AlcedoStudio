@@ -5,14 +5,25 @@
 
 #include <gtest/gtest.h>
 
+#include <QDir>
+#include <QTemporaryDir>
 #include <filesystem>
+#include <set>
 #include <fstream>
 #include <stdexcept>
 #include <string>
 
 #include <json.hpp>
 
+#include "app/pipeline_history_applier.hpp"
+#include "app/project_editor_recovery.hpp"
+#include "app/project_package_writer.hpp"
+#include "app/project_recovery_open.hpp"
+#include "edit/graph/grade_owned_mask_support.hpp"
 #include "edit/history/mini_git_working_history.hpp"
+#include "edit/history/pipeline_document_checkpoint.hpp"
+#include "edit/mask/ai_mask_asset_references.hpp"
+#include "storage/store/storage_session.hpp"
 #include "storage/store/edit_history/commit_graph_store.hpp"
 #include "support/editor_mini_git_project_fixture.hpp"
 #include "../../support/storage_test_access.hpp"
@@ -27,6 +38,126 @@ class EditorMiniGitMaterializerTest : public ::testing::Test {
 
   test::EditorMiniGitProjectFixture project_;
 };
+
+TEST_F(EditorMiniGitMaterializerTest, ReplayedCheckpointKeepsVersionHeadsAndMaskAssets) {
+  const auto element = test::EditorMiniGitProjectFixture::kElementA;
+  QTemporaryDir recovery_dir(QDir::tempPath() + QStringLiteral("/er-XXXXXX"));
+  ASSERT_TRUE(recovery_dir.isValid());
+  const auto root = std::filesystem::path(recovery_dir.path().toStdWString());
+  const auto package = project_.root_dir() / "base.alcd";
+  auto live = std::shared_ptr<ProjectService>(project_.storage(), &project_.project());
+  {
+    ProjectPackageWriter writer(live, live->GetMetaPath(), package, std::make_shared<std::mutex>());
+    ASSERT_TRUE(writer.SaveAndWait(ProjectPackageWriter::Publication::kReplace).succeeded());
+  }
+  const auto staged = root / "staged.alcd";
+  ASSERT_TRUE(std::filesystem::copy_file(package, staged));
+  uint64_t checksum = 0;
+  ASSERT_TRUE(project_pack::VerifyPackedProject(staged, &checksum, nullptr));
+
+  MaskAsset asset;
+  asset.descriptor = {{2, 2}, {0.0f, 0.0f, 1.0f, 1.0f}};
+  asset.pixels = {0, 64, 128, 255};
+  asset.key = MakeMaskAssetKey(asset.descriptor, asset.pixels);
+  head_commit_hash_t masked_head;
+  head_commit_hash_t branch_head;
+  version_ref_id_t branch;
+  {
+    auto recovery = ProjectRecoveryStore::Create(root, package, live->GetProjectUUID(), staged,
+                                                 checksum);
+    CommitEditorMaskAsset(*project_.storage(), recovery.get(), asset);
+    CommitEditorMaskAsset(*project_.storage(), recovery.get(), asset);
+    ASSERT_TRUE(project_.AppendExposureEdit(element, 0.0f, 1.25f));
+    auto graph = project_.graph(element);
+    branch = graph->CreateVersionRefAtActiveHead("Unmasked");
+    branch_head = graph->GetVersionRef(branch).head_commit_hash;
+    auto source = grade_mask_test::MakeAiSegmentationSource(std::string(asset.key.Value()));
+    source.descriptor = asset.descriptor;
+    source.analysis_extent = asset.descriptor.extent;
+    const auto mask =
+        grade_mask_test::MakeAiSegmentationMask(MaskId{"mask.recovery"}, std::move(source));
+    AddMaskChange change;
+    change.node_id = NodeId{"grade.primary"};
+    change.mask_id = MaskId{"mask.recovery"};
+    change.mask = MaskModelToJson(mask);
+    const auto batch = PipelineEditBatch::Make(PipelineEditOperationKind::AddMask, {change},
+                                               "history.operation.add_mask");
+    ASSERT_TRUE(project_.working_history(element).AppendEdit(batch).committed);
+    auto capture = project_.CaptureWorkingState(element, 1.25f);
+    auto& state = capture.materialization.image_state;
+    auto checkpoint = DecodePipelineDocumentCheckpoint(*state.serialized_pipeline_state);
+    std::string error;
+    ASSERT_TRUE(ApplyPipelineEditBatch(checkpoint.document, batch,
+                                      PipelineEditApplyDirection::Forward, &error)) << error;
+    state.serialized_pipeline_state = EncodePipelineDocumentCheckpoint(
+        capture.root_id, capture.working_head, capture.transaction_chain_hash, checkpoint.document);
+    masked_head = capture.working_head;
+    auto coordinator = std::make_shared<EditorSaveCheckpointCoordinator>();
+    EditorMiniGitMaterializer writer(project_.storage(), coordinator, recovery);
+    auto lock = coordinator->AcquireBlocking(element);
+    ASSERT_TRUE(lock.owns_lock());
+    const auto result = writer.Materialize(capture, &error);
+    ASSERT_TRUE(result.materialized) << error << result.error;
+    ASSERT_TRUE(project_.journal(element).TruncateThroughSequence(*capture.last_journal_sequence,
+                                                                 &error)) << error;
+    EXPECT_EQ(std::filesystem::file_size(capture.journal_path), 0u);
+    int asset_records = 0;
+    recovery->ReplayRecords(0, [&](const ProjectRecoveryRecord& record) {
+      asset_records += record.operation == ProjectRecoveryOperation::kMaskAsset ? 1 : 0;
+    });
+    EXPECT_EQ(asset_records, 1);
+  }
+
+  const auto workspace = project_.root_dir() / "restored";
+  std::filesystem::create_directory(workspace);
+  const auto restored = OpenProjectWithRecovery(root, package, workspace, QStringLiteral("restored"));
+  ASSERT_TRUE(restored.project);
+  auto session = restored.project->GetStorage()->OpenSession();
+  const auto graph = session.CommitGraph().LoadGraph(element);
+  ASSERT_TRUE(graph);
+  EXPECT_EQ(graph->CommitCount(), 2u);
+  EXPECT_EQ(graph->GetVersionRef(branch).head_commit_hash, branch_head);
+  EXPECT_EQ(graph->GetActiveVersionRef().head_commit_hash, masked_head);
+  std::set<MaskAssetKey> references;
+  CollectAiMaskAssetKeys(*graph->GetImageEditState().serialized_pipeline_state, references);
+  EXPECT_EQ(references, (std::set<MaskAssetKey>{asset.key}));
+  EXPECT_EQ(session.MaskAssets().Read(asset.key).pixels, asset.pixels);
+}
+
+TEST_F(EditorMiniGitMaterializerTest, FailedProjectAppendPreservesEditorJournal) {
+  QTemporaryDir recovery_dir(QDir::tempPath() + QStringLiteral("/er-XXXXXX"));
+  ASSERT_TRUE(recovery_dir.isValid());
+  const auto root = std::filesystem::path(recovery_dir.path().toStdWString());
+  auto recovery = ProjectRecoveryStore::Create(root, project_.root_dir() / "project.alcd",
+                                               project_.project().GetProjectUUID());
+  const auto journal = recovery->journal_path();
+  ASSERT_TRUE(std::filesystem::remove(journal));
+  ASSERT_TRUE(std::filesystem::create_directory(journal));
+  const auto element = test::EditorMiniGitProjectFixture::kElementA;
+  ASSERT_TRUE(project_.AppendExposureEdit(element, 0.0f, 1.25f));
+  const auto capture = project_.CaptureWorkingState(element, 1.25f);
+  const auto editor_bytes = std::filesystem::file_size(capture.journal_path);
+
+  auto coordinator = std::make_shared<EditorSaveCheckpointCoordinator>();
+  EditorMiniGitMaterializer writer(project_.storage(), coordinator, recovery);
+  auto lock = coordinator->AcquireBlocking(element);
+  ASSERT_TRUE(lock.owns_lock());
+  std::string error;
+  const auto failed = writer.Materialize(capture, &error);
+  ASSERT_TRUE(failed.database_committed) << error;
+  EXPECT_FALSE(failed.materialized);
+  EXPECT_EQ(std::filesystem::file_size(capture.journal_path), editor_bytes);
+  EXPECT_THROW((void)recovery->Capture([] {}), std::runtime_error);
+
+  ASSERT_TRUE(std::filesystem::remove(journal));
+  std::ofstream(journal, std::ios::binary).close();
+  error.clear();
+  ASSERT_TRUE(writer.Materialize(capture, &error).materialized) << error;
+  ASSERT_TRUE(project_.journal(element).TruncateThroughSequence(*capture.last_journal_sequence,
+                                                               &error)) << error;
+  EXPECT_EQ(std::filesystem::file_size(capture.journal_path), 0u);
+  EXPECT_EQ(project_.CountStoredCommits(element), 1u);
+}
 
 /// Verifies that saving an empty journal does not move the Version head, and
 /// the durable state (chain hash, serialized pipeline state) survives a project

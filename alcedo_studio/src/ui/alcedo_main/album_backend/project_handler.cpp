@@ -33,12 +33,8 @@ void RetireProjectRecovery(ProjectService& project, bool discard = false) {
   if (!recovery) {
     return;
   }
-  // The editor keeps its journal with the current owner until editor replay is connected.
-  const auto journal = project.GetDBPath().parent_path() / "editor-journal";
   try {
-    if (discard || !std::filesystem::exists(journal) || std::filesystem::is_empty(journal)) {
-      recovery->Retire(discard);
-    }
+    recovery->Retire(discard);
   } catch (const std::exception& error) {
     qCWarning(alcedo::diag::appLog) << error.what();
   }
@@ -210,7 +206,8 @@ bool ProjectHandler::StartProjectLoad(
         }
       }
       result->pipeline_             = std::make_shared<PipelineMgmtService>(
-          result->project_->GetStorage(), accelerator_preference, lut_resources);
+          result->project_->GetStorage(), accelerator_preference, lut_resources,
+          result->project_->GetRecoveryStore());
       qCInfo(alcedo::diag::appLog, "pipeline.accelerator backend=%s source=active-editor-backend",
              AcceleratorBackendPreferenceToString(accelerator_preference).data());
       result->thumbnail_ = std::make_shared<ThumbnailService>(
@@ -450,6 +447,9 @@ bool ProjectHandler::PersistCurrentProjectState() {
 }
 
 auto ProjectHandler::editor_journal_directory() const -> std::filesystem::path {
+  if (project_ && project_->GetRecoveryStore()) {
+    return project_->GetRecoveryStore()->editor_journal_directory();
+  }
   auto root = db_path_.parent_path();
   if (root.empty()) {
     root = project_workspace_dir_;

@@ -83,6 +83,15 @@ auto BasePath(const std::filesystem::path& root, uint64_t checksum) -> std::file
   return root / "bases" / (project_pack::FormatChecksum(checksum) + ".alcd");
 }
 
+bool HasEditorRecords(const std::filesystem::path& path) {
+  if (!std::filesystem::exists(path)) {
+    return false;
+  }
+  return std::ranges::any_of(std::filesystem::directory_iterator(path), [](const auto& entry) {
+    return entry.is_regular_file() && entry.file_size() != 0;
+  });
+}
+
 auto LockRegistry(const std::filesystem::path& root) -> std::unique_ptr<QLockFile> {
   auto lock = std::make_unique<QLockFile>(PathText(root / "registry.lock"));
   if (!lock->tryLock(10000)) {
@@ -186,6 +195,8 @@ auto ReadJournal(const std::filesystem::path& path, uint64_t offset,
         (void)ProjectRecoveryStore::DecodeRating(payload);
         break;
       case ProjectRecoveryOperation::kLibrary:
+      case ProjectRecoveryOperation::kEditorCheckpoint:
+      case ProjectRecoveryOperation::kMaskAsset:
         break;
       default:
         throw std::runtime_error("Unknown project recovery operation");
@@ -280,7 +291,8 @@ auto ProjectRecoveryStore::Discover(const std::filesystem::path& root,
     }
     auto entry = ReadEntry(dir.path());
     if (SamePath(entry.package_path, wanted) &&
-        std::filesystem::file_size(entry.directory / "edits.journal") > 0) {
+        (std::filesystem::file_size(entry.directory / "edits.journal") > 0 ||
+         HasEditorRecords(entry.directory / "editor-journal"))) {
       entries.push_back(std::move(entry));
     }
   }
@@ -338,6 +350,14 @@ void ProjectRecoveryStore::AdoptVerifiedPublication(std::optional<uint64_t> chec
 
 auto ProjectRecoveryStore::journal_path() const -> std::filesystem::path {
   return entry_.directory / "edits.journal";
+}
+
+auto ProjectRecoveryStore::editor_journal_directory() const -> std::filesystem::path {
+  return entry_.directory / "editor-journal";
+}
+
+bool ProjectRecoveryStore::HasEditorJournalRecords() const {
+  return HasEditorRecords(editor_journal_directory());
 }
 
 void ProjectRecoveryStore::RequireReady() const {
@@ -478,7 +498,7 @@ void ProjectRecoveryStore::ReplayRecords(uint64_t offset, const ReplayRecord& ap
 void ProjectRecoveryStore::Retire(bool recovered_copy) {
   std::lock_guard lock(mutex_);
   if (!owner_.held() ||
-      (!recovered_copy && (!pending_.isEmpty() ||
+      (!recovered_copy && (HasEditorJournalRecords() || !pending_.isEmpty() ||
                           (durable_offset_ > 0 &&
                            (!entry_.published || entry_.published->offset != durable_offset_))))) {
     return;
