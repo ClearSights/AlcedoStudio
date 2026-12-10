@@ -197,6 +197,8 @@ auto ReadJournal(const std::filesystem::path& path, uint64_t offset,
       case ProjectRecoveryOperation::kLibrary:
       case ProjectRecoveryOperation::kEditorCheckpoint:
       case ProjectRecoveryOperation::kMaskAsset:
+      case ProjectRecoveryOperation::kCatalogue:
+      case ProjectRecoveryOperation::kSemantic:
         break;
       default:
         throw std::runtime_error("Unknown project recovery operation");

@@ -60,6 +60,8 @@ struct MountTreeChanges {
   std::vector<MountTreeFilePlacement> placements        = {};
   /// Relative paths of mounted folders to remove, sorted descending.
   std::vector<std::wstring>           folders_to_remove = {};
+  /// Restoring a committed batch reuses the ids that the live scan allocated.
+  std::vector<sl_element_id_t> recorded_folder_ids;
 };
 
 /**

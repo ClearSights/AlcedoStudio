@@ -156,5 +156,7 @@ class ImagePoolService {
   void EvictRemovedImages(std::span<const image_id_t> image_ids);
   auto SyncWithStorage() -> ImagePoolSyncStatus;
   auto GetCurrentID() -> image_id_t;
+  /// Reserve restored ids before the project admits new imports.
+  void AdvanceIdPast(image_id_t id);
 };
 };  // namespace alcedo

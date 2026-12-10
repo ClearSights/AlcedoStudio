@@ -140,6 +140,7 @@ class ProjectMaintenanceController final : public QObject {
   std::shared_future<void>                   mount_worker_ended_;
   std::atomic<bool>                          canceled_{false};
   std::shared_ptr<ProjectMaintenancePackage> operation_;
+  std::shared_ptr<ProjectRecoveryStore> replaced_recovery_;
   std::vector<MaintenanceRemoval>            removals_;
   std::filesystem::path                      backup_directory_, original_path_;
   QString task_id_, state_ = QStringLiteral("ready"), message_, error_, original_error_;

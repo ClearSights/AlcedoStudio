@@ -158,6 +158,48 @@ auto SemanticEmbeddingStore::UpsertImageEmbeddingWithLabel(
   }
 }
 
+auto SemanticEmbeddingStore::RestoreImageEmbeddings(
+    std::span<const SemanticImageEmbeddingRecord> records,
+    std::span<const SemanticImageLabelRecord> labels, std::string* error) const -> bool {
+  if (records.size() != labels.size()) {
+    SetError(error, "Semantic recovery records and labels differ in size.");
+    return false;
+  }
+  if (records.empty()) {
+    return true;
+  }
+  auto guard = database_.GetConnectionGuard();
+  auto db_lock = guard.Lock();
+  const auto& model = records.front().model_key_;
+  try {
+    const auto dimension = semantic_tables::ModelEmbeddingDim(guard.conn_, model);
+    if (!dimension) {
+      SetError(error, "Semantic recovery model is not registered.");
+      return false;
+    }
+    std::vector<sl_element_id_t> ids;
+    ids.reserve(records.size());
+    for (size_t i = 0; i < records.size(); ++i) {
+      const auto& record = records[i];
+      if (record.model_key_ != model || !RequireFileAndModel(record, error) ||
+          !ValidateEmbedding(record.embedding_, *dimension, error) ||
+          !semantic_label_assignment::ValidateLabel(record, &labels[i], error)) {
+        return false;
+      }
+      ids.push_back(record.file_id_);
+    }
+    duckorm::Transaction transaction(guard.conn_);
+    DeleteEmbeddingAndLabelRows(guard.conn_, *dimension, model, ids);
+    AppendImageEmbeddings(guard.conn_, records, *dimension);
+    semantic_label_assignment::AppendLabels(guard.conn_, labels);
+    transaction.commit();
+    return true;
+  } catch (const std::exception& ex) {
+    SetError(error, ex.what());
+    return false;
+  }
+}
+
 auto SemanticEmbeddingStore::UpsertImageEmbeddingAndAssignLabel(
     const SemanticImageEmbeddingRecord&   record,
     const SemanticLabelAssignmentOptions& assignment_options,

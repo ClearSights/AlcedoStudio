@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "app/pipeline_service.hpp"
+#include "app/project_catalogue_recovery.hpp"
 #include "decoders/processor/raw_color_context.hpp"
 #include "edit/graph/pipeline_document.hpp"
 #include "image/image.hpp"
@@ -632,6 +633,17 @@ void ImportServiceImpl::CreatePlaceholdersAndSubmit(
 void ImportServiceImpl::SyncImports(const ImportLogSnapshot& log_snapshot,
                                     const image_path_t&      dest) {
   (void)dest;
+  if (recovery_) {
+    recovery_->CommitGenerated([&] {
+      StoreImports(log_snapshot);
+      return EncodeImportedFiles(*fs_service_->GetStorage(), log_snapshot);
+    });
+  } else {
+    StoreImports(log_snapshot);
+  }
+}
+
+void ImportServiceImpl::StoreImports(const ImportLogSnapshot& log_snapshot) {
   if (!image_pool_service_) {
     return;
   }

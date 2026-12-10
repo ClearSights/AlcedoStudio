@@ -217,6 +217,11 @@ auto ImagePoolService::SyncWithStorage() -> ImagePoolSyncStatus {
   return status;
 }
 
+void ImagePoolService::AdvanceIdPast(image_id_t id) {
+  std::unique_lock lock(pool_lock_);
+  pool_manager_->AdvanceIdPast(id);
+}
+
 auto ImagePoolService::GetCurrentID() -> image_id_t {
   std::unique_lock lock(pool_lock_);
   if (!pool_manager_) {

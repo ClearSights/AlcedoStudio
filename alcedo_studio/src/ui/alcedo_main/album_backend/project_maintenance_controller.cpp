@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "ui/alcedo_main/album_backend/project_maintenance_controller.hpp"
 
+#include <QDebug>
 #include <QMetaObject>
 #include <QMetaType>
 #include <QUrl>
@@ -434,6 +435,9 @@ void ProjectMaintenanceController::OpenPublishedProject() {
   state_                = restoring_ ? QStringLiteral("restoring") : QStringLiteral("reopening");
   message_              = tr("Reopening the verified project");
   lifecycle_change_     = true;
+  if (!replaced_recovery_ && project_.handler().project()) {
+    replaced_recovery_ = project_.handler().project()->GetRecoveryStore();
+  }
   const bool closed     = !project_.handler().project() || project_.CloseProjectWithoutSaving();
   if (!closed) {
     Restore(project_.ServiceMessage());
@@ -442,7 +446,8 @@ void ProjectMaintenanceController::OpenPublishedProject() {
   opening_        = true;
   const auto path = QString::fromStdWString(original_path_.wstring());
   const bool started =
-      hooks_.reopen_project ? hooks_.reopen_project(path) : launch_.BeginOpen(path);
+      hooks_.reopen_project ? hooks_.reopen_project(path)
+                            : launch_.BeginOpenVerifiedMaintenanceProject(path);
   if (!started) {
     opening_ = false;
     if (restoring_)
@@ -470,6 +475,13 @@ void ProjectMaintenanceController::OnProjectLoadFinished() {
     else
       Restore(QString::fromUtf8(error.what()));
     return;
+  }
+  if (auto replaced = std::move(replaced_recovery_)) {
+    try {
+      replaced->Retire(true);
+    } catch (const std::exception& error) {
+      qWarning() << "Could not remove the previous project recovery files:" << error.what();
+    }
   }
   operation_->Finish();
   if (restoring_) {

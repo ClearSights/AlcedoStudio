@@ -1,6 +1,7 @@
 //  Copyright 2026 Yurun Zi
 //  SPDX-License-Identifier: Apache-2.0
 
+#include "app/project_semantic_recovery.hpp"
 #include "app/semantic_generation_service.hpp"
 
 #include <QStringList>
@@ -230,7 +231,8 @@ auto EnsureCachedLabelPrototypes(const SemanticGenerationPersistenceOptions&    
     }
   }
 
-  return persistence.label_store->UpsertLabelPrototypes(prototypes, error);
+  return CommitSemanticPrototypes(persistence.recovery.get(), *persistence.label_store,
+                                  prototypes, error);
 }
 
 auto MapEmbeddingBatchResults(const std::vector<SemanticImageEmbeddingInput>& inputs,
@@ -932,9 +934,9 @@ void SemanticGenerationService::RunJob(
 
           std::string persist_error;
           const auto  persist_start = Clock::now();
-          const bool  persisted =
-              options.persistence->embedding_store->UpsertImageEmbeddingsAndAssignLabels(
-                  persist_records, assignment, &assigned_labels, &persist_error);
+          const bool persisted = CommitSemanticEmbeddings(
+              options.persistence->recovery.get(), *options.persistence->embedding_store,
+              persist_records, assignment, &assigned_labels, &persist_error);
           totals.persist_time +=
               std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - persist_start);
           if (!persisted) {

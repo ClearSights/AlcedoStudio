@@ -21,6 +21,8 @@ auto CommitLibraryRemoval(ProjectService& project, sl_element_id_t folder,
                           const std::vector<sl_element_id_t>& ids) -> AlbumDeleteResult;
 void CommitLibraryMark(ProjectService& project, sl_element_id_t element, image_id_t image,
                        std::optional<ColorLabel> color, bool on);
+void CommitLibraryHdrFlag(ProjectService& project, sl_element_id_t element, image_id_t image,
+                          bool is_hdr);
 void CommitLibraryText(ProjectService& project, sl_element_id_t file, LibraryTextField field,
                        const std::string& value);
 

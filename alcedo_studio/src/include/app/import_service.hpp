@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "app/project_recovery_store.hpp"
 #include "app/mount_file_importer.hpp"
 #include "app/ordinary_import_sources.hpp"
 #include "app/raw_import_look_source.hpp"
@@ -200,11 +201,13 @@ class ImportServiceImpl final : public ImportService, public MountFileImporter {
   ImportServiceImpl(std::shared_ptr<SleeveServiceImpl>          fs_service,
                     std::shared_ptr<ImagePoolService>           image_pool_service,
                     std::shared_ptr<PipelineMgmtService>        pipeline_service,
-                    std::shared_ptr<const RawImportLookSource> raw_import_look_source)
+                    std::shared_ptr<const RawImportLookSource> raw_import_look_source,
+                    std::shared_ptr<ProjectRecoveryStore> recovery = {})
       : fs_service_(std::move(fs_service)),
         image_pool_service_(std::move(image_pool_service)),
         pipeline_service_(std::move(pipeline_service)),
-        raw_import_look_source_(std::move(raw_import_look_source)) {
+        raw_import_look_source_(std::move(raw_import_look_source)),
+        recovery_(std::move(recovery)) {
     if (!pipeline_service_) {
       throw std::invalid_argument("ImportServiceImpl: pipeline service is required");
     }
@@ -227,6 +230,8 @@ class ImportServiceImpl final : public ImportService, public MountFileImporter {
   /// Look of the RAW history roots (#918): settings in the application, the product Default in
   /// tests and tools. ImportToFolder reads it once per import, on the caller's thread.
   std::shared_ptr<const RawImportLookSource> raw_import_look_source_ = nullptr;
+  std::shared_ptr<ProjectRecoveryStore> recovery_;
+  void StoreImports(const ImportLogSnapshot& log_snapshot);
 
  public:
   /// Metadata workers: open RAW headers, read the HDR probe bytes and encode history roots.

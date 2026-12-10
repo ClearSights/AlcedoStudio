@@ -30,6 +30,8 @@ enum class ProjectRecoveryOperation : uint8_t {
   kLibrary = 2,
   kEditorCheckpoint = 3,
   kMaskAsset = 4,
+  kCatalogue = 5,
+  kSemantic = 6,
 };
 
 struct ProjectRecoveryRecord {

@@ -1,7 +1,7 @@
 # Background saves for project packages
 
 - Date: 2026-12-08
-- Status: PS1, PS2, PS3, and PS4a complete. PS4b and PS5 are planned.
+- Status: PS1 through PS4b complete. PS5 is planned.
 - Source audit: upstream main, `9430e63ae0bd2cc62b881ba82af2e81d42321ddb`
 
 ## Decisions
@@ -233,7 +233,7 @@ package that covers the full journal and has no pending editor records permits c
 | PS2 | Local base, journal, and recovery publication | PS1 and editor recovery | 1,200–1,850 | Complete |
 | PS3 | Replay for Library mutations | PS2 | 1,050–1,650 | Complete |
 | PS4a | Replay for editor history and assets | PS2–PS3 | 700–1,200 | Complete |
-| PS4b | Replay for import, mounts, and semantic data | PS2–PS3 | 1,000–1,650 | Planned |
+| PS4b | Replay for import, mounts, and semantic data | PS2–PS3 | 1,000–1,650 | Complete |
 | PS5 | Activate bounded autosave and migrate package callers | PS1–PS4b | 1,000–1,700 | Planned |
 
 Split editor checkpoint replay from import and semantic replay because they have different owners
@@ -499,6 +499,37 @@ Verify `ReplayRestoresImportedPhotosWithSourceOffline` and
 `MountScanCoordinatorTest`, `ProjectMaintenanceApplyTest`, and
 `LibrarySearchColumnsTest`. Finish when the live and replayed data agree for all inventoried owners.
 
+#### PS4b completion record (2026-12-09)
+
+**Status:** Complete on `design/project-package-saves` after `a36bd336b`.
+
+- Import finalization → commit photos and their Library entries → record stored metadata,
+  paths, source measurements, album links, root pipelines, and initial Versions. Recovery
+  restores the original IDs and links without reading any source file.
+- Mount scans and manual mount actions → commit each owner's changes and record folder IDs,
+  source state, paths, and scan time under the package capture lock. An incomplete batch
+  reports failure and earlier complete records remain available for replay.
+- Semantic generation → persist model, prototypes, embeddings, and assigned labels → record
+  the stored rows. Recovery restores search without loading the model. Model activation,
+  clearing, and removal use the same journal. HDR changes use the existing image owner.
+- Checked maintenance → open the verified replacement with a fresh recovery entry → verify
+  activation → retire the previous entry. Restoration opens the verified backup the same way.
+
+Windows Release verification used the shared dependency preset. The automated import and mount
+controllers ran offscreen. Desktop interaction tests were omitted at the user's request.
+
+~~~powershell
+cmd /c scripts\msvc_env.cmd --build --preset win_release_shared --target ProjectPackageBackendTest AlbumBackendImportTest MountScanCoordinatorTest ProjectMaintenanceApplyTest LibrarySearchColumnsTest --parallel 4
+ctest --test-dir build/release -R '(ReplayRestoresImportedPhotosWithSourceOffline|ReplayRestoresSemanticResultsWithoutModel|VerifiedActivationStartsARecoveryEntryAtTheCleanedPackage)$' --output-on-failure
+ctest --test-dir build/release -j 2 -R '^(ProjectPackageBackendTest|AlbumBackendImportTest|MountScanCoordinatorTest|ProjectMaintenanceApplyTest|LibrarySearchColumnsTest)\.' --output-on-failure
+ctest --test-dir build/release -R '^AlbumBackendImportTest\.' --output-on-failure
+~~~
+
+All three focused tests passed. The first five-suite run passed 104 tests and skipped 11.
+Five import cases failed because `raw/airplane` was absent. Those five now use the checked-in
+CI RAW pair. The import suite rerun passed 27 tests and skipped 11 optional cases. Together
+the final results for the five affected suites are 109 passes, 11 skips, and zero failures.
+
 ### PS5 — Bounded autosave and caller migration
 
 1. Start the quiet deadline on the first durable change. Update it for later changes. Keep the
@@ -567,4 +598,4 @@ operation is missing, revise the phase before implementation proceeds.
 
 For each phase, record the date, branch and revision, changed owners, success and failure call
 chains, commands and exit codes, test totals, manual verification, and performance evidence.
-PS4b and PS5 await implementation evidence.
+PS5 awaits implementation evidence.

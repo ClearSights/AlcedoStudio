@@ -21,6 +21,7 @@
 #include <thread>
 #include <utility>
 
+#include "app/project_semantic_recovery.hpp"
 #include "app/album_browse_service.hpp"
 #include "app/model_asset_catalog.hpp"
 #include "app/project_service.hpp"
@@ -396,7 +397,7 @@ bool SemanticGenerationController::ActivateModel(const QString& profileId) {
     const auto  prompt_hash    = SemanticPromptConfigHashForLanguage(label_language);
     const bool  already_active = models.ActiveModelKey() == model_key;
     std::string error;
-    if (!models.UpsertModel(
+    if (!CommitSemanticModel(project->GetRecoveryStore().get(), models,
             SemanticModelRecord{.model_key_     = model_key,
                                 .model_id_      = manifest.model_id,
                                 .revision_      = manifest.revision,
@@ -455,6 +456,7 @@ bool SemanticGenerationController::ActivateModel(const QString& profileId) {
       }
       auto embedder = std::make_shared<AiSidecarRuntimeImageEmbeddingClient>(runtime);
       SemanticGenerationPersistenceOptions persistence;
+      persistence.recovery = project->GetRecoveryStore();
       persistence.label_store                = &labels;
       persistence.embedding_store            = &project->GetStorage()->GetSemanticEmbeddingStore();
       persistence.model_key                  = model_key;
@@ -469,7 +471,7 @@ bool SemanticGenerationController::ActivateModel(const QString& profileId) {
       prototype_warm = true;
     }
 
-    if (!models.SetActiveModelKey(model_key, &error)) {
+    if (!ActivateSemanticModel(project->GetRecoveryStore().get(), models, model_key, &error)) {
       message = error;
       finish();
       return;
@@ -488,7 +490,8 @@ void SemanticGenerationController::OnModelRemoved(const QString& profileId) {
     return;
   }
   std::string error;
-  if (!project->GetStorage()->GetSemanticModelRegistry().ClearActiveModel(&error)) {
+  if (!ClearSemanticModel(project->GetRecoveryStore().get(),
+                          project->GetStorage()->GetSemanticModelRegistry(), &error)) {
     model_download_->SetModelMessage(
         profileId,
         PL_TEXT("The project still uses the removed model: %1", QString::fromStdString(error)),
@@ -846,7 +849,7 @@ void SemanticGenerationController::ContinueAfterEditorGpuRelease(bool           
   const std::string model_key      = SemanticModelKeyFromInfo(*runtime_status.model_info);
   const auto        label_language = ModelLabelLanguage(*runtime_status.model_info);
   std::string       registration_error;
-  if (!storage.GetSemanticModelRegistry().UpsertModel(
+  if (!CommitSemanticModel(project->GetRecoveryStore().get(), storage.GetSemanticModelRegistry(),
           SemanticModelRecord{
               .model_key_     = model_key,
               .model_id_      = runtime_status.model_info->model_id,
@@ -881,6 +884,7 @@ void SemanticGenerationController::ContinueAfterEditorGpuRelease(bool           
   options.expected_model_info  = runtime_status.model_info;
   options.force_regenerate     = forceRegenerate;
   SemanticGenerationPersistenceOptions persistence;
+  persistence.recovery = project->GetRecoveryStore();
   persistence.label_store        = &storage.GetSemanticLabelStore();
   persistence.embedding_store    = &storage.GetSemanticEmbeddingStore();
   persistence.model_key          = model_key;

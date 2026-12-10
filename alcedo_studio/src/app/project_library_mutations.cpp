@@ -204,6 +204,20 @@ void CommitLibraryMark(ProjectService& project, sl_element_id_t element, image_i
   }
 }
 
+void CommitLibraryHdrFlag(ProjectService& project, sl_element_id_t element, image_id_t image,
+                          bool is_hdr) {
+  const auto apply = [&] {
+    project.RequireLibraryImage(element, image);
+    project.GetImagePoolService()->ApplyStoredFieldEdit(
+        image, [is_hdr](Image& stored) { stored.SetHdrDisplayMetadata(is_hdr); });
+  };
+  if (const auto& recovery = project.GetRecoveryStore()) {
+    recovery->Commit(Record({{"op", "hdr"}, {"image", image}, {"value", is_hdr}}), apply);
+  } else {
+    apply();
+  }
+}
+
 void CommitLibraryText(ProjectService& project, sl_element_id_t file, LibraryTextField field,
                        const std::string& value) {
   const auto apply = [&] { ApplyText(project, file, field, value); };
@@ -232,6 +246,11 @@ void ReplayLibraryRecord(ProjectService& project, const QByteArray& payload) {
       }
     }
     ApplyMark(project, data.at("image").get<image_id_t>(), color, data.at("on").get<bool>());
+    return;
+  }
+  if (op == "hdr") {
+    CommitLibraryHdrFlag(project, 0, data.at("image").get<image_id_t>(),
+                         data.at("value").get<bool>());
     return;
   }
   if (op == "caption" || op == "reason") {

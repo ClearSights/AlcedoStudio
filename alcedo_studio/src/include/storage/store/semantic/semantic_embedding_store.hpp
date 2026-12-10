@@ -56,6 +56,12 @@ class SemanticEmbeddingStore {
       std::vector<SemanticImageLabelRecord>*        assigned_labels = nullptr,
       std::string*                                  error           = nullptr) const -> bool;
 
+  /// Replace one recovered batch with its recorded labels in one transaction.
+  [[nodiscard]] auto RestoreImageEmbeddings(
+      std::span<const SemanticImageEmbeddingRecord> records,
+      std::span<const SemanticImageLabelRecord> labels, std::string* error = nullptr) const
+      -> bool;
+
   [[nodiscard]] auto CountImageEmbeddings(const std::string& model_key) const -> size_t;
   [[nodiscard]] auto CountImageEmbeddingsForFile(sl_element_id_t    file_id,
                                                  const std::string& model_key) const -> size_t;

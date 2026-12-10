@@ -12,6 +12,7 @@
 #include <string>
 #include <thread>
 
+#include "app/project_semantic_recovery.hpp"
 #include "app/mask_thumbnail_service.hpp"
 #include "app/project_package_service.hpp"
 #include "app/raw_import_look_settings.hpp"
@@ -216,7 +217,8 @@ bool ProjectHandler::StartProjectLoad(
       // RAW imports take the look of the Import defaults settings (#918).
       result->import_ = std::make_unique<ImportServiceImpl>(
           result->project_->GetSleeveService(), result->project_->GetImagePoolService(),
-          result->pipeline_, std::make_shared<const RawImportLookSettings>());
+          result->pipeline_, std::make_shared<const RawImportLookSettings>(),
+          result->project_->GetRecoveryStore());
       result->export_ = std::make_shared<ExportService>(result->project_->GetSleeveService(),
                                                         result->project_->GetImagePoolService(),
                                                         result->pipeline_);
@@ -415,7 +417,7 @@ bool ProjectHandler::PurgeUninstalledSemanticModels() {
     // active row; the runtime child process (if still holding it in memory)
     // self-cleans on the next activation. Nothing queries the runtime with the
     // stale key between now and then.
-    if (semantic.PurgeModel(model.model_key_, &err)) {
+    if (PurgeSemanticModel(project_->GetRecoveryStore().get(), semantic, model.model_key_, &err)) {
       changed = true;
     }
   }

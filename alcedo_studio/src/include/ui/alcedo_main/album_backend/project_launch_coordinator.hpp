@@ -60,6 +60,7 @@ class ProjectLaunchCoordinator final : public QObject {
   Q_INVOKABLE bool   BeginPromptOpen();
   Q_INVOKABLE bool   BeginPromptCreate();
   Q_INVOKABLE bool   BeginOpen(const QString& projectUrlOrPath);
+  bool BeginOpenVerifiedMaintenanceProject(const QString& path);
   Q_INVOKABLE bool   BeginCreate(const QString& folderUrlOrPath, const QString& projectName);
   /// The user create of the welcome surface: BeginCreate, refused while an agent holds control.
   Q_INVOKABLE bool   BeginCreateAsUser(const QString& folderUrlOrPath, const QString& projectName);
@@ -83,7 +84,7 @@ class ProjectLaunchCoordinator final : public QObject {
   void launchStateChanged();
 
  private:
-  enum class LaunchKind : std::uint8_t { kPromptOpen, kPromptCreate, kOpen, kCreate };
+  enum class LaunchKind : std::uint8_t { kPromptOpen, kPromptCreate, kOpen, kCreate, kOpenVerifiedMaintenance };
   struct LaunchRequest {
     LaunchKind kind = LaunchKind::kOpen;
     QString    path;

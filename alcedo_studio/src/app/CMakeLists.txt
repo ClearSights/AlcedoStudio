@@ -234,8 +234,9 @@ def_library(MountScanChangeList
 def_library(MountService
     SOURCES
         "${ALCEDO_APP_ROOT}/mount_service.cpp"
+        "${ALCEDO_APP_ROOT}/project_mount_recovery.cpp"
         "${ALCEDO_INCLUDE_ROOT}/app/mount_file_importer.hpp"
-    PUBLIC_DEPS FSService Storage ImagePoolService MountScanChangeList SourceFileUtils StrConv
+    PUBLIC_DEPS FSService Storage ImagePoolService MountScanChangeList SourceFileUtils StrConv Qt6::Core
 )
 
 def_library(SleeveFilterService
@@ -419,6 +420,8 @@ def_library(ProjectService
         "${ALCEDO_APP_ROOT}/project_package_writer.cpp"
         "${ALCEDO_APP_ROOT}/project_recovery_store.cpp"
         "${ALCEDO_APP_ROOT}/project_editor_recovery.cpp"
+        "${ALCEDO_APP_ROOT}/project_semantic_recovery.cpp"
+        "${ALCEDO_APP_ROOT}/project_catalogue_recovery.cpp"
         "${ALCEDO_APP_ROOT}/project_library_mutations.cpp"
         "${ALCEDO_APP_ROOT}/project_recovery_open.cpp"
         "${ALCEDO_SRC_ROOT}/ui/alcedo_main/album_backend/path_utils.cpp"

@@ -44,6 +44,11 @@ class ProjectService {
   /// The loader binds recovery before it shares this project with the runtime owners.
   void SetRecoveryStore(std::shared_ptr<ProjectRecoveryStore> store) {
     recovery_store_ = std::move(store);
+    if (mount_service_ && recovery_store_) {
+      mount_service_->SetRecoveryRecorder([store = recovery_store_](const auto& mutation) {
+        store->CommitGenerated(mutation);
+      });
+    }
   }
   [[nodiscard]] auto GetRecoveryStore() const -> const std::shared_ptr<ProjectRecoveryStore>& {
     return recovery_store_;

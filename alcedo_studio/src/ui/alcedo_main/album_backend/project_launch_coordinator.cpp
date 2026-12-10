@@ -69,6 +69,10 @@ bool ProjectLaunchCoordinator::BeginOpen(const QString& projectUrlOrPath) {
   return Begin(LaunchRequest{LaunchKind::kOpen, projectUrlOrPath, {}});
 }
 
+bool ProjectLaunchCoordinator::BeginOpenVerifiedMaintenanceProject(const QString& path) {
+  return Begin(LaunchRequest{LaunchKind::kOpenVerifiedMaintenance, path, {}});
+}
+
 bool ProjectLaunchCoordinator::BeginCreate(const QString& folderUrlOrPath,
                                            const QString& projectName) {
   return Begin(LaunchRequest{LaunchKind::kCreate, folderUrlOrPath, projectName});
@@ -111,6 +115,9 @@ void ProjectLaunchCoordinator::RunPendingLaunch() {
       break;
     case LaunchKind::kOpen:
       started = project_->LoadProject(request.path);
+      break;
+    case LaunchKind::kOpenVerifiedMaintenance:
+      started = project_->LoadVerifiedMaintenanceProject(request.path);
       break;
     case LaunchKind::kCreate:
       started = project_->CreateProjectInFolderNamed(request.path, request.name);

@@ -230,13 +230,23 @@ void ApplyMountTreeChanges(FileSystem& fs, const MountTreeChanges& changes) {
   MountFolderIndex folders(changes.root_folder_id, tree);
   MountLinkIndex   links(tree);
 
-  for (const auto& directory : changes.folders_to_add) {
+  if (!changes.recorded_folder_ids.empty() &&
+      changes.recorded_folder_ids.size() != changes.folders_to_add.size()) {
+    throw std::runtime_error("Mount recovery folder ids do not match the recorded paths");
+  }
+  for (size_t i = 0; i < changes.folders_to_add.size(); ++i) {
+    const auto& directory = changes.folders_to_add[i];
+    const auto id = changes.recorded_folder_ids.empty()
+                        ? std::nullopt : std::optional{changes.recorded_folder_ids[i]};
     if (directory.empty() || folders.Contains(directory)) {
+      if (id && folders.At(directory) != *id) {
+        throw std::runtime_error("Mount recovery path belongs to another folder");
+      }
       continue;
     }
     const auto [parent_directory, name] = SplitRelativePath(directory);
-    const auto parent_id                = folders.At(parent_directory);
-    auto       folder                   = fs.CreateFolderIn(parent_id, name);
+    const auto parent_id = folders.At(parent_directory);
+    auto folder = fs.CreateFolderIn(parent_id, name, id);
     folder->mount_id_ = changes.mount_id;
     folders.Add(directory, folder->element_id_);
   }

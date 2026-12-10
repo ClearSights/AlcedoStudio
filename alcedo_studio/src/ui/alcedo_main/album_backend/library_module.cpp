@@ -19,6 +19,7 @@
 #include <utility>
 #include <variant>
 
+#include "app/project_library_mutations.hpp"
 #include "app/project_service.hpp"
 #include "image/image.hpp"
 #include "sleeve/sleeve_filter/filter_combo.hpp"
@@ -1635,14 +1636,11 @@ void LibraryModule::PersistImageHdrFlag(sl_element_id_t elementId, image_id_t im
   }
 
   try {
-    proj->GetImagePoolService()->Write_NoSync<void>(imageId,
-                                                    [isHdr](const std::shared_ptr<Image>& image) {
-                                                      if (image) {
-                                                        image->SetHdrDisplayMetadata(isHdr);
-                                                      }
-                                                    });
+    CommitLibraryHdrFlag(*proj, elementId, imageId, isHdr);
     SetAlbumItemHdrFlag(elementId, imageId, isHdr);
-  } catch (...) {
+  } catch (const std::exception& error) {
+    project_->SetServiceMessageForCurrentProject(
+        PL_TEXT("Could not save the HDR flag: %1", QString::fromUtf8(error.what())));
   }
 }
 

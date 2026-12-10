@@ -9,8 +9,10 @@
 #include <optional>
 #include <stdexcept>
 
+#include "app/project_catalogue_recovery.hpp"
 #include "app/project_editor_recovery.hpp"
 #include "app/project_library_mutations.hpp"
+#include "app/project_semantic_recovery.hpp"
 #include "app/project_package_service.hpp"
 #include "app/project_package_writer.hpp"
 
@@ -67,6 +69,12 @@ void ApplyJournal(ProjectService& project, const ProjectRecoveryStore& store, ui
         break;
       case ProjectRecoveryOperation::kMaskAsset:
         ReplayEditorMaskAsset(*project.GetStorage(), record.payload);
+        break;
+      case ProjectRecoveryOperation::kSemantic:
+        ReplaySemanticRecord(*project.GetStorage(), record.payload);
+        break;
+      case ProjectRecoveryOperation::kCatalogue:
+        ReplayCatalogueRecord(project, record.payload);
         break;
     }
   });
