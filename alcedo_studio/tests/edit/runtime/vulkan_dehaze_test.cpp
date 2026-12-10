@@ -216,6 +216,28 @@ TEST_F(VulkanDehazeTest, NegativeStrengthAddsVeilToClearImage) {
   }
 }
 
+TEST_F(VulkanDehazeTest, NegativeDehazeKeepsForegroundContrastUnderAHighDynamicRangeSky) {
+  std::vector<float> pixels(kPixelCount * 4);
+  for (std::uint32_t y = 0; y < kHeight; ++y) {
+    for (std::uint32_t x = 0; x < kWidth; ++x) {
+      const float light = x >= 128 ? 8.0F : ((x + y) % 2 == 0 ? 0.02F : 0.20F);
+      SetGray(pixels, x, y, light);
+    }
+  }
+
+  const auto result = Render(pixels, -50.0F);
+  ExpectFiniteImage("backlit scene", result, kWidth, kHeight);
+  ExpectNeutralAndPreserveAlpha(result, pixels);
+  ASSERT_EQ(result.size(), pixels.size());
+  const auto dark  = Channel(24, 24);
+  const auto light = Channel(25, 24);
+  const auto sky   = Channel(160, 24);
+  EXPECT_GT(result[dark], pixels[dark]);
+  EXPECT_LT(result[dark] - pixels[dark], 0.055F);
+  EXPECT_GT(result[light] - result[dark], 0.75F * (pixels[light] - pixels[dark]));
+  EXPECT_GT(result[sky], 6.0F);
+}
+
 TEST_F(VulkanDehazeTest, DenseHazeAndHdrStayFinite) {
   std::vector<float> pixels(kPixelCount * 4);
   for (std::uint32_t y = 0; y < kHeight; ++y) {

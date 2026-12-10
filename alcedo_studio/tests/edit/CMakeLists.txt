@@ -320,7 +320,8 @@ if(ALCEDO_VULKAN_ENABLED)
   target_compile_definitions(VulkanDehazeTest PRIVATE
     ALCEDO_CI_RAW_FIXTURE_ROOT="${ALCEDO_TEST_ROOT}/resources/sample_images/ci_rawfiles")
   target_include_directories(VulkanDehazeTest PUBLIC ${ALCEDO_INCLUDE_DIR} ${ALCEDO_TEST_DIR})
-  target_link_libraries(VulkanDehazeTest PRIVATE GTest::gtest_main EditRuntimeVulkanPasses)
+  target_link_libraries(VulkanDehazeTest PRIVATE GTest::gtest_main EditRuntimeVulkanPasses
+    ${ALCEDO_TEST_OPENCV_MIN_DEPS})
   add_dependencies(VulkanDehazeTest AlcedoVulkanKernels)
   gtest_discover_tests(VulkanDehazeTest TEST_PREFIX "VulkanDehazeTest."
     DISCOVERY_TIMEOUT 60
@@ -396,6 +397,7 @@ if(ALCEDO_VULKAN_ENABLED)
     Image)
   add_dependencies(VulkanExportTest AlcedoVulkanKernels)
   if(ALCEDO_FILM_PRINT_RESOURCE_DIR)
+    target_compile_definitions(VulkanExportTest PRIVATE ALCEDO_TEST_FILM_PRINT=1)
     add_custom_command(TARGET VulkanExportTest POST_BUILD
       COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different
         "${ALCEDO_FILM_PRINT_RESOURCE_DIR}"

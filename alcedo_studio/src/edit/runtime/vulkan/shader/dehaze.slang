@@ -302,8 +302,9 @@ void dehaze_reduce_airlight(uint3 tile: SV_GroupID, uint lane: SV_GroupIndex,
   if (lane == 0u) {
     if (push.finalize != 0u) {
       const float p90 = atmosphere_image[uint2(0, 0)].y;
+      // Keep the added neutral veil at a diffuse scene level even in strong backlight.
       reduction_output[uint2(0, 0)] =
-          float4(max(sum.rgb / max(sum.w, 1.0f), kMinLight), max(p90, 0.18f));
+          float4(max(sum.rgb / max(sum.w, 1.0f), kMinLight), clamp(p90, 0.18f, 0.30f));
     } else {
       reduction_output[uint2(tile.y, 0)] = sum;
     }

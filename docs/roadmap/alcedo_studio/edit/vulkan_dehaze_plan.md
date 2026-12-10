@@ -58,7 +58,7 @@ Develop and grades -> decode ACEScc to linear AP1 -> Dehaze -> Diffusion
 2. Reuse the existing executor's graph prefix through the final grade for this request. Decode that result to linear AP1 and stop at the analysis input. A cold fit, detail, or export request must be able to obtain this input. Do not let the prefix render request Dehaze, Diffusion, or display output. Use the same prefix and source geometry rules even if the caller already has a full-frame result at another size.
 3. Estimate atmospheric light `A` and a transmission map `t` in Vulkan. Use local RGB minima with a radius expressed in reference-frame units. Estimate `A` from the strongest patch minima with a robust average of valid candidates. Use a luminance-guided filter to refine transmission across edges. Use positive RGB proxies in the estimator. Preserve the working RGB values and alpha in the reconstruction.
 4. Normalize signed strength `s` to `a = s / 100`. For `a > 0`, use `r = min(0.8, a * confidence * (1 - t))` and `C_out = C + (C - A) * r / (1 - r)`. Clamp the estimated transmission and confidence to `[0, 1]`. Attenuate the correction for bright neutral surfaces and low-confidence sky regions. Make the attenuation continuous to limit halos. Bound the divisors used in the estimator and reconstruction.
-5. For `a < 0`, use the forward scattering model. Blend scene RGB toward neutral atmospheric light with veil weight `0.35 * abs(a) * (0.60 + 0.40 * (1 - t))`. Use valid-pixel 90th-percentile scene luminance with a floor of 0.18 for the neutral light. This gives clear images a nonzero veil. Keep the reconstruction in scene-linear HDR and preserve alpha.
+5. For `a < 0`, use the forward scattering model. Blend scene RGB toward neutral atmospheric light with veil weight `0.35 * abs(a) * (0.60 + 0.40 * (1 - t))`. Clamp valid-pixel 90th-percentile scene luminance to `[0.18, 0.30]` for the neutral light. This gives clear images a nonzero veil. Keep the reconstruction in scene-linear HDR and preserve alpha.
 6. Sample the analysis in reference coordinates with scene guidance at the requested render extent. Include any local sampling margin in the render footprint. Reconstruct all valid requested pixels at the requested resolution and forward invalid pixels. Use FP32 for reconstruction. The fixed analysis size applies to the estimate only. At zero, forward the decoded scene binding and dispatch no Dehaze kernels.
 
 Start with the specified coefficients. The image-quality checks define the permitted tuning. Record the final constants and their test evidence. Use original project code and the published method. Follow the Apache-2.0 contribution rules for source and test inputs.
@@ -308,8 +308,145 @@ Vulkan tests ran on the NVIDIA GeForce RTX 3080.
 
 **Run and completion.** Run the targeted suite and throughput checks below.
 
-- [ ] The required runs meet the image quality, timing, zoom, and export limits.
-- [ ] The DH4 completion record contains the manifest, measurements, and unavailable cases.
+- [x] Windows headless image quality, zoom, export, and render timing checks ran on the
+  available hardware and fixtures. The completion record contains the measurements and manifest.
+- [ ] Native presentation and the unavailable platform and camera cases below need verification
+  before claiming the full acceptance matrix.
+
+#### DH4 completion record (2026-12-09, Windows headless)
+
+**Status.** Implementation and available headless verification complete. Native UI checks were
+excluded by request. The full platform and camera matrix remains unverified.
+
+**Branch and revision.** `design/vulkan-dehaze`, based on DH3 commit `bacb5d57c`. The commit
+containing this record has the qualified shader, diagnostics, benchmark, and tests.
+
+- Vulkan Dehaze adds a neutral veil with light clamped to `[0.18, 0.30]` in linear AP1.
+  Bright backlight previously drove the percentile far above diffuse light, veiling the
+  foreground and exaggerating the effect of changing preview resolution. Positive Dehaze keeps
+  its RGB airlight estimate and its highlight confidence calculation.
+- `Renderer::RenderImageOnce` → `PlanExecutor::PrepareDehazeAnalysis` →
+  `RecordVulkanDehazeAnalysis` → `ApplyVulkanDehazeAnalysis` → Diffusion → DRT records
+  analysis and reconstruction in separate CPU and GPU intervals. A reused analysis records
+  a skipped interval. Instrumented host readback from the interactive renderer uses the same
+  GPU timestamp mechanism as the editor's frame sink.
+- The zoom test runs whole-frame, Fit, two matched-sampling detail widths, a panned detail
+  rectangle, and Fit again for both signs. It replays the same graded scenes against the
+  published analysis and reads linear AP1 before the display transform. A separate test
+  compares same-backend effects at two render resolutions in SDR display RGB.
+- `PipelineMgmtService::PublishCommitted` → `ExportService` → independent Vulkan batch
+  renderer → `ImageWriter` → output publication verifies 16-bit TIFF, ICC bytes, and Ultra HDR
+  JPEG. The same geometry and output transform are exercised in the editor and batch
+  executors. Injected device-memory failure exercises the existing retry and returns the
+  render failure without replacing the destination. Removing the fault allows replacement.
+  An initial test attempted PQ TIFF and encountered the writer's explicit format rejection.
+  The lossless check uses SDR TIFF and the HDR file check uses Ultra HDR JPEG.
+
+**Headless photo manifest.** Inputs are checked-in CI resources under
+`alcedo_studio/tests/resources/sample_images/ci_rawfiles`. The original filenames credit Ryan
+Breitkreutz and Signature Edits. The checkout did not establish a separate redistribution
+license for these samples. Test frames were generated locally.
+
+| Fixture | File identity and content | Bright sky patch at 768 long edge, half-open |
+| --- | --- | --- |
+| Sony A | `Tag @ryanbreitkreutz - Free files from @signatureeditscoDSC00830.ARW`, SHA-256 `4b195fdcab09a189ada85b5a4c4172e62f1155944c56c91d954672a7929bec4a`, backlit landscape and distant haze | `[566,582) × [200,300)` |
+| Sony B | `credit @ryanbreitkreutz _DSC0027.ARW`, SHA-256 `946cb067e5e1c6b6601539eb2620a98e42781b881f9df8e07bdb56fc5d75f287`, mountains, bright sky, and detailed foliage | `[90,350) × [10,70)` |
+| Raster | Sony A's neutral 768-pixel SDR PNG imported as a new photo | `[566,582) × [200,300)` |
+
+`alcedo-cli` started an isolated headless project, imported the sources, applied the field with
+`editor.set`, and wrote frames with `render.preview`. Use the default ALDRT SDR transform,
+no crop adjustment and zero Clarity, at `−100, −75, −50, −25, 0, +25, +50, +75, +100` with
+long edge 768, and `−50, 0, +50` with long edge 384. Sony B also used Clarity +30 with Dehaze
+0 and +50. There were 38 frames. For each sign subtract the same-resolution zero in normalized
+SDR code values, area-average the 768 effect over each aligned 2 × 2 footprint, and take the
+largest channel's 95th percentile of the absolute difference. Evaluate the listed sky region
+separately.
+
+| Fixture | −50 whole frame / sky | +50 whole frame / sky |
+| --- | ---: | ---: |
+| Sony A | 0.01078 / 0.00392 | 0.00392 / 0.00490 |
+| Sony B | 0.01863 / 0.00196 | 0.00980 / 0.00196 |
+| Raster | 0.00392 / 0.00392 | 0.00392 / 0.00392 |
+
+Sony B's −50 whole-frame P95 was 0.09118 before the fix and 0.02059 with a tentative 0.35 cap.
+The 0.30 cap keeps the measured P95 under 0.02. Inspection of the resulting −50, 0, and +50
+Sony B frames at their output pixel scale showed the change in foreground contrast with
+unobtrusive edges at the treeline and sky. The Clarity +30 comparison changed when Dehaze was
+added. The synthetic tests include dense haze, HDR neutral edges, and the new backlight
+regression.
+
+**Verification commands.** Shared Qt 6.12.0, vcpkg dependencies, and compiler cache were reused
+from the Windows checkout. The `win_debug` build targeted `VulkanDehazeTest`,
+`VulkanDrtTest`, `VulkanExportTest`, and `ExportServiceTest`. The `win_release` build
+targeted `ExportStageBenchmark`. Both configurations built successfully.
+
+```powershell
+ctest --test-dir build/debug --output-on-failure --no-tests=error -R 'Dehaze|^VulkanDrtTest\.|^VulkanDiffusionFilterTest\.|^ExportRecipeTest\.'
+```
+
+The targeted run discovered and passed all 73 tests in 73.90 seconds, with zero failures
+and zero skips. The headless change-and-reopen test passed again after rebuilding
+`alcedo_main` and `alcedo_cli` from the final sources. Separate GoogleTest XML runs captured
+these pixel measurements.
+
+- The rotated, cropped linear AP1 comparison recorded P99 `2e-6` at both signs. Maximum
+  error over the detail regions and separately along their edges was `3e-6` at −50
+  and `4e-6` at +50. Synthetic SDR P95 across render scales was 0.000206 at −50
+  and 0.007124 at +50.
+- Independent editor and cold batch renders differed by less than `5e-7` at both signs
+  for ALDRT SDR, ALDRT PQ, and Film Print SDR. All four decoded TIFFs agreed exactly
+  in unsigned 16-bit pixel values and matched the ICC bytes. The decoded Ultra HDR files
+  had a maximum absolute channel change of 0.153320 between zero and −50.
+- The native Vulkan timestamp test observed one analysis interval and two reconstruction
+  intervals across a cold and warm pair, with the second analysis marked skipped.
+
+**Timing and resources.** Windows, Ryzen 7 5800X, RTX 3080 10 GiB, driver 621.40, optimized
+`win_release`, Vulkan and ALDRT SDR. The benchmark reported 4600 × 3064 (14.1 MP) and
+3992 × 5992 (23.9 MP) using full Bayer LMMSE. Fit used a 1600-pixel long edge for the
+interactive requests and 4096 for settled requests. Detail used a centered native
+1280 × 720 region. Each row used ten activations after dropping both analysis images,
+30 warm changes alternating −50/+50, and 30 settled renders. Host completion includes
+readback. The benchmark issues one request at a time and counts each completed request.
+
+| Scene and request | Host median / P95 cold (ms) | Host median / P95 warm (ms) | Host median / P95 settled (ms) | GPU analysis median / P95 cold (ms) | GPU apply P95 cold / warm / settled (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sony A Fit | 41.66 / 79.69 | 10.91 / 19.06 | 115.24 / 132.88 | 2.39 / 2.40 | 0.24 / 0.23 / 1.48 |
+| Sony A detail | 23.98 / 45.62 | 5.06 / 9.43 | 5.36 / 9.15 | 2.38 / 2.59 | 0.11 / 0.10 / 0.10 |
+| Sony B Fit | 31.25 / 68.42 | 9.51 / 17.27 | 108.76 / 123.24 | 2.42 / 2.78 | 0.23 / 0.23 / 1.14 |
+| Sony B detail | 26.90 / 54.62 | 5.07 / 7.87 | 4.96 / 7.36 | 2.41 / 3.62 | 0.10 / 0.10 / 0.10 |
+
+The 280 preview requests completed. There were 40 analysis builds across cold cases and zero
+across the 240 warm and settled requests. The existing Vulkan submit fence collects the new
+timestamp pairs, with no additional queue submission or wait. Trace allocations scoped to
+`DehazeAnalysis` sum to 69.5 MiB of image payload per cold canonical grid. The worst square
+grid at 2048 × 2048 is 104.4 MiB rounded up, including the published transmission map, the two
+minima images, all reduction images and both 1 × 1 images. These are image payload estimates.
+Driver allocator overhead and the independent peak of the entire export process were not measured.
+
+| Native render | Strength 0 time / heap used | Strength +50 time / heap used | Strength −50 time / heap used |
+| --- | ---: | ---: | ---: |
+| Sony A | 248.8 ms / 1339 MiB | 245.7 ms / 2114 MiB | 231.1 ms / 2297 MiB |
+| Sony B | 375.2 ms / 3083 MiB | 388.8 ms / 3858 MiB | 332.0 ms / 4041 MiB |
+
+Export rendering times include decode and readback and exclude encoding. The queried heap
+usage is after render and includes memory retained by that process's preview and export
+workspaces. The neutral run had no preview workspace. Each active native export built one
+analysis, and each neutral export built zero. All native exports completed without Vulkan
+device-memory errors.
+
+To repeat, create a tab-separated file with a label and the absolute fixture path per row in
+`build/tmp/`. Use `ExportStageBenchmark --list <manifest> --out <csv> --pipeline-cache-folder
+<cache> --no-split-render --dehaze 0 --encode-dir <dir>` for neutral exports and repeat with
+`--dehaze 50 --editor-photo <Sony A> --dehaze-preview-samples` and
+`--dehaze -50 --no-encode --editor-photo <Sony B> --dehaze-preview-samples`. Set
+`ALCEDO_PREVIEW_PERF_LOG` to a writable file for named pass records and texture sizes.
+The timed phases and counts are printed even without a trace file.
+
+**Unverified.** Native viewport presentation, drag coalescing, release-to-displayed timing,
+display refresh, upstream Clarity event timings, native patch transitions and full-size
+visual review were outside this headless run. Windows RTX 4060-class hardware, Apple M2
+MoltenVK, Linux Vulkan, a confirmed X-Trans fixture, dedicated fog/snow and portrait fixtures,
+Lightroom Classic comparison, and 45+ or 100 MP RAW cases were unavailable for qualification.
 
 ## Acceptance evidence
 

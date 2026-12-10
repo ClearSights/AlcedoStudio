@@ -16,6 +16,7 @@
 #include "edit/runtime/dehaze_analysis_plan.hpp"
 #include "edit/runtime/texture_format.hpp"
 #include "edit/runtime/texture_pool.hpp"
+#include "edit/runtime/vulkan/vulkan_command_context.hpp"
 #include "edit/runtime/vulkan/vulkan_diffusion_filter_pass.hpp"
 #include "edit/runtime/vulkan/vulkan_kernel_dispatch.hpp"
 #include "edit/runtime/vulkan/vulkan_scene_view.hpp"
@@ -265,19 +266,24 @@ auto BindVulkanDehazeAnalysis(VulkanRenderDevice& device, const ExecutionPlan& p
 
 void RecordVulkanDehazeAnalysis(VulkanRenderDevice& device, const ExecutionPlan& plan,
                                 const FrameSceneBinding& acescc) {
+  auto&       commands      = device.CommandContext();
+  auto&       workspace     = device.Workspace();
+  const bool  timed         = commands.BeginPreviewPass(workspace.Device());
   const auto& geometry      = plan.dehaze.value().analysis_geometry;
   const auto  scene         = DecodeVulkanSceneToLinear(device, acescc);
   const auto  source        = VulkanBindScene(device, scene);
   const auto  constants     = AnalysisConstants(source, geometry, nullptr);
   const auto  map_id        = DehazeTransmissionId(plan.drt.node_id);
   const auto  atmosphere_id = DehazeAtmosphereId(plan.drt.node_id);
-  auto&       workspace     = device.Workspace();
   const auto& transmission =
       workspace.AcquireImageForWrite(map_id, {source.width, source.height, TextureFormat::Rgba32f})
           .Texture();
   const auto& atmosphere =
       workspace.AcquireImageForWrite(atmosphere_id, {1, 1, TextureFormat::Rgba32f}).Texture();
   EstimateDehaze(device, source, constants, nullptr, transmission, atmosphere);
+  if (timed) {
+    commands.EndPreviewPass();
+  }
 
   const auto& validity = workspace.ResultInvalidation();
   const auto  record   = [&](const GraphValueId& id, ImageExtent size) {
@@ -294,11 +300,17 @@ auto ApplyVulkanDehazeAnalysis(VulkanRenderDevice& device, const ExecutionPlan& 
   const auto& settings   = plan.dehaze.value();
   const auto& map        = RequireAnalysisTexture(device, DehazeTransmissionId(plan.drt.node_id));
   const auto& atmosphere = RequireAnalysisTexture(device, DehazeAtmosphereId(plan.drt.node_id));
+  auto&       commands   = device.CommandContext();
+  const bool  timed      = commands.BeginPreviewPass(device.Workspace().Device());
   const auto  linear     = DecodeVulkanSceneToLinear(device, acescc);
-  return ApplyDehaze(
+  const auto  output     = ApplyDehaze(
       device, linear, plan.geometry,
       settings.analysis_geometry.reference_to_render * plan.geometry.render_to_reference,
       settings.strength, nullptr, map, atmosphere);
+  if (timed) {
+    commands.EndPreviewPass();
+  }
+  return output;
 }
 
 auto ExecuteVulkanDehaze(VulkanRenderDevice& device, const FrameSceneBinding& scene,

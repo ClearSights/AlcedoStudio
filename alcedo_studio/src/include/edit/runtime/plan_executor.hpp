@@ -204,6 +204,9 @@ class PlanExecutor {
         const bool display_valid = BindOrMiss(workspace, invalidation, plan.display_output,
                                               geometry_extent, completed, stats);
         FrameSceneBinding linear_scene = scene;
+        if (!display_valid && plan.dehaze) {
+          linear_scene = ApplyDehaze(device, plan, scene);
+        }
         {
           diag::PreviewPassInterval diffusion_pass(plan.drt.node_id.Value(),
                                                    diag::PreviewPassKind::DiffusionFilter);
@@ -212,9 +215,8 @@ class PlanExecutor {
             ++stats.diffusion_filter_skip;
           } else {
             GpuWorkSample<Device> gpu(device);
-            const auto diffusion_input = plan.dehaze ? ApplyDehaze(device, plan, scene) : scene;
-            linear_scene               = PassEncoder<Backend, GpuPassKind::DiffusionFilter>::Encode(
-                device, plan, input, document, diffusion_input);
+            linear_scene = PassEncoder<Backend, GpuPassKind::DiffusionFilter>::Encode(
+                device, plan, input, document, linear_scene);
             ++stats.diffusion_filter_execute;
           }
         }
@@ -438,6 +440,9 @@ class PlanExecutor {
     using Encoder = PassEncoder<Backend, GpuPassKind::Dehaze>;
     if constexpr (requires { Encoder::BindAnalysis(device, plan); }) {
       if (Encoder::BindAnalysis(device, plan)) {
+        diag::PreviewPassInterval pass(plan.drt.node_id.Value(),
+                                       diag::PreviewPassKind::DehazeAnalysis);
+        pass.SetState(diag::PreviewExecutionState::Skipped);
         ++device.PassStats().dehaze_analysis_reuse;
         return;
       }
@@ -452,7 +457,11 @@ class PlanExecutor {
                                      plan.sensor_linear_output);
       const auto scene = EncodeScene(device, analysis, input, document, false, nullptr, nullptr,
                                      [](DevelopGroup, int, int = 0) {});
-      Encoder::RecordAnalysis(device, plan, scene);
+      {
+        diag::PreviewPassInterval pass(plan.drt.node_id.Value(),
+                                       diag::PreviewPassKind::DehazeAnalysis);
+        Encoder::RecordAnalysis(device, plan, scene);
+      }
       ++device.PassStats().dehaze_analysis_build;
       const std::array keep{plan.sensor_linear_output, DehazeTransmissionId(plan.drt.node_id),
                             DehazeAtmosphereId(plan.drt.node_id)};
@@ -473,6 +482,7 @@ class PlanExecutor {
       -> FrameSceneBinding {
     using Encoder = PassEncoder<Backend, GpuPassKind::Dehaze>;
     if constexpr (requires { Encoder::Apply(device, plan, scene); }) {
+      diag::PreviewPassInterval pass(plan.drt.node_id.Value(), diag::PreviewPassKind::DehazeApply);
       return Encoder::Apply(device, plan, scene);
     } else {
       throw std::runtime_error("PlanExecutor: Dehaze requires a Vulkan pass");
