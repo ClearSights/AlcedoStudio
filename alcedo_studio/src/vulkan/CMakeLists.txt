@@ -191,6 +191,13 @@ alcedo_add_slang_kernels(AlcedoVulkanKernels
     INCLUDE_DIRS "${ALCEDO_INCLUDE_ROOT}" "${ALCEDO_SRC_ROOT}"
 )
 
+alcedo_add_slang_kernels(AlcedoVulkanKernels
+    GROUP texture
+    SOURCE "${ALCEDO_SRC_ROOT}/edit/runtime/vulkan/shader/texture.slang"
+    KERNELS texture_adjust_rgba32f
+    INCLUDE_DIRS "${ALCEDO_INCLUDE_ROOT}" "${ALCEDO_SRC_ROOT}"
+)
+
 # Phase VK15: the neural network layers, the forms of the OpenCL conv kernels of
 # demosaicnet_conv.cl. Two groups with the 3x3 kernels of the two DemosaicNet widths (output blocks
 # are a compile-time size of the shared tiles), and the generic 1x1.
