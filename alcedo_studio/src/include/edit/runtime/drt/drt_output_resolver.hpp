@@ -84,6 +84,11 @@ class DrtOutputResolver {
   [[nodiscard]] static auto ResolveNodeMethod(const DrtNodeModel& drt, std::string_view caller)
       -> ColorUtils::ODTMethod;
 
+  /// Output primaries of this render, including the export encoding override.
+  [[nodiscard]] static auto ResolveNodeEncodingSpace(
+      const DrtNodeModel& drt, const std::optional<ExportColorProfileConfig>& export_encoding,
+      std::string_view caller) -> ColorUtils::ColorSpace;
+
   [[nodiscard]] static auto ResolveNodeEotf(
       const DrtNodeModel& drt, const std::optional<ExportColorProfileConfig>& export_encoding,
       std::string_view caller) -> ColorUtils::EOTF;

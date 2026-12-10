@@ -1,7 +1,7 @@
 # Editor Texture adjustment design
 
 Date: 2026-12-09
-Status: T1 implemented and verified. T2 and T3 planned.
+Status: T1 and T2 implemented and verified. T3 planned.
 Source audit: `upstream/main` at `4c269f4db520997aae1a8ad6465a9310c955bf91`
 
 ## Decisions
@@ -297,6 +297,29 @@ zero-amount entry leaves the source as the output and issues no dispatch.
 - Exit when the editor creates one history entry per settled edit, restores the signed
   amount by version, and sends the same parameter to all render callers. Manually check
   narrow layout, Tab order, keyboard entry/reset, disabled state, and Film Print visibility.
+
+#### T2 implementation record (2026-12-09)
+
+**Status:** Implemented. Windows headless verification passed with the five reproduced baseline
+failures excluded.
+
+- Success: Post slider → editor write catalog and DRT target → optional Texture model →
+  history and panel projection → compiled Post sequence → Vulkan filter before Clarity.
+- Failure and restore: invalid value or identity fails before mutation. History restores the
+  absent model with the empty stored parameter object. A first drag that ends at zero
+  restores that same state and keeps the history head.
+- The Windows shared debug preset built the eleven targeted binaries listed for this phase.
+  CTest ran their targeted DRT, model, checkpoint, editor, history, and transfer cases
+  with `--output-on-failure`. The final selection passed 566 of 566. That includes 32 Vulkan
+  DRT tests, the settled Texture drag with Undo/Redo, optional history replay and reopen,
+  explicit neutral transfer, the catalog and projection, and neutral pixel identity.
+- Five tests failed with the same assertions on the clean T1 baseline. Four legacy checkpoint
+  fixture cases are tracked by [#553](https://github.com/zidage/AlcedoStudio/issues/553).
+  The transfer test that rejects the color wheel schema's version field is tracked by
+  [#554](https://github.com/zidage/AlcedoStudio/issues/554).
+- `qmlformat` parsed the modified panel and `lrelease` compiled both translation catalogs.
+  Live UI checks were skipped as requested. The existing catalog, parser, and history
+  presentation units remain the owners of their respective field tables and dispatch logic.
 
 ### T3. Viewport bounds and qualification
 

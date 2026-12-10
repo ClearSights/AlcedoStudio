@@ -1054,6 +1054,25 @@ TEST(DocumentTransferTest, PartialDrtPasteKeepsUnselectedTargetRootValues) {
             target_film_grain_json.dump());
 }
 
+TEST(DocumentTransferTest, SelectivePasteCreatesTextureAndExplicitNeutralClearsIt) {
+  auto                        source = CreateDefaultPipelineDocument();
+  const auto                  target = CreateDefaultPipelineDocument();
+  AdjustmentTransferSelection selection;
+  selection.nodes.push_back(
+      {source.Drt()->Id(),
+       {{AdjustmentTransferItemKind::Adjustment, source.Drt()->TextureAdjustmentId()}}});
+  const auto neutral = AdjustmentTransferPackageBuilder::Build(source, selection);
+  ASSERT_EQ(neutral.drt_post_.adjustments.size(), 1u);
+  EXPECT_FLOAT_EQ(neutral.drt_post_.adjustments.front().params.at("texture").get<float>(), 0.0f);
+
+  source.Drt()->SetTextureAmount(48.0f);
+  const auto enhanced = AdjustmentTransferPackageBuilder::Build(source, selection);
+  const auto textured = ApplyPasteToClone(PlanSelectivePaste(enhanced, target), target);
+  EXPECT_FLOAT_EQ(textured.Drt()->TextureAmount(), 48.0f);
+  const auto reset = ApplyPasteToClone(PlanSelectivePaste(neutral, textured), textured);
+  EXPECT_FLOAT_EQ(reset.Drt()->TextureAmount(), 0.0f);
+}
+
 TEST(DocumentTransferTest, RemappedSourceDefaultGradeStaysDefault) {
   auto source = CreateDefaultPipelineDocument();
   ASSERT_TRUE(AddCleanColorGrade(source, NodeId{"drt"}, NodeId{"grade.b"}).empty());

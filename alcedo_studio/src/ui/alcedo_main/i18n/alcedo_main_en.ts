@@ -2183,8 +2183,12 @@ Original source files on disk will be kept.</source>
     </message>
     <message>
         <location line="+37"/>
+        <source>Grain and Halation</source>
+        <translation>Grain and Halation</translation>
+    </message>
+    <message>
         <source>Texture</source>
-        <translation type="unfinished"></translation>
+        <translation>Texture</translation>
     </message>
     <message>
         <location line="+1"/>

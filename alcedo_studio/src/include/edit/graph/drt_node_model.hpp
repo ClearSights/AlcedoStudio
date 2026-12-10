@@ -306,6 +306,17 @@ class DrtNodeModel final : public INodeModel {
   [[nodiscard]] auto FindAdjustmentIdByType(const OperatorTypeId& type) const
       -> const AdjustmentInstanceId*;
 
+  /// Identity of the Texture field even before its first nonzero edit.
+  [[nodiscard]] auto TextureAdjustmentId() const -> AdjustmentInstanceId;
+  /// Texture percentage points. A missing optional adjustment reads as zero.
+  [[nodiscard]] auto TextureAmount() const -> float;
+  /// Applies a finite amount and inserts Texture before Clarity on the first nonzero edit.
+  void               SetTextureAmount(float amount);
+  /// Restores the absent field when history reverses the first Texture edit.
+  void               RemoveTexture();
+  /// Indices in execution order, with Texture immediately before Clarity when present.
+  [[nodiscard]] auto PostProcessingOrder() const -> std::vector<std::size_t>;
+
   /**
    * @brief Insert a DRT/Post-owned adjustment.
    * @throws std::runtime_error when @p model is Color Grade-owned or unsupported.

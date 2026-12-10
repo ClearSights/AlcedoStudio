@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <stdexcept>
+#include <string>
 #include <string_view>
 
 #include "edit/operators/models/builtin_type_ids.hpp"
@@ -63,6 +65,11 @@ class ScalarOperatorModel final
   }
 
   void LoadJson(const nlohmann::json& json) override {
+    if constexpr (requires { Traits::kRequiredJsonKey; }) {
+      if (!json.contains(Traits::kJsonKey) || !json.at(Traits::kJsonKey).is_number()) {
+        throw std::invalid_argument(std::string{Traits::kJsonKey} + " requires a number");
+      }
+    }
     float value = Traits::kDefault;
     if (json.contains(Traits::kJsonKey) && json[Traits::kJsonKey].is_number()) {
       value = json_util::ToFloat(json[Traits::kJsonKey], Traits::kJsonKey.data());
@@ -169,6 +176,19 @@ struct VibranceTraits {
   static constexpr float            kMax            = 100.0f;
 };
 
+struct TextureTraits {
+  using Payload = ScalarFloatPayload;
+  enum class Dirty : std::uint32_t { None = 0, Value = 1U << 0, All = Value };
+  static auto TypeId() -> const OperatorTypeId& { return type_ids::Texture(); }
+  static constexpr std::string_view kJsonKey         = "texture";
+  static constexpr std::string_view kDisplayName     = "Texture";
+  static constexpr std::string_view kInstanceSuffix  = "texture";
+  static constexpr bool             kRequiredJsonKey = true;
+  static constexpr float            kDefault         = 0.0f;
+  static constexpr float            kMin             = -100.0f;
+  static constexpr float            kMax             = 100.0f;
+};
+
 struct ClarityTraits {
   using Payload = ScalarFloatPayload;
   enum class Dirty : std::uint32_t { None = 0, Value = 1U << 0, All = Value };
@@ -227,6 +247,7 @@ using ShadowsModel    = ScalarOperatorModel<ShadowsTraits>;
 using HighlightsModel = ScalarOperatorModel<HighlightsTraits>;
 using SaturationModel = ScalarOperatorModel<SaturationTraits>;
 using VibranceModel   = ScalarOperatorModel<VibranceTraits>;
+using TextureModel    = ScalarOperatorModel<TextureTraits>;
 using ClarityModel    = ScalarOperatorModel<ClarityTraits>;
 using HalationModel   = ScalarOperatorModel<HalationTraits>;
 using FilmGrainModel  = ScalarOperatorModel<FilmGrainTraits>;

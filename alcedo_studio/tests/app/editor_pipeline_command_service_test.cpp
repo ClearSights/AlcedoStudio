@@ -683,6 +683,29 @@ TEST(EditorPipelineCommandServiceTest, PublishClarityWritesDrtModelAndRejectsGra
   EXPECT_EQ(CanonicalPipelineDocumentJson(document), before);
 }
 
+TEST(EditorPipelineCommandServiceTest, TextureTargetsTheDrtAndInsertsOnlyOnValidNonzeroWrite) {
+  auto        document = CreateDefaultPipelineDocument();
+  const auto  original = CanonicalPipelineDocumentJson(document);
+  std::string error;
+  const auto  target = CompleteCurrentPanelParameterTarget(document, "texture", &error);
+  ASSERT_TRUE(target.has_value()) << error;
+  EXPECT_EQ(target->owner_kind, EditorParameterOwnerKind::DrtPost);
+  EXPECT_EQ(target->adjustment_instance_id, AdjustmentInstanceId{"drt.texture"});
+  ASSERT_TRUE(ApplyEditorParameterPatch(document, *target, {{"texture", 0.0}}, &error)) << error;
+  EXPECT_FALSE(ApplyEditorParameterPatch(document, *target, {{"texture", "high"}}, &error));
+  auto invalid_target                   = *target;
+  invalid_target.adjustment_instance_id = AdjustmentInstanceId{"drt.clarity"};
+  EXPECT_FALSE(ApplyEditorParameterPatch(document, invalid_target, {{"texture", 70.0}}, &error));
+  EXPECT_EQ(CanonicalPipelineDocumentJson(document), original);
+  ASSERT_TRUE(ApplyEditorParameterPatch(document, *target, {{"texture", -150.0}}, &error)) << error;
+  EXPECT_FLOAT_EQ(document.Drt()->TextureAmount(), -100.0f);
+  EXPECT_EQ(document.Drt()->AdjustmentIdAt(0), AdjustmentInstanceId{"drt.texture"});
+  EXPECT_EQ(document.Drt()->AdjustmentIdAt(1), AdjustmentInstanceId{"drt.clarity"});
+  ASSERT_TRUE(ApplyEditorParameterPatch(document, *target, {{"texture", 0.0}}, &error)) << error;
+  EXPECT_NE(document.Drt()->FindAdjustment(target->adjustment_instance_id), nullptr);
+  EXPECT_FLOAT_EQ(document.Drt()->TextureAmount(), 0.0f);
+}
+
 TEST(EditorPipelineCommandServiceTest, MissingAdjustmentInstanceLeavesDocumentUnchanged) {
   auto       document           = CreateDefaultPipelineDocument();
   const auto before             = CanonicalPipelineDocumentJson(document);

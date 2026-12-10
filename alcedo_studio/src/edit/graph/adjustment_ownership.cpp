@@ -101,6 +101,9 @@ auto OwnerOfAdjustment(const OperatorTypeId& type) -> AdjustmentParameterOwner {
       return AdjustmentParameterOwner::ColorGrade;
     }
   }
+  if (type == type_ids::Texture()) {
+    return AdjustmentParameterOwner::DrtPost;
+  }
   for (const auto& owned : DrtPostAdjustmentTypes()) {
     if (type == owned) {
       return AdjustmentParameterOwner::DrtPost;
@@ -142,13 +145,17 @@ void RequireAdjustmentOwner(const OperatorTypeId& type, AdjustmentParameterOwner
 void RequireCompleteDrtPostTypes(std::span<const OperatorTypeId> present,
                                  std::string_view                context) {
   const auto required = DrtPostAdjustmentTypes();
-  if (present.size() != required.size()) {
-    throw std::runtime_error(std::string{context} +
-                             ": DRT/Post must contain Clarity, Sharpen, Halation, and Film Grain");
-  }
-  bool seen[4] = {};
+  std::array<bool, 4> seen{};
+  bool                has_texture = false;
   for (const auto& type : present) {
     RequireAdjustmentOwner(type, AdjustmentParameterOwner::DrtPost, context);
+    if (type == type_ids::Texture()) {
+      if (has_texture) {
+        throw std::runtime_error(std::string{context} + ": duplicate DRT/Post Texture");
+      }
+      has_texture = true;
+      continue;
+    }
     bool matched = false;
     for (std::size_t index = 0; index < required.size(); ++index) {
       if (type != required[index]) {

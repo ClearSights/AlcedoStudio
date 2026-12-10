@@ -43,6 +43,7 @@ BuiltinAdjustmentCatalog::BuiltinAdjustmentCatalog() {
   Register({type_ids::Vibrance(), "Vibrance", MakeFactory<VibranceModel>()});
   Register({type_ids::ColorWheel(), "Color Wheel", MakeFactory<ColorWheelModel>()});
   Register({type_ids::Lmt(), "LMT", MakeFactory<LmtModel>()});
+  Register({type_ids::Texture(), "Texture", MakeFactory<TextureModel>()});
   Register({type_ids::Clarity(), "Clarity", MakeFactory<ClarityModel>()});
   Register({type_ids::Sharpen(), "Sharpen", MakeFactory<SharpenModel>()});
   Register({type_ids::Halation(), "Halation", MakeFactory<HalationModel>()});

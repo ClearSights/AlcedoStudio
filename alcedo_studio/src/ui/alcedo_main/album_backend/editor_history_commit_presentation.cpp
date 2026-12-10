@@ -202,6 +202,8 @@ auto DisplayName(std::optional<EditorAdjustmentField> field) -> QString {
       return QStringLiteral("Color Wheel");
     case EditorAdjustmentField::Lut:
       return QStringLiteral("LUT");
+    case EditorAdjustmentField::Texture:
+      return QStringLiteral("Texture");
     case EditorAdjustmentField::Clarity:
       return QStringLiteral("Clarity");
     case EditorAdjustmentField::Sharpen:
@@ -276,6 +278,7 @@ auto IconResource(std::optional<EditorAdjustmentField> field) -> QString {
       return QStringLiteral(":/history_icons/file-sliders.svg");
     case EditorAdjustmentField::Clarity:
       return QStringLiteral(":/history_icons/focus.svg");
+    case EditorAdjustmentField::Texture:
     case EditorAdjustmentField::Sharpen:
     case EditorAdjustmentField::FilmGrain:
       return QStringLiteral(":/history_icons/scan-line.svg");
@@ -797,6 +800,9 @@ auto BuildSummary(std::optional<EditorAdjustmentField> field, const nlohmann::js
     case EditorAdjustmentField::Vibrance:
       return SignedScalar(JsonNumberAtPath(before, {"vibrance"}),
                           JsonNumberAtPath(after, {"vibrance"}));
+    case EditorAdjustmentField::Texture:
+      return SignedScalar(JsonNumberAtPath(before, {"texture"}).value_or(0.0),
+                          JsonNumberAtPath(after, {"texture"}).value_or(0.0));
     case EditorAdjustmentField::Clarity:
       return SignedScalar(JsonNumberAtPath(before, {"clarity"}),
                           JsonNumberAtPath(after, {"clarity"}));

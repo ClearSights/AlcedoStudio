@@ -240,7 +240,14 @@ auto RemapGradeEntry(const TransferColorGradeValue& grade, TransferIdentitySourc
   return remapped;
 }
 
+void AppendParameterChange(const PipelineDocument& root, const EditorParameterTarget& target,
+                           const nlohmann::json&            selected_value,
+                           std::vector<PipelineEditChange>* changes);
+
 auto DrtFieldKeyForType(const OperatorTypeId& type) -> std::string {
+  if (type == type_ids::Texture()) {
+    return "texture";
+  }
   if (type == type_ids::Clarity()) {
     return "clarity";
   }
@@ -316,6 +323,17 @@ void AppendDrtParameterChanges(const PipelineDocument& root, const TransferDrtPo
 
   std::map<std::string, const nlohmann::json*> incoming;
   for (const auto& item : drt_post.adjustments) {
+    if (item.type == type_ids::Texture()) {
+      // An explicitly copied neutral Texture does not create an entry on a neutral target.
+      if (item.params.at("texture").get<float>() != 0.0f || drt->TextureAmount() != 0.0f) {
+        const EditorParameterTarget target{.owner_kind = EditorParameterOwnerKind::DrtPost,
+                                           .node_id    = drt->Id(),
+                                           .adjustment_instance_id = drt->TextureAdjustmentId(),
+                                           .field_key              = "texture"};
+        AppendParameterChange(root, target, item.params, changes);
+      }
+      continue;
+    }
     incoming.emplace(std::string{item.type.Text()}, &item.params);
   }
   for (std::size_t index = 0; index < drt->AdjustmentCount(); ++index) {

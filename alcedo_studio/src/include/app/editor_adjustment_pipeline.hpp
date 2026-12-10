@@ -54,6 +54,7 @@ enum class EditorAdjustmentField {
   AldrtCoupling,
   AldrtHueFlow,
   AldrtGamutHueFlow,
+  Texture,
 };
 
 /// Every accepted field key with the adjustment it controls, including the aliases that panels

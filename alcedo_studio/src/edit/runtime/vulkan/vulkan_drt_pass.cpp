@@ -29,6 +29,7 @@
 #include "edit/runtime/vulkan/vulkan_neighbor_dispatch.hpp"
 #include "edit/runtime/vulkan/vulkan_parameter_address.hpp"
 #include "edit/runtime/vulkan/vulkan_scene_view.hpp"
+#include "edit/runtime/vulkan/vulkan_texture_pass.hpp"
 #include "vulkan/vulkan_drt_kernels.hpp"
 
 namespace alcedo {
@@ -89,6 +90,18 @@ struct VulkanDrtOps : VulkanNeighborOps {
   /// ALDRT has a Vulkan implementation only (aldrt_display_transform_plan.md, phase AL1).
   static constexpr bool        kImplementsAldrt     = true;
   static constexpr const char* kBackendName         = "Vulkan";
+
+  /// Adjusts medium detail in the encoded output of the display transform.
+  static void DispatchTexture(VulkanRenderDevice& device, const FrameSceneBinding& src,
+                              const FrameSceneBinding& dst, float amount, const ExecutionPlan& plan,
+                              const DrtNodeModel& drt) {
+    const auto space =
+        DrtOutputResolver::ResolveNodeEncodingSpace(drt, plan.output_color_override, kErrorPrefix);
+    const auto eotf =
+        DrtOutputResolver::ResolveNodeEotf(drt, plan.output_color_override, kErrorPrefix);
+    RecordVulkanTexture(device, src, dst, amount, plan.geometry,
+                        {ColorUtils::ColorSpaceToGamutId(space), eotf});
+  }
 
   /// The DRT/Post Film Grain of ACES 2.0 and ALDRT (phase VK14).
   static void DispatchFilmGrain(VulkanRenderDevice& device, const FrameSceneBinding& src,

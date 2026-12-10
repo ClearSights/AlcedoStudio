@@ -174,8 +174,11 @@ auto MixGrade(ContentHash& hash, const ColorGradeNodeModel& grade) -> void {
 }
 
 auto MixDrtPost(ContentHash& hash, const DrtNodeModel& drt) -> void {
-  hash.MixU64(drt.AdjustmentCount());
-  for (std::size_t index = 0; index < drt.AdjustmentCount(); ++index) {
+  const bool neutral_texture = drt.TextureAmount() == 0.0f;
+  const bool omit_texture    = neutral_texture && drt.FindAdjustmentIdByType(type_ids::Texture());
+  hash.MixU64(drt.AdjustmentCount() - static_cast<std::size_t>(omit_texture));
+  for (const auto index : drt.PostProcessingOrder()) {
+    if (omit_texture && drt.AdjustmentAt(index).Type() == type_ids::Texture()) continue;
     hash.MixText(drt.AdjustmentIdAt(index).Value());
     hash.MixText(drt.AdjustmentAt(index).Type().Text());
     hash.MixText(drt.AdjustmentAt(index).ToJson().dump());

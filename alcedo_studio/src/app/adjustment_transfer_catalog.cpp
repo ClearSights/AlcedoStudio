@@ -340,7 +340,7 @@ auto BuildDrtPostItems(const DrtNodeModel& drt, std::string* error)
   }
 
   std::vector<AdjustmentTransferItemDescriptor> items;
-  items.reserve(drt.AdjustmentCount() + 1);
+  items.reserve(drt.AdjustmentCount() + 2);
 
   AdjustmentTransferItemDescriptor params;
   params.kind          = AdjustmentTransferItemKind::DrtParameters;
@@ -350,7 +350,13 @@ auto BuildDrtPostItems(const DrtNodeModel& drt, std::string* error)
   params.source_order  = 0;
   items.push_back(std::move(params));
 
-  for (std::size_t index = 0; index < drt.AdjustmentCount(); ++index) {
+  for (const auto index : drt.PostProcessingOrder()) {
+    if (drt.AdjustmentAt(index).Type() == type_ids::Clarity() &&
+        drt.FindAdjustmentIdByType(type_ids::Texture()) == nullptr) {
+      items.push_back({AdjustmentTransferItemKind::Adjustment, AdjustmentTransferItemSection::Look,
+                       drt.TextureAdjustmentId(), type_ids::Texture(), "Texture", "0", true,
+                       static_cast<std::uint32_t>(items.size())});
+    }
     items.push_back(AdjustmentItemDescriptor(drt.AdjustmentIdAt(index),
                                              drt.AdjustmentAt(index),
                                              AdjustmentTransferItemSection::Look,

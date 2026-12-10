@@ -257,6 +257,22 @@ auto DrtOutputResolver::ResolveNodeMethod(const DrtNodeModel& drt, std::string_v
   return resolved;
 }
 
+auto DrtOutputResolver::ResolveNodeEncodingSpace(
+    const DrtNodeModel& drt, const std::optional<ExportColorProfileConfig>& export_encoding,
+    std::string_view caller) -> ColorUtils::ColorSpace {
+  if (export_encoding.has_value()) {
+    return DrtSpaceOfExportSpace(export_encoding->encoding_space);
+  }
+  const auto             space = drt.Params().EncodingSpace();
+  ColorUtils::ColorSpace resolved{};
+  if (!ToColorSpace(space, &resolved)) {
+    throw std::runtime_error(std::string(caller) +
+                             ": DrtOutputResolver: unsupported DRT encoding space " +
+                             std::to_string(static_cast<int>(space)) + ".");
+  }
+  return resolved;
+}
+
 auto DrtOutputResolver::ResolveNodeEotf(
     const DrtNodeModel& drt, const std::optional<ExportColorProfileConfig>& export_encoding,
     std::string_view caller) -> ColorUtils::EOTF {

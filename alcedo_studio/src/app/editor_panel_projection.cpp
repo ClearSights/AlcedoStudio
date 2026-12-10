@@ -309,6 +309,16 @@ auto ReadGradeWhiteBalance(const PipelineDocument& document, const EditorParamet
                      out);
 }
 
+auto ReadTexture(const PipelineDocument& document, const EditorParameterTarget& target,
+                 EditorPanelFieldPresentation* out, std::string* error) -> bool {
+  const auto* drt = document.Drt();
+  if (target.owner_kind != EditorParameterOwnerKind::DrtPost || drt == nullptr ||
+      drt->Id() != target.node_id || drt->TextureAdjustmentId() != target.adjustment_instance_id) {
+    return SetError(error, "Invalid DRT/Post Texture target");
+  }
+  return FinishField(target, EditorPanelScalarValue{"texture", drt->TextureAmount()}, out);
+}
+
 auto ReadClarity(const PipelineDocument& document, const EditorParameterTarget& target,
                  EditorPanelFieldPresentation* out, std::string* error) -> bool {
   return ReadDrtFlatScalar<ClarityModel>(document, target, "clarity", out, error);
@@ -568,6 +578,7 @@ auto EditorPanelAdapterTable::Production() -> EditorPanelAdapterTable {
     table.Add({"hls", "look", &ReadHls, true});
     table.Add({"color_wheel", "look", &ReadColorWheel, true});
     table.Add({"lut", "lut", &ReadLut, true});
+    table.Add({"texture", "post", &ReadTexture});
     table.Add({"clarity", "look", &ReadClarity});
     table.Add({"sharpen", "look", &ReadSharpen});
     table.Add({"film_grain", "look", &ReadFilmGrain});

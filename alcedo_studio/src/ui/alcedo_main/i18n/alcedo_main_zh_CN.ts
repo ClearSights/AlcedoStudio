@@ -3620,6 +3620,10 @@ Original source files on disk will be kept.</source>
     </message>
     <message>
         <location line="+37"/>
+        <source>Grain and Halation</source>
+        <translation>颗粒与光晕</translation>
+    </message>
+    <message>
         <source>Texture</source>
         <translation>纹理</translation>
     </message>

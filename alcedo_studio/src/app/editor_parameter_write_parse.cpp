@@ -935,6 +935,9 @@ auto ParseWriteOrThrow(std::string_view field, const nlohmann::json& params, Par
   if (field == "vibrance") {
     return ParseScalarWrite(params, field, "vibrance");
   }
+  if (field == "texture") {
+    return ParseScalarWrite(params, field, "texture");
+  }
   if (field == "clarity") {
     return ParseScalarWrite(params, field, "clarity");
   }

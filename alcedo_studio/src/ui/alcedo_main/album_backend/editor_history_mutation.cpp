@@ -434,6 +434,16 @@ auto EditorHistoryMutation::CommitAdjustment(const alcedo::EditorHistoryGuardHan
                                &recorded.after_model_json, error))
     return false;
 
+  // A Texture drag can create the optional Model in the working document. Returning the
+  // first drag to zero restores the absent Model and leaves history at the previous head.
+  if (locked_target.field_key == "texture" && recorded.before_model_json.empty() &&
+      recorded.after_model_json.contains("texture") && recorded.after_model_json.at("texture") == 0.0f) {
+    if (!ApplyEditorParameterValue(state->document->Document(), locked_target,
+                                   recorded.before_model_json, error)) {
+      return false;
+    }
+    recorded.after_model_json.clear();
+  }
   if (recorded.before_model_json == recorded.after_model_json) {
     ProjectDocumentEdit(*state, recorded);
     state->pending_document_sequence.erase(sequence);

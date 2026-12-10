@@ -22,6 +22,7 @@
 #include "app/pipeline_service.hpp"
 #include "edit/graph/color_grade_node_model.hpp"
 #include "edit/graph/develop_node_model.hpp"
+#include "edit/graph/drt_node_model.hpp"
 #include "edit/graph/i_node_model.hpp"
 #include "edit/graph/pipeline_graph_commands.hpp"
 #include "edit/graph/pipeline_graph_snapshot.hpp"
@@ -669,6 +670,38 @@ TEST_F(EditorDocumentHistoryTest, PostControlTargetsDrtAndRestoresOnUndo) {
   const auto restored = alcedo::PipelineDocument::FromJson(Working()->Document().ToJson());
   EXPECT_FLOAT_EQ(DocumentClarity(restored), 40.0f);
   EXPECT_EQ(restored.PrimaryGrade()->FindAdjustmentByType(alcedo::type_ids::Clarity()), nullptr);
+}
+
+TEST_F(EditorDocumentHistoryTest, TextureDragAtZeroKeepsTheHeadAndOneSettledEditIsReversible) {
+  std::string error;
+  const auto handle = history_.Acquire(42, &error);
+  ASSERT_TRUE(handle.valid) << error;
+  const auto root = Head();
+  const auto preview = WithDrtPostTarget({"texture", R"({"texture":-35.0})", false});
+  const auto release_zero = WithDrtPostTarget({"texture", R"({"texture":0.0})", true});
+  ASSERT_TRUE(history_.CaptureAdjustmentBeforePreview(handle, preview, &error)) << error;
+  EXPECT_FLOAT_EQ(Working()->Document().Drt()->TextureAmount(), -35.0f);
+  EXPECT_EQ(Head(), root);
+  ASSERT_TRUE(history_.CaptureAdjustmentBeforePreview(handle, release_zero, &error)) << error;
+  ASSERT_TRUE(history_.CommitAdjustment(handle, release_zero, &error)) << error;
+  EXPECT_EQ(Head(), root);
+  EXPECT_EQ(Working()->Document().Drt()->FindAdjustment(alcedo::AdjustmentInstanceId{"drt.texture"}),
+            nullptr);
+
+  ASSERT_TRUE(history_.CaptureAdjustmentBeforePreview(handle, preview, &error)) << error;
+  const auto release = WithDrtPostTarget({"texture", R"({"texture":-43.0})", true});
+  ASSERT_TRUE(history_.CaptureAdjustmentBeforePreview(handle, release, &error)) << error;
+  ASSERT_TRUE(history_.CommitAdjustment(handle, release, &error)) << error;
+  const auto edited = Head();
+  EXPECT_NE(edited, root);
+  EXPECT_FLOAT_EQ(Working()->Document().Drt()->TextureAmount(), -43.0f);
+  ASSERT_TRUE(history_.Undo(handle, &error)) << error;
+  EXPECT_EQ(Head(), root);
+  EXPECT_EQ(Working()->Document().Drt()->FindAdjustment(alcedo::AdjustmentInstanceId{"drt.texture"}),
+            nullptr);
+  ASSERT_TRUE(history_.Redo(handle, &error)) << error;
+  EXPECT_EQ(Head(), edited);
+  EXPECT_FLOAT_EQ(Working()->Document().Drt()->TextureAmount(), -43.0f);
 }
 
 auto BackboneNodeIds(const alcedo::PipelineDocument& document) -> std::vector<std::string> {

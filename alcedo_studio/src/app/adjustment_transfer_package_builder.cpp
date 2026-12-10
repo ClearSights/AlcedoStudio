@@ -165,8 +165,19 @@ auto BuildDrtPostEntry(const DrtNodeModel&                    drt,
     }
   }
 
-  const auto selected = SelectedAdjustmentIds(selection, drt);
-  for (std::size_t index = 0; index < drt.AdjustmentCount(); ++index) {
+  const auto            texture_id = drt.TextureAdjustmentId();
+  std::set<std::string> selected;
+  for (const auto& item : selection.items) {
+    if (item.kind != AdjustmentTransferItemKind::Adjustment) continue;
+    const auto id = item.adjustment_id.value_or(AdjustmentInstanceId{});
+    if (id == texture_id && drt.FindAdjustment(id) == nullptr) {
+      entry.adjustments.push_back({id, type_ids::Texture(), {{"texture", 0.0f}}});
+    } else {
+      const auto owned_id = RequireOwnedAdjustment(item, drt.Id(), drt.FindAdjustment(id));
+      selected.insert(std::string{owned_id.Value()});
+    }
+  }
+  for (const auto index : drt.PostProcessingOrder()) {
     const auto& id = drt.AdjustmentIdAt(index);
     if (!selected.contains(std::string{id.Value()})) {
       continue;

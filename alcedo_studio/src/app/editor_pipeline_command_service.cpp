@@ -61,7 +61,8 @@ auto ColorGradeOf(const PipelineDocument& document, const NodeId& id, std::strin
 }
 
 auto IsDrtPostAdjustmentField(std::string_view field) -> bool {
-  return field == "clarity" || field == "sharpen" || field == "halation" || field == "film_grain";
+  return field == "texture" || field == "clarity" || field == "sharpen" || field == "halation" ||
+         field == "film_grain";
 }
 
 auto OperatorTypeForCurrentPanelField(std::string_view field) -> const OperatorTypeId* {
@@ -78,6 +79,7 @@ auto OperatorTypeForCurrentPanelField(std::string_view field) -> const OperatorT
   if (field == "hls" || field == "HLS") return &type_ids::Hls();
   if (field == "color_wheel") return &type_ids::ColorWheel();
   if (field == "lut" || field == "ocio_lmt") return &type_ids::Lmt();
+  if (field == "texture") return &type_ids::Texture();
   if (field == "clarity") return &type_ids::Clarity();
   if (field == "sharpen") return &type_ids::Sharpen();
   if (field == "halation") return &type_ids::Halation();
@@ -115,6 +117,16 @@ auto ApplyEditorParameterPatch(PipelineDocument& document, const EditorParameter
 
 auto ApplyEditorParameterValue(PipelineDocument& document, const EditorParameterTarget& target,
                                const nlohmann::json& value, std::string* error) -> bool {
+  if (target.field_key == "texture" && value.is_object() && value.empty()) {
+    auto* drt = document.Drt();
+    if (target.owner_kind != EditorParameterOwnerKind::DrtPost || drt == nullptr ||
+        drt->Id() != target.node_id ||
+        drt->TextureAdjustmentId() != target.adjustment_instance_id) {
+      return SetError(error, "Invalid DRT/Post Texture target");
+    }
+    drt->RemoveTexture();
+    return true;
+  }
   auto write = ParseEditorParameterValue(target.field_key, value, error);
   if (!write.has_value()) {
     return false;
@@ -161,6 +173,14 @@ auto ReadEditorParameterJson(const PipelineDocument& document, const EditorParam
         const auto* drt = document.Drt();
         if (drt == nullptr || drt->Id() != target.node_id) {
           return SetError(error, "DRT node is missing: " + std::string(target.node_id.Value()));
+        }
+        if (target.field_key == "texture") {
+          if (drt->TextureAdjustmentId() != target.adjustment_instance_id) {
+            return SetError(error, "Invalid DRT/Post Texture target");
+          }
+          const auto* texture = drt->FindAdjustment(target.adjustment_instance_id);
+          *json               = texture == nullptr ? nlohmann::json::object() : texture->ToJson();
+          return true;
         }
         if (IsDrtPostAdjustmentField(target.field_key)) {
           const auto* model = DrtPostModel(*drt, target.adjustment_instance_id, error);
@@ -474,6 +494,12 @@ auto CompleteCurrentPanelParameterTarget(const PipelineDocument& document, std::
     if (drt == nullptr) {
       SetError(error, "DRT node is missing");
       return std::nullopt;
+    }
+    if (*type == type_ids::Texture()) {
+      target.owner_kind             = EditorParameterOwnerKind::DrtPost;
+      target.node_id                = drt->Id();
+      target.adjustment_instance_id = drt->TextureAdjustmentId();
+      return target;
     }
     const auto* instance = drt->FindAdjustmentIdByType(*type);
     if (instance == nullptr) {

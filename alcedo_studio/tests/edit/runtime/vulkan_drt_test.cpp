@@ -186,6 +186,19 @@ auto Render(VulkanRenderDevice& device, const ExecutionPlan& plan, const Prepare
 /// Linear AP1 for the display transform alone: the hue circle along x, the exposure from 2^-12 to
 /// 2^6 along y, and in each band of rows a chroma from 0 to beyond the AP1 gamut (a negative
 /// channel).
+auto MakeTextureScene(std::uint32_t width, std::uint32_t height) -> std::vector<float> {
+  std::vector<float> values(static_cast<std::size_t>(width) * height * 4);
+  for (std::uint32_t y = 0; y < height; ++y) {
+    for (std::uint32_t x = 0; x < width; ++x) {
+      const float value = 0.18f * std::exp2(0.16f * std::cos(0.785398163f * static_cast<float>(x)));
+      const auto  offset = (static_cast<std::size_t>(y) * width + x) * 4;
+      values[offset] = values[offset + 1] = values[offset + 2] = value;
+      values[offset + 3]                                       = 0.5f;
+    }
+  }
+  return values;
+}
+
 auto MakeLinearAp1(std::uint32_t width, std::uint32_t height) -> std::vector<float> {
   std::vector<float> values(static_cast<std::size_t>(width) * height * 4);
   for (std::uint32_t y = 0; y < height; ++y) {
@@ -765,6 +778,28 @@ TEST_F(VulkanDrtTest, InvalidRequestsFailBeforeACommand) {
                                       FrameSceneBinding::WorkImage(SceneWorkMember::Member0)),
                std::runtime_error);
   device.CancelRender();
+}
+
+TEST_F(VulkanDrtTest, TextureChangesDrtOutputAndNeutralPreservesTheOutputExactly) {
+  auto       document = MakeDocument();
+  const auto input    = MakeDisplayInput(80, 24);
+  SetSharpen(document, 20.0f);
+  const auto         source = MakeTextureScene(80, 24);
+  VulkanRenderDevice device;
+  const auto before = RenderDrtOnly(device, Compile(document, input), document, input, source);
+  document.Drt()->SetTextureAmount(95.0f);
+  const auto enhanced = RenderDrtOnly(device, Compile(document, input), document, input, source);
+  ASSERT_EQ(enhanced.size(), before.size());
+  EXPECT_NE(enhanced, before);
+  document.Drt()->SetTextureAmount(0.0f);
+  const auto dispatches_before = vulkan::ReadVulkanApiCounters().dispatches;
+  const auto neutral = RenderDrtOnly(device, Compile(document, input), document, input, source);
+  const auto neutral_dispatches = vulkan::ReadVulkanApiCounters().dispatches - dispatches_before;
+  document.Drt()->SetTextureAmount(95.0f);
+  const auto dispatches_after = vulkan::ReadVulkanApiCounters().dispatches;
+  RenderDrtOnly(device, Compile(document, input), document, input, source);
+  EXPECT_EQ(vulkan::ReadVulkanApiCounters().dispatches - dispatches_after, neutral_dispatches + 1);
+  EXPECT_EQ(neutral, before);
 }
 
 }  // namespace

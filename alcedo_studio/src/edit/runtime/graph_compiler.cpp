@@ -105,8 +105,8 @@ auto CompileAdjustmentAlgorithm(const OperatorTypeId& type) -> CompiledAdjustmen
   if (type == type_ids::Shadows() || type == type_ids::Highlights()) {
     return CompiledAdjustmentAlgorithm::LocalLaplacian;
   }
-  if (type == type_ids::Clarity() || type == type_ids::Sharpen() || type == type_ids::Halation() ||
-      type == type_ids::FilmGrain()) {
+  if (type == type_ids::Texture() || type == type_ids::Clarity() || type == type_ids::Sharpen() ||
+      type == type_ids::Halation() || type == type_ids::FilmGrain()) {
     return CompiledAdjustmentAlgorithm::Neighborhood;
   }
   return CompiledAdjustmentAlgorithm::Pointwise;
@@ -391,7 +391,7 @@ auto CompileDrt(const DrtNodeModel& drt, GraphValueId scene_input, ExecutionPlan
                                            compiled.scene_linear,
                                            compiled.scene_output});
   GraphValueId step_input = compiled.scene_output;
-  for (std::size_t index = 0; index < drt.AdjustmentCount(); ++index) {
+  for (const auto index : drt.PostProcessingOrder()) {
     const auto& type = drt.AdjustmentAt(index).Type();
     drt_types.push_back(type);
     const auto algorithm = CompileAdjustmentAlgorithm(type);
@@ -402,7 +402,8 @@ auto CompileDrt(const DrtNodeModel& drt, GraphValueId scene_input, ExecutionPlan
     const auto instance = drt.AdjustmentIdAt(index);
     compiled.post_adjustments.push_back({instance, type, algorithm});
     parameters.push_back(instance);
-    const GraphValueId step_output{drt.Id(), PortId{"runtime.post." + std::to_string(index)}};
+    const GraphValueId step_output{
+        drt.Id(), PortId{"runtime.post." + std::to_string(compiled.post_adjustments.size() - 1)}};
     compiled.steps.push_back(CompiledDrtStep{CompiledDrtStepKind::Neighborhood, instance, type,
                                              step_input, step_output});
     step_input = step_output;

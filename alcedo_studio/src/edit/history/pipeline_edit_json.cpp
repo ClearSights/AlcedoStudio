@@ -351,8 +351,9 @@ void ValidateParameterTarget(const PipelineParameterTarget& target) {
       if (!target.mask_id.Empty()) {
         Fail("SetParameter: drt_post target must leave mask_id empty");
       }
-      if ((target.field_key == "clarity" || target.field_key == "sharpen" ||
-           target.field_key == "halation" || target.field_key == "film_grain") &&
+      if ((target.field_key == "texture" || target.field_key == "clarity" ||
+           target.field_key == "sharpen" || target.field_key == "halation" ||
+           target.field_key == "film_grain") &&
           target.adjustment_instance_id.Empty()) {
         Fail("SetParameter: drt_post target requires adjustment_instance_id");
       }

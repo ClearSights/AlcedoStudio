@@ -121,6 +121,10 @@ class DrtPostExecutor {
         throw std::runtime_error(std::string{Ops::kErrorPrefix} +
                                  ": DRT/Post adjustment is not a neighborhood operation");
       }
+      if (*behavior == AdjustmentBehavior::Texture && plan.film_scan_linear_output &&
+          method == DrtMethod::FilmPrint) {
+        continue;
+      }
       const ParameterSlotKey key{drt->Id(), compiled.instance_id};
       Ops::RefreshNeighborhoodAdjustment(device, *model, key, *behavior);
       auto neighbor = MakeGradeNeighborParams(*model, *behavior, plan.geometry);
@@ -188,8 +192,10 @@ class DrtPostExecutor {
         }
       } else {
         const auto& work = works[index - 1];
-        if (static_cast<AdjustmentBehavior>(work.params.behavior) ==
-            AdjustmentBehavior::FilmGrain) {
+        const auto  behavior = static_cast<AdjustmentBehavior>(work.params.behavior);
+        if (behavior == AdjustmentBehavior::Texture) {
+          Ops::DispatchTexture(device, current, dest, work.params.amount, plan, *drt);
+        } else if (behavior == AdjustmentBehavior::FilmGrain) {
           Ops::DispatchFilmGrain(device, current, dest, *film_grain,
                                  MakeDrtPostFilmGrainEncoding(*drt, plan, Ops::kErrorPrefix),
                                  plan.geometry, width, height);

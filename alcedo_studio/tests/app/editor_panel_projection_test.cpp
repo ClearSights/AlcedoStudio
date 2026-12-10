@@ -182,6 +182,23 @@ void SetOwnedScalars(PipelineDocument& document) {
 
 }  // namespace
 
+TEST(EditorPanelProjectionTest, MissingTextureProjectsNeutralAndTheActiveValueIsSigned) {
+  auto        document = CreateDefaultPipelineDocument();
+  std::string error;
+  for (float amount : {0.0f, -34.0f, 0.0f}) {
+    document.Drt()->SetTextureAmount(amount);
+    EditorPanelProjection projection;
+    ASSERT_TRUE(ProjectCurrentPanelFields(document, 1, &projection, &error)) << error;
+    const auto* texture = FindField(projection, "texture");
+    ASSERT_NE(texture, nullptr);
+    const auto* scalar = std::get_if<EditorPanelScalarValue>(&texture->value);
+    ASSERT_NE(scalar, nullptr);
+    EXPECT_EQ(scalar->display_key, "texture");
+    EXPECT_FLOAT_EQ(scalar->value, amount);
+    EXPECT_EQ(texture->source.owner_kind, EditorParameterOwnerKind::DrtPost);
+  }
+}
+
 TEST(EditorPanelProjectionTest, FilmPrintMethodProjectsItsOwnName) {
   auto               document = CreateDefaultPipelineDocument();
   DrtParameterUpdate update;

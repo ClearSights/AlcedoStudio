@@ -88,8 +88,9 @@ struct EditorParameterTarget {
       if (target.node_id.Empty()) {
         return "Editor parameter target requires node_id";
       }
-      if ((target.field_key == "clarity" || target.field_key == "sharpen" ||
-           target.field_key == "halation" || target.field_key == "film_grain") &&
+      if ((target.field_key == "texture" || target.field_key == "clarity" ||
+           target.field_key == "sharpen" || target.field_key == "halation" ||
+           target.field_key == "film_grain") &&
           target.adjustment_instance_id.Empty()) {
         return "DRT/Post parameter target requires adjustment_instance_id";
       }
