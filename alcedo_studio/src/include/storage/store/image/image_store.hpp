@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -42,6 +43,9 @@ class ImageStore {
   void RemoveImageByType(const ImageType type);
 
   void UpdateImage(const std::shared_ptr<Image> image);
+  /// Apply an idempotent field edit to one stored image under the database lock.
+  /// Throws if the image is missing or the database rejects the update.
+  void ApplyFieldEdit(image_id_t id, const std::function<void(Image&)>& edit);
   // Bulk-update a batch of images in a single transaction, keyed by image id.
   void UpdateImages(std::span<const std::pair<image_id_t, std::shared_ptr<Image>>> updates);
   

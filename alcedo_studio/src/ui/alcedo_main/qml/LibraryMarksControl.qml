@@ -98,7 +98,7 @@ Rectangle {
             return
         const result = appModules.libraryMutations.RateTargetsAsUser(targets(), rating)
         const batch = result && result.batch === true
-        const ok = result && (batch ? result.started === true : result.success === true)
+        const ok = result && result.started === true
         if (!ok) {
             if (result && result.message)
                 root.messageRequested(result.message)

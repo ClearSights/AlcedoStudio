@@ -24,6 +24,17 @@ struct ProjectRatingRecoveryRecord {
   uint8_t rating;
 };
 
+/// Operations with their own versioned payloads. The first journal format also has ratings.
+enum class ProjectRecoveryOperation : uint8_t {
+  kRating = 1,
+  kLibrary = 2,
+};
+
+struct ProjectRecoveryRecord {
+  ProjectRecoveryOperation operation;
+  QByteArray payload;
+};
+
 /// A package identity and the journal byte offset through which its database was captured.
 struct ProjectRecoveryPublication {
   uint64_t checksum;
@@ -54,6 +65,8 @@ class ProjectRecoveryStore {
  public:
   using Mutation = std::function<void()>;
   using ReplayRating = std::function<void(ProjectRatingRecoveryRecord)>;
+  using ReplayRecord = std::function<void(const ProjectRecoveryRecord&)>;
+  using CommittedRecord = std::function<std::optional<ProjectRecoveryRecord>()>;
 
   [[nodiscard]] static auto DefaultRoot() -> std::filesystem::path;
   /// A fresh local entry takes ownership of a verified private package already on the root volume.
@@ -85,6 +98,11 @@ class ProjectRecoveryStore {
   /// Run the storage owner operation, then append and flush its validated recovery record.
   /// Every later mutation and capture fails until a failed append is retried successfully.
   void CommitRating(ProjectRatingRecoveryRecord record, const Mutation& mutation);
+  /// Append a known record after the owner succeeds, under the same lock as capture.
+  void Commit(const ProjectRecoveryRecord& record, const Mutation& mutation);
+  /// Let the owner return the committed values (such as allocated ids) under the capture lock.
+  /// A refused operation returns no record. Prepare any variable-size input before mutating.
+  void CommitGenerated(const CommittedRecord& mutation);
   /// Flush the same record again without running its database mutation a second time.
   void RetryAppend();
   /// Capture while replayable commits are excluded and return the exact durable journal offset.
@@ -94,6 +112,8 @@ class ProjectRecoveryStore {
   void RecordPublished(ProjectRecoveryPublication publication);
   /// Replay complete records after a verified offset through the original storage owners.
   void Replay(uint64_t offset, const ReplayRating& apply) const;
+  void ReplayRecords(uint64_t offset, const ReplayRecord& apply) const;
+  static auto DecodeRating(const QByteArray& payload) -> ProjectRatingRecoveryRecord;
   /// Retire when fully published, or after an explicitly recovered copy has opened.
   void Retire(bool recovered_copy = false);
 

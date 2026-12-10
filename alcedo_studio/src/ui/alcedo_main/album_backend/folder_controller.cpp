@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "app/album_browse_service.hpp"
+#include "app/project_library_mutations.hpp"
 #include "app/sleeve_error.hpp"
 #include "type/type.hpp"
 #include "ui/alcedo_main/album_backend/folder_controller.hpp"
@@ -725,7 +726,13 @@ auto FolderController::CreateFolderAt(const std::filesystem::path& parent_path, 
     return RefuseFolderEdit(FolderEditRefusal::kFailed, PL_TEXT("Folder service is unavailable."));
   }
 
-  const auto result = browse->CreateFolder(parent_path, trimmed->toStdWString());
+  AlbumFolderEditResult result;
+  try {
+    result = CommitLibraryFolder(*project_->handler().project(), LibraryFolderChange::kCreate,
+                                parent_path, trimmed->toStdWString());
+  } catch (const std::exception& error) {
+    return RefuseFolderEdit(FolderEditRefusal::kFailed, PL_TEXT("%1", QString::fromUtf8(error.what())));
+  }
   if (result.status_ != AlbumFolderEditStatus::Done) {
     return RefuseFolderEditStatus(FolderEdit::Create, result.status_, trimmed.value());
   }
@@ -765,7 +772,13 @@ auto FolderController::RenameFolderAt(const std::filesystem::path& folder_path,
     return RefuseFolderEdit(FolderEditRefusal::kFailed, PL_TEXT("Folder service is unavailable."));
   }
 
-  const auto result = browse->RenameFolder(folder_path, name->toStdWString());
+  AlbumFolderEditResult result;
+  try {
+    result = CommitLibraryFolder(*project_->handler().project(), LibraryFolderChange::kRename,
+                                folder_path, name->toStdWString());
+  } catch (const std::exception& error) {
+    return RefuseFolderEdit(FolderEditRefusal::kFailed, PL_TEXT("%1", QString::fromUtf8(error.what())));
+  }
   if (result.status_ != AlbumFolderEditStatus::Done) {
     return RefuseFolderEditStatus(FolderEdit::Rename, result.status_, name.value());
   }
@@ -802,7 +815,13 @@ auto FolderController::MoveFolderAt(const std::filesystem::path& folder_path,
     return RefuseFolderEdit(FolderEditRefusal::kFailed, PL_TEXT("Folder service is unavailable."));
   }
 
-  const auto result = browse->MoveFolder(folder_path, new_parent_path);
+  AlbumFolderEditResult result;
+  try {
+    result = CommitLibraryFolder(*project_->handler().project(), LibraryFolderChange::kMove,
+                                folder_path, new_parent_path);
+  } catch (const std::exception& error) {
+    return RefuseFolderEdit(FolderEditRefusal::kFailed, PL_TEXT("%1", QString::fromUtf8(error.what())));
+  }
   if (result.status_ != AlbumFolderEditStatus::Done) {
     return RefuseFolderEditStatus(FolderEdit::Move, result.status_, QString());
   }
@@ -845,7 +864,13 @@ auto FolderController::DeleteFolderAt(const std::filesystem::path& folder_path)
   const bool deleted_holds_current = IsAtOrBelow(current_folder_path_, folder_path);
   const auto next_path             = deleted_holds_current ? parent_path : std::filesystem::path{};
 
-  const auto result                = browse->DeleteFolder(folder_path);
+  AlbumFolderEditResult result;
+  try {
+    result = CommitLibraryFolder(*project_->handler().project(), LibraryFolderChange::kDelete,
+                                folder_path);
+  } catch (const std::exception& error) {
+    return RefuseFolderEdit(FolderEditRefusal::kFailed, PL_TEXT("%1", QString::fromUtf8(error.what())));
+  }
   if (result.status_ != AlbumFolderEditStatus::Done) {
     return RefuseFolderEditStatus(FolderEdit::Delete, result.status_, QString());
   }

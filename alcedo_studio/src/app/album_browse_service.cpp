@@ -279,7 +279,9 @@ auto AlbumBrowseService::IsValidFolderName(const file_name_t& name) -> bool {
 }
 
 auto AlbumBrowseService::CreateFolder(const std::filesystem::path& parent_folder_path,
-                                      const file_name_t&           name) -> AlbumFolderEditResult {
+                                      const file_name_t& name,
+                                      std::optional<sl_element_id_t> recorded_id)
+    -> AlbumFolderEditResult {
   AlbumFolderEditResult out;
   if (!sleeve_service_) {
     return out;
@@ -295,7 +297,7 @@ auto AlbumBrowseService::CreateFolder(const std::filesystem::path& parent_folder
       out.status_ = AlbumFolderEditStatus::UnknownFolder;
       return out;
     }
-    const auto [created, sync] = sleeve_service_->CreateFolderEntry(parent_folder_path, name);
+    const auto [created, sync] = sleeve_service_->CreateFolderEntry(parent_folder_path, name, recorded_id);
     if (!created.has_value()) {
       out.status_ = AlbumFolderEditStatus::NameTaken;
       return out;

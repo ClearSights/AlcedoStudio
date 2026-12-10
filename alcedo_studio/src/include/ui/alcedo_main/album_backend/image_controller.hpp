@@ -12,9 +12,11 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <unordered_map>
 #include <vector>
 
 #include "app/sleeve_error.hpp"
+#include "concurrency/thread_pool.hpp"
 #include "image/color_label.hpp"
 #include "type/type.hpp"
 #include "ui/alcedo_main/album_backend/mount_scan_coordinator.hpp"
@@ -188,11 +190,11 @@ class ImageController final : public QObject {
   struct RatingBatch {
     int                          rating_ = 0;
     std::vector<RatingTarget>    targets_{};
-    std::vector<int>             previous_view_ratings_{};
     std::vector<sl_element_id_t> unresolved_element_ids_{};
   };
 
   struct RatingBatchOutcome {
+    QString           error_;
     std::vector<bool> rated_{};  // per target
     bool              save_ok_ = false;
   };
@@ -203,6 +205,7 @@ class ImageController final : public QObject {
                                                const RatingBatch&                     batch,
                                                const std::function<bool(QString*)>&   save_job)
       -> RatingBatchOutcome;
+  void ShowPendingRatings(const RatingBatch& batch);
   [[nodiscard]] auto FinishRatingBatch(const RatingBatch&        batch,
                                        const RatingBatchOutcome& outcome) -> QVariantMap;
   // Shows ratings[i] for targets[i] in the library view state and the thumbnail model.
@@ -235,6 +238,7 @@ class ImageController final : public QObject {
   };
 
   struct MarkBatchOutcome {
+    QString           error_;
     std::vector<bool> marked_{};  // per target
     bool              save_ok_ = false;
   };
@@ -316,7 +320,12 @@ class ImageController final : public QObject {
   SemanticGenerationController* semantic_ = nullptr;
   InteractionPolicyController*  policy_   = nullptr;
   BackgroundTaskController*     background_tasks_ = nullptr;
-  QString                       rating_task_id_{};
+  struct PendingRating {
+    size_t count = 0;
+    int last_committed = -1;
+    int displayed = 0;
+  };
+  std::unordered_map<image_id_t, PendingRating> pending_ratings_;
   bool                          rating_batch_running_ = false;
   QString                       mark_task_id_{};
   bool                          mark_batch_running_ = false;
@@ -325,6 +334,8 @@ class ImageController final : public QObject {
   MountScanCoordinator*         mount_scans_    = nullptr;
   /// Held from the start of a delete of StartDeleteImages to its end (#1016).
   MountScanHold                 delete_scan_hold_;
+  // The joined worker drains before the controller releases state used by its completions.
+  ThreadPool                    rating_worker_{1};
 };
 
 }  // namespace alcedo::ui

@@ -52,6 +52,11 @@ class ProjectService {
   void UseRecoveryIdentity(const std::string& uuid);
   /// Replay a committed rating through the image store before publishing this runtime.
   void ReplayRecoveryRating(ProjectRatingRecoveryRecord record);
+  /// Commit a star rating for a live image, validating the element binding when it is supplied.
+  /// Throws on a stale selection, database error, or journal append failure.
+  void CommitLibraryRating(sl_element_id_t element, image_id_t image, int rating);
+  /// Reject an element/image pair that has changed since the request was queued.
+  void RequireLibraryImage(sl_element_id_t element, image_id_t image);
 
   auto GetStorage() const -> std::shared_ptr<Storage> { return storage_; }
 

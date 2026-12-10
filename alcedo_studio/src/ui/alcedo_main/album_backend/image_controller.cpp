@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <exception>
+#include <future>
 #include <json.hpp>
 #include <memory>
 #include <numeric>
@@ -25,6 +26,7 @@
 
 #include "ai/ai_description.hpp"
 #include "ai/ai_rating.hpp"
+#include "app/project_library_mutations.hpp"
 #include "image/image.hpp"
 #include "sleeve/storage.hpp"
 #include "ui/alcedo_main/album_backend/background_task_controller.hpp"
@@ -89,10 +91,6 @@ using json                                                      = nlohmann::json
     QT_TRANSLATE_NOOP("Alcedo", "Failed to save rating reason."),
 });
 
-constexpr const char*           kManualAnnotationIdentity       = "manual";
-constexpr const char*           kManualAnnotationModel          = "user";
-constexpr const char*           kDescribeTaskId                 = "describe";
-constexpr const char*           kScoreTaskId                    = "rate";
 
 auto ToVariantIdList(const std::vector<sl_element_id_t>& ids) -> QVariantList {
   QVariantList out;
@@ -498,25 +496,6 @@ auto BuildInspectionResult(const AlbumItem* item, const std::shared_ptr<Image>& 
       {"tiles", tiles}};
 }
 
-void FillManualDescriptionIdentity(AiDescription& description) {
-  if (description.task_id_.empty()) description.task_id_ = kDescribeTaskId;
-  if (description.provider_id_.empty()) description.provider_id_ = kManualAnnotationIdentity;
-  if (description.model_id_.empty()) description.model_id_ = kManualAnnotationModel;
-  if (description.prompt_profile_id_.empty()) {
-    description.prompt_profile_id_ = kManualAnnotationIdentity;
-  }
-  if (description.rendition_kind_.empty()) description.rendition_kind_ = kManualAnnotationIdentity;
-}
-
-void FillManualRatingIdentity(AiRating& rating) {
-  if (rating.task_id_.empty()) rating.task_id_ = kScoreTaskId;
-  if (rating.provider_id_.empty()) rating.provider_id_ = kManualAnnotationIdentity;
-  if (rating.model_id_.empty()) rating.model_id_ = kManualAnnotationModel;
-  if (rating.prompt_profile_id_.empty()) rating.prompt_profile_id_ = kManualAnnotationIdentity;
-  if (rating.rendition_kind_.empty()) rating.rendition_kind_ = kManualAnnotationIdentity;
-  if (rating.rubric_id_.empty()) rating.rubric_id_ = kManualAnnotationIdentity;
-  if (rating.rubric_version_.empty()) rating.rubric_version_ = kManualAnnotationIdentity;
-}
 }  // namespace
 
 ImageController::ImageController(ProjectModule* project, LibraryModule* library,
@@ -827,7 +806,13 @@ auto ImageController::LinkImagesToFolder(const QVariantList& targetEntries,
     }
   }
 
-  const auto link_result = browse->LinkFilesToFolder(ids, target_folder_id.value());
+  AlbumDeleteResult link_result;
+  try {
+    link_result = CommitLibraryLinks(*ph.project(), target_folder_id.value(), ids);
+  } catch (const std::exception& error) {
+    result["message"] = QString::fromUtf8(error.what());
+    return result;
+  }
 
   std::vector<sl_element_id_t> added_ids;
   added_ids.reserve(link_result.deleted_files_.size());
@@ -964,7 +949,7 @@ auto ImageController::MakeDeleteJob(DeleteBatch batch) const
     -> std::function<DeleteBatchOutcome()> {
   const auto& ph   = project_->handler();
   const auto& proj = ph.project();
-  return [batch = std::move(batch), browse = proj->GetAlbumBrowseService(),
+  return [batch = std::move(batch), project = proj,
           image_pool = proj->GetImagePoolService(), export_svc = ph.export_service(),
           pipeline_svc = ph.pipeline_service(), save_job = ph.MakeSaveAndPackageJob()]() {
     DeleteBatchOutcome           outcome;
@@ -978,7 +963,7 @@ auto ImageController::MakeDeleteJob(DeleteBatch batch) const
     }
     try {
       const auto delete_result =
-          browse->DeleteFilesInFolderByElementIds(batch.folder_id_, delete_element_ids);
+          CommitLibraryRemoval(*project, batch.folder_id_, delete_element_ids);
       outcome.refusal_                  = delete_result.refusal_;
       outcome.kept_mounted_element_ids_ = delete_result.kept_mounted_element_ids_;
       outcome.deleted_element_ids_.reserve(delete_result.deleted_files_.size());
@@ -1025,8 +1010,7 @@ auto ImageController::MakeDeleteJob(DeleteBatch batch) const
     }
     if (!cleanup_image_ids.empty() && image_pool) {
       try {
-        image_pool->RemoveBatch(cleanup_image_ids);
-        image_pool->SyncWithStorage();
+        image_pool->EvictRemovedImages(cleanup_image_ids);
       } catch (...) {
         outcome.save_ok_ = false;
       }
@@ -1310,6 +1294,13 @@ auto ImageController::GetImageRating(uint elementId, uint imageId) -> QVariantMa
     return result;
   }
 
+  if (const auto pending = pending_ratings_.find(target.image_id_);
+      pending != pending_ratings_.end()) {
+    result["success"] = true;
+    result["rating"] = pending->second.displayed;
+    return result;
+  }
+
   try {
     const int rating =
         image_pool->Read<int>(target.image_id_, [](const std::shared_ptr<Image>& image) -> int {
@@ -1337,116 +1328,8 @@ auto ImageController::GetImageRating(uint elementId, uint imageId) -> QVariantMa
 }
 
 auto ImageController::SetImageRating(uint elementId, uint imageId, int rating) -> QVariantMap {
-  QVariantMap result{{"success", false}, {"message", QString{}}, {"rating", 0}};
-
-  if (rating < ExifDisplayMetaData::kMinRating || rating > ExifDisplayMetaData::kMaxRating) {
-    const auto msg    = PL_TEXT("Rating must be between 0 and 5.");
-    result["message"] = msg.Render();
-    return result;
-  }
-
-  auto& ph = project_->handler();
-  if (ph.project_loading()) {
-    const auto msg = PL_TEXT("Project is loading. Please wait.");
-    status_->SetTaskState(msg, 0, false);
-    result["message"] = msg.Render();
-    return result;
-  }
-  if (!ph.project()) {
-    const auto msg = PL_TEXT("No project is loaded.");
-    status_->SetTaskState(msg, 0, false);
-    result["message"] = msg.Render();
-    return result;
-  }
-
-  const RatingTarget target = ResolveRatingTarget(elementId, imageId);
-  if (target.image_id_ == 0) {
-    const auto msg = PL_TEXT("No valid image was selected.");
-    status_->SetTaskState(msg, 0, false);
-    result["message"] = msg.Render();
-    return result;
-  }
-
-  auto proj       = ph.project();
-  auto image_pool = proj->GetImagePoolService();
-  if (!image_pool) {
-    const auto msg = PL_TEXT("Image service is unavailable.");
-    status_->SetTaskState(msg, 0, false);
-    result["message"] = msg.Render();
-    return result;
-  }
-
-  try {
-    image_pool->Write_NoSync<void>(target.image_id_, [rating](const std::shared_ptr<Image>& image) {
-      if (!image) {
-        return;
-      }
-      ExifDisplayMetaData metadata;
-      if (image->has_exif_display_.load()) {
-        metadata = image->exif_display_;
-      } else if (image->has_exif_json_.load()) {
-        metadata.FromJson(image->exif_json_);
-      }
-      metadata.rating_ = ExifDisplayMetaData::NormalizeRating(rating);
-      image->SetExifDisplayMetaData(std::move(metadata));
-    });
-
-    const auto sync_status = image_pool->SyncWithStorage();
-    const auto failed_it =
-        std::find_if(sync_status.failed_images_.begin(), sync_status.failed_images_.end(),
-                     [target](const ImagePoolSyncErrorResult& error) {
-                       return error.image_id_ == target.image_id_;
-                     });
-    if (failed_it != sync_status.failed_images_.end()) {
-      const auto msg = PL_TEXT("Failed to save image rating.");
-      status_->SetTaskState(msg, 0, false);
-      result["message"] = msg.Render();
-      return result;
-    }
-
-    for (auto& item : library_->view_state().all_images_) {
-      if ((target.element_id_ != 0 && item.element_id == target.element_id_) ||
-          (target.element_id_ == 0 && item.image_id == target.image_id_)) {
-        item.rating = rating;
-      }
-    }
-    library_->model().updateRating(target.element_id_, target.image_id_, rating);
-    library_->NoteRatingsChanged();
-
-    bool save_ok = true;
-    try {
-      if (!ph.meta_path().empty()) {
-        proj->SaveProject(ph.meta_path());
-      }
-      QString ignored_error;
-      if (!ph.PackageCurrentProjectFiles(&ignored_error)) {
-        save_ok = false;
-      }
-    } catch (...) {
-      save_ok = false;
-    }
-
-    auto msg = rating == 0 ? PL_TEXT("Image rating cleared.")
-                           : PL_TEXT("Image rating set to %1/5.", rating);
-    if (!save_ok) {
-      msg = PL_TEXT("%1 Project state save failed.", msg.Render());
-    }
-    status_->SetServiceMessage(msg);
-    status_->SetTaskState(msg, save_ok ? 100 : 0, false);
-    if (save_ok) {
-      status_->ScheduleIdleTaskStateReset(1200);
-    }
-
-    result["success"] = true;
-    result["rating"]  = rating;
-    result["message"] = msg.Render();
-    return result;
-  } catch (...) {
-    const auto msg = PL_TEXT("Failed to save image rating.");
-    status_->SetTaskState(msg, 0, false);
-    result["message"] = msg.Render();
-    return result;
-  }
+  const QVariantMap target{{"elementId", elementId}, {"imageId", imageId}};
+  return SetImageRatings({target}, rating);
 }
 
 auto ImageController::PrepareRatingBatch(const QVariantList& targetEntries, int rating,
@@ -1524,34 +1407,24 @@ auto ImageController::ResolveBatchTargets(const QVariantList&           targetEn
 
 auto ImageController::SetViewRatings(const std::vector<RatingTarget>& targets,
                                      const std::vector<int>& ratings) -> std::vector<int> {
-  std::vector<int>                                previous(targets.size(), -1);
-  std::unordered_map<sl_element_id_t, size_t>     index_by_element;
-  std::unordered_map<image_id_t, size_t>          index_by_image;
+  std::vector<int> previous(targets.size(), -1);
+  std::unordered_map<image_id_t, size_t> index_by_image;
   for (size_t i = 0; i < targets.size(); ++i) {
-    if (targets[i].element_id_ != 0) {
-      index_by_element.emplace(targets[i].element_id_, i);
-    } else {
-      index_by_image.emplace(targets[i].image_id_, i);
-    }
+    index_by_image.emplace(targets[i].image_id_, i);
   }
 
-  // One pass over the view state for the whole batch.
+  // A Library photo has one image id even when several elements show it.
   for (auto& item : library_->view_state().all_images_) {
-    auto index_it = index_by_element.find(item.element_id);
-    if (index_it == index_by_element.end()) {
-      index_it = index_by_image.find(item.image_id);
-      if (index_it == index_by_image.end()) {
-        continue;
-      }
+    const auto found = index_by_image.find(item.image_id);
+    if (found == index_by_image.end()) {
+      continue;
     }
-    const size_t index = index_it->second;
-    if (previous[index] < 0) {
-      previous[index] = item.rating;
+    const auto i = found->second;
+    if (previous[i] < 0) {
+      previous[i] = item.rating;
     }
-    item.rating = ratings[index];
-  }
-  for (size_t i = 0; i < targets.size(); ++i) {
-    library_->model().updateRating(targets[i].element_id_, targets[i].image_id_, ratings[i]);
+    item.rating = ratings[i];
+    library_->model().updateRating(item.element_id, item.image_id, ratings[i]);
   }
   return previous;
 }
@@ -1562,51 +1435,18 @@ auto ImageController::PersistRatingBatch(const std::shared_ptr<ProjectService>& 
     -> RatingBatchOutcome {
   RatingBatchOutcome outcome;
   outcome.rated_.assign(batch.targets_.size(), false);
-  auto image_pool = project ? project->GetImagePoolService() : nullptr;
-  if (!image_pool) {
+  if (!project) {
     return outcome;
   }
 
-  const int rating = batch.rating_;
-  try {
-    // Mark every image MODIFIED in memory first. The single SyncWithStorage below
-    // writes all of them in one batched UpdateImages transaction.
-    for (size_t i = 0; i < batch.targets_.size(); ++i) {
-      try {
-        image_pool->Write_NoSync<void>(
-            batch.targets_[i].image_id_, [rating](const std::shared_ptr<Image>& image) {
-              if (!image) {
-                return;
-              }
-              ExifDisplayMetaData metadata;
-              if (image->has_exif_display_.load()) {
-                metadata = image->exif_display_;
-              } else if (image->has_exif_json_.load()) {
-                metadata.FromJson(image->exif_json_);
-              }
-              metadata.rating_ = ExifDisplayMetaData::NormalizeRating(rating);
-              image->SetExifDisplayMetaData(std::move(metadata));
-            });
-        outcome.rated_[i] = true;
-      } catch (...) {
-      }
+  for (size_t i = 0; i < batch.targets_.size(); ++i) {
+    const auto& target = batch.targets_[i];
+    try {
+      project->CommitLibraryRating(target.element_id_, target.image_id_, batch.rating_);
+      outcome.rated_[i] = true;
+    } catch (const std::exception& error) {
+      outcome.error_ = QString::fromUtf8(error.what());
     }
-
-    const auto sync_status = image_pool->SyncWithStorage();
-    if (!sync_status.failed_images_.empty()) {
-      std::unordered_set<image_id_t> sync_failed_image_ids;
-      for (const auto& error : sync_status.failed_images_) {
-        sync_failed_image_ids.insert(error.image_id_);
-      }
-      for (size_t i = 0; i < batch.targets_.size(); ++i) {
-        if (sync_failed_image_ids.count(batch.targets_[i].image_id_) > 0) {
-          outcome.rated_[i] = false;
-        }
-      }
-    }
-  } catch (...) {
-    outcome.rated_.assign(batch.targets_.size(), false);
-    return outcome;
   }
 
   if (std::find(outcome.rated_.begin(), outcome.rated_.end(), true) != outcome.rated_.end()) {
@@ -1614,6 +1454,23 @@ auto ImageController::PersistRatingBatch(const std::shared_ptr<ProjectService>& 
     outcome.save_ok_ = save_job ? save_job(&ignored_error) : true;
   }
   return outcome;
+}
+
+void ImageController::ShowPendingRatings(const RatingBatch& batch) {
+  for (const auto& target : batch.targets_) {
+    auto& pending = pending_ratings_[target.image_id_];
+    ++pending.count;
+    pending.displayed = batch.rating_;
+  }
+  const auto before = SetViewRatings(batch.targets_,
+                                     std::vector<int>(batch.targets_.size(), batch.rating_));
+  for (size_t i = 0; i < batch.targets_.size(); ++i) {
+    auto& pending = pending_ratings_.at(batch.targets_[i].image_id_);
+    if (pending.count == 1) {
+      pending.last_committed = before[i];
+    }
+  }
+  library_->selection_marks()->ApplyRating(TargetElementIds(batch.targets_), batch.rating_);
 }
 
 auto ImageController::FinishRatingBatch(const RatingBatch&        batch,
@@ -1624,19 +1481,26 @@ auto ImageController::FinishRatingBatch(const RatingBatch&        batch,
   std::vector<int>             revert_ratings;
   for (size_t i = 0; i < batch.targets_.size(); ++i) {
     const auto& target = batch.targets_[i];
+    auto pending = pending_ratings_.find(target.image_id_);
     if (outcome.rated_[i]) {
       rated_ids.push_back(target.element_id_);
-      continue;
+      pending->second.last_committed = batch.rating_;
+    } else {
+      failed_ids.push_back(target.element_id_);
     }
-    failed_ids.push_back(target.element_id_);
-    if (i < batch.previous_view_ratings_.size() && batch.previous_view_ratings_[i] >= 0) {
-      revert_targets.push_back(target);
-      revert_ratings.push_back(batch.previous_view_ratings_[i]);
+    if (--pending->second.count == 0) {
+      if (!outcome.rated_[i] && pending->second.last_committed >= 0) {
+        revert_targets.push_back(target);
+        revert_ratings.push_back(pending->second.last_committed);
+      }
+      pending_ratings_.erase(pending);
     }
   }
-  // The view already shows the new rating. Put the old one back where the write failed.
   if (!revert_targets.empty()) {
     (void)SetViewRatings(revert_targets, revert_ratings);
+  }
+  if (pending_ratings_.empty()) {
+    library_->NoteRatingsChanged();
   }
 
   QVariantMap result{{"success", false},
@@ -1647,15 +1511,12 @@ auto ImageController::FinishRatingBatch(const RatingBatch&        batch,
                      {"failedElementIds", ToVariantIdList(failed_ids)}};
 
   if (rated_ids.empty()) {
-    // The marks control showed the change; read the stored ratings again.
-    library_->ScheduleSelectionMarksRead();
-    const auto msg = PL_TEXT("Failed to save image rating.");
+    const auto msg = outcome.error_.isEmpty() ? PL_TEXT("Failed to save image rating.")
+                                              : PL_TEXT("%1", outcome.error_);
     status_->SetTaskState(msg, 0, false);
     result["message"] = msg.Render();
     return result;
   }
-
-  library_->NoteRatingsChanged();
 
   const int count = static_cast<int>(rated_ids.size());
   auto      msg   = batch.rating_ == 0
@@ -1682,16 +1543,24 @@ auto ImageController::SetImageRatings(const QVariantList& targetEntries, int rat
     -> QVariantMap {
   QVariantMap error_result{{"success", false}, {"message", QString{}}, {"rating", 0},
                            {"ratedCount", 0},  {"failedCount", 0}};
-  auto        batch = PrepareRatingBatch(targetEntries, rating, &error_result);
-  if (!batch.has_value()) {
+  if (!pending_ratings_.empty()) {
+    error_result["message"] = PL_TEXT("Ratings are still being saved.").Render();
     return error_result;
   }
-  batch->previous_view_ratings_ =
-      SetViewRatings(batch->targets_, std::vector<int>(batch->targets_.size(), rating));
-  library_->selection_marks()->ApplyRating(TargetElementIds(batch->targets_), rating);
-  const auto& ph      = project_->handler();
-  const auto  outcome = PersistRatingBatch(ph.project(), *batch, ph.MakeSaveAndPackageJob());
-  return FinishRatingBatch(*batch, outcome);
+  auto batch = PrepareRatingBatch(targetEntries, rating, &error_result);
+  if (!batch) {
+    return error_result;
+  }
+  ShowPendingRatings(*batch);
+  const auto& ph = project_->handler();
+  using Job = std::packaged_task<RatingBatchOutcome()>;
+  auto job = std::make_shared<Job>(
+      [project = ph.project(), save = ph.MakeSaveAndPackageJob(), &batch] {
+        return PersistRatingBatch(project, *batch, save);
+      });
+  auto finished = job->get_future();
+  rating_worker_.Submit([job] { (*job)(); });
+  return FinishRatingBatch(*batch, finished.get());
 }
 
 auto ImageController::StartSetImageRatings(const QVariantList& targetEntries, int rating)
@@ -1706,13 +1575,10 @@ auto ImageController::StartSetImageRatings(const QVariantList& targetEntries, in
     return result;
   }
 
-  // The library shows the new stars right away; FinishRatingBatch puts back the old
-  // rating of any image whose write fails.
-  batch->previous_view_ratings_ =
-      SetViewRatings(batch->targets_, std::vector<int>(batch->targets_.size(), rating));
-  library_->selection_marks()->ApplyRating(TargetElementIds(batch->targets_), rating);
-
-  rating_batch_running_ = true;
+  ShowPendingRatings(*batch);
+  const bool is_multi_photo = targetEntries.size() > 1;
+  rating_batch_running_ = is_multi_photo;
+  QString task_id;
   if (background_tasks_ != nullptr) {
     const QString          reason = PL_TEXT("Ratings are being saved.").Render();
     BackgroundTaskSnapshot snapshot;
@@ -1725,49 +1591,51 @@ auto ImageController::StartSetImageRatings(const QVariantList& targetEntries, in
     snapshot.progress_percent_ = -1;
     snapshot.cancelable_       = false;
     snapshot.shutdown_policy_  = BackgroundTaskShutdownPolicy::WaitForFinish;
-    snapshot.locks_            = {
-        {InteractionCapability::EditImageRating, 0, reason},
-        {InteractionCapability::CloseProject, 0, reason},
-    };
+    snapshot.locks_ = {{InteractionCapability::CloseProject, 0, reason}};
+    if (is_multi_photo) {
+      snapshot.locks_.push_back({InteractionCapability::EditImageRating, 0, reason});
+    }
     for (const auto& target : batch->targets_) {
       snapshot.affected_targets_.push_back(static_cast<quint64>(target.element_id_));
       snapshot.locks_.push_back(
           {InteractionCapability::DeleteImages, static_cast<quint64>(target.element_id_), reason});
     }
-    rating_task_id_ = background_tasks_->RegisterTask(snapshot);
+    task_id = background_tasks_->RegisterTask(snapshot);
   }
 
   const auto&               ph = project_->handler();
   QPointer<ImageController> self(this);
-  std::thread([self, project = ph.project(), save_job = ph.MakeSaveAndPackageJob(),
-               batch = std::move(*batch)]() mutable {
+  rating_worker_.Submit([self, project = ph.project(), save_job = ph.MakeSaveAndPackageJob(),
+                         batch = std::move(*batch), task_id, is_multi_photo]() mutable {
     auto outcome = std::make_shared<RatingBatchOutcome>(
         PersistRatingBatch(project, batch, save_job));
     auto finished_batch = std::make_shared<RatingBatch>(std::move(batch));
     QMetaObject::invokeMethod(
         self.data(),
-        [self, outcome, finished_batch]() {
+        [self, outcome, finished_batch, task_id, is_multi_photo]() {
           if (!self) {
             return;
           }
           const QVariantMap result = self->FinishRatingBatch(*finished_batch, *outcome);
-          if (self->background_tasks_ != nullptr && !self->rating_task_id_.isEmpty()) {
-            self->background_tasks_->FinishTask(self->rating_task_id_,
+          if (self->background_tasks_ != nullptr && !task_id.isEmpty()) {
+            self->background_tasks_->FinishTask(task_id,
                                                 result.value("success").toBool()
                                                     ? BackgroundTaskState::Succeeded
                                                     : BackgroundTaskState::Failed,
                                                 result.value("message").toString());
-            self->rating_task_id_.clear();
           }
-          self->rating_batch_running_ = false;
+          if (is_multi_photo) {
+            self->rating_batch_running_ = false;
+          }
           emit self->ImageRatingsFinished(result);
           emit self->imageRatingsFinished(result);
         },
         Qt::QueuedConnection);
-  }).detach();
+  });
 
   result["started"] = true;
-  result["taskId"]  = rating_task_id_;
+  result["taskId"]  = task_id;
+  result["rating"]  = rating;
   return result;
 }
 
@@ -1917,48 +1785,21 @@ auto ImageController::PersistMarkBatch(const std::shared_ptr<ProjectService>& pr
     -> MarkBatchOutcome {
   MarkBatchOutcome outcome;
   outcome.marked_.assign(batch.targets_.size(), false);
-  auto image_pool = project ? project->GetImagePoolService() : nullptr;
-  if (!image_pool) {
+  if (!project) {
     return outcome;
   }
-
-  const MarkChange change = batch.change_;
-  try {
-    // Change every image in memory first (an image whose mark already has the value stays
-    // SYNCED). The single SyncWithStorage below writes the changed ones in one transaction.
-    for (size_t i = 0; i < batch.targets_.size(); ++i) {
-      try {
-        image_pool->Write_NoSync<void>(
-            batch.targets_[i].image_id_, [change](const std::shared_ptr<Image>& image) {
-              if (!image) {
-                return;
-              }
-              if (change.kind_ == MarkChange::Kind::kColorLabel) {
-                image->SetColorLabel(change.code_, change.on_);
-              } else {
-                image->SetDeleteMark(change.on_);
-              }
-            });
-        outcome.marked_[i] = true;
-      } catch (...) {
-      }
+  const auto& change = batch.change_;
+  const auto color = change.kind_ == MarkChange::Kind::kColorLabel
+                         ? std::optional{change.code_}
+                         : std::nullopt;
+  for (size_t i = 0; i < batch.targets_.size(); ++i) {
+    const auto& target = batch.targets_[i];
+    try {
+      CommitLibraryMark(*project, target.element_id_, target.image_id_, color, change.on_);
+      outcome.marked_[i] = true;
+    } catch (const std::exception& error) {
+      outcome.error_ = QString::fromUtf8(error.what());
     }
-
-    const auto sync_status = image_pool->SyncWithStorage();
-    if (!sync_status.failed_images_.empty()) {
-      std::unordered_set<image_id_t> sync_failed_image_ids;
-      for (const auto& error : sync_status.failed_images_) {
-        sync_failed_image_ids.insert(error.image_id_);
-      }
-      for (size_t i = 0; i < batch.targets_.size(); ++i) {
-        if (sync_failed_image_ids.count(batch.targets_[i].image_id_) > 0) {
-          outcome.marked_[i] = false;
-        }
-      }
-    }
-  } catch (...) {
-    outcome.marked_.assign(batch.targets_.size(), false);
-    return outcome;
   }
 
   if (std::find(outcome.marked_.begin(), outcome.marked_.end(), true) != outcome.marked_.end()) {
@@ -2211,17 +2052,8 @@ auto ImageController::SetImageDescription(uint elementId, const QString& caption
   }
 
   try {
-    auto&         ai      = storage_svc->GetAiStore();
-    AiDescription updated = ai.GetActiveUnderstanding(file_id).value_or(AiDescription{});
-    updated.file_id_      = file_id;
-    updated.caption_      = trimmed_caption.toStdString();
-    updated.active_       = true;
-    FillManualDescriptionIdentity(updated);
-    if (!ai.UpsertUnderstanding(updated)) {
-      const auto msg    = PL_TEXT("Failed to save image description.");
-      result["message"] = msg.Render();
-      return result;
-    }
+    CommitLibraryText(*project, file_id, LibraryTextField::kCaption,
+                      trimmed_caption.toStdString());
 
     stats_->RebuildThumbnailView();
     bool save_ok = SaveProjectSnapshot();
@@ -2295,18 +2127,8 @@ auto ImageController::SetImageRatingReasons(uint elementId, const QString& reaso
   }
 
   try {
-    auto&    ai      = storage_svc->GetAiStore();
-    AiRating updated = ai.GetActiveRating(file_id).value_or(AiRating{});
-    updated.file_id_ = file_id;
-    updated.rating_  = 0;
-    updated.reasons_ = trimmed_reasons.toStdString();
-    updated.active_  = true;
-    FillManualRatingIdentity(updated);
-    if (!ai.UpsertRatingReasons(updated)) {
-      const auto msg    = PL_TEXT("Failed to save rating reason.");
-      result["message"] = msg.Render();
-      return result;
-    }
+    CommitLibraryText(*project, file_id, LibraryTextField::kRatingReason,
+                      trimmed_reasons.toStdString());
 
     bool save_ok = SaveProjectSnapshot();
     auto msg     = PL_TEXT("Rating reason saved.");
@@ -2337,7 +2159,7 @@ auto ImageController::SetImageRatingReasons(uint elementId, const QString& reaso
 // the UI in sync without a DB round-trip. No `SyncWithStorage`/`SaveProject`/`Package`/
 // `NoteRatingsChanged` — the batched AI scoring run flushes once at job end via
 // `FlushPendingStarRatings`, so a batch does one DB flush instead of one per image.
-// `SetImageRating` (manual single click) is unchanged and still does a full sync+save.
+// Manual ratings use the Library commit and its durable journal.
 void ImageController::ApplyStarRatingLight(uint elementId, uint imageId, int rating) {
   const RatingTarget target = ResolveRatingTarget(elementId, imageId);
   if (target.image_id_ == 0) {

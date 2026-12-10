@@ -73,7 +73,13 @@ auto LibraryMutationOperations::RateTargetsAsUser(const QVariantList& targets, i
   if (const QString refusal = UserStateChangeRefusal(interaction_policy_); !refusal.isEmpty()) {
     return QVariantMap{{QStringLiteral("success"), false}, {QStringLiteral("message"), refusal}};
   }
-  return RateTargets(targets, rating);
+  if (images_ == nullptr || targets.isEmpty()) {
+    return QVariantMap{{QStringLiteral("started"), false},
+                       {QStringLiteral("message"), tr("No valid image was selected.")}};
+  }
+  QVariantMap result = images_->StartSetImageRatings(targets, rating);
+  result.insert(QStringLiteral("batch"), targets.size() > 1);
+  return result;
 }
 
 auto LibraryMutationOperations::SetColorLabelOfTargets(const QVariantList& targets, int code,

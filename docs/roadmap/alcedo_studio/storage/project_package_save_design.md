@@ -1,7 +1,7 @@
 # Background saves for project packages
 
 - Date: 2026-12-08
-- Status: PS1 and PS2 complete. PS3 through PS5 are planned.
+- Status: PS1, PS2, and PS3 complete. PS4a through PS5 are planned.
 - Source audit: upstream main, `9430e63ae0bd2cc62b881ba82af2e81d42321ddb`
 
 ## Decisions
@@ -231,7 +231,7 @@ package that covers the full journal and has no pending editor records permits c
 | --- | --- | --- | ---: | --- |
 | PS1 | One package writer and immediate lifecycle saves | Existing package and storage owners | 750–1,200 | Complete |
 | PS2 | Local base, journal, and recovery publication | PS1 and editor recovery | 1,200–1,850 | Complete |
-| PS3 | Replay for Library mutations | PS2 | 1,050–1,650 | Planned |
+| PS3 | Replay for Library mutations | PS2 | 1,050–1,650 | Complete |
 | PS4a | Replay for editor history and assets | PS2–PS3 | 700–1,200 | Planned |
 | PS4b | Replay for import, mounts, and semantic data | PS2–PS3 | 1,000–1,650 | Planned |
 | PS5 | Activate bounded autosave and migrate package callers | PS1–PS4b | 1,000–1,700 | Planned |
@@ -399,6 +399,42 @@ and `FailedOlderRatingKeepsLaterPendingValue`. Use `AlbumBackendRatingTest`,
 `LibraryMutationOperationsTest`, `AlbumBackendFolderTest`, `AlbumBackendImageDeleteTest`,
 and `AutomationLibraryCommandsTest`. Finish when each Library record restores the same state.
 
+#### PS3 completion record (2026-12-09)
+
+**Status:** Complete on `design/project-package-saves` after `6627565c3`. The journal
+retains its original rating frames and adds versioned Library records. Each record carries
+a field edit or the identifiers of committed catalogue changes.
+
+- Click or keyboard rating → `LibraryMutationOperations` → pending thumbnail and selection
+  values → joined serial rating worker → check the element and image binding → commit the
+  image row and its search columns → flush the recovery record → complete the request.
+  A failed earlier request leaves the newer pending value visible.
+- Marks and text → Library mutation owner → validated image or file field edit → durable
+  frame. Folder operations, links, and removals record committed identifiers from the Sleeve
+  operation. Library removal also deletes the history graph and unbound image in the catalogue
+  transaction.
+- Recovery open → verify the matching package → replay the suffix → apply the original owner
+  operations. A new folder uses its recorded element identifier. Removing a Library record
+  only affects the catalogue and leaves the source file available.
+
+The legacy synchronous C++ rating entry returns the serial worker's result for automation
+callers that expect immediate completion. The Library action starts asynchronously. The PS3
+callers still request package publication. Bounded autosave is in PS5. Editor, import, mount,
+and semantic recovery records are implemented in PS4a and PS4b.
+
+Windows Release verification used the worktree's shared dependency preset.
+
+~~~powershell
+cmd /c scripts\msvc_env.cmd --build --preset win_release_shared --target ProjectPackageBackendTest AlbumBackendRatingTest LibraryMutationOperationsTest AlbumBackendFolderTest AlbumBackendImageDeleteTest AutomationLibraryCommandsTest --parallel 4
+ctest --test-dir build/release -R '(CommittedRatingSurvivesProcessTermination|ReplayedFolderLinkHasTheSameElementId|ReplayOfRemovalDoesNotTouchSourceFiles|FailedOlderRatingKeepsLaterPendingValue)$' --output-on-failure
+ctest --test-dir build/release -R '^(ProjectPackageBackendTest|AlbumBackendRatingTest|LibraryMutationOperationsTest|AlbumBackendFolderTest|AlbumBackendImageDeleteTest|AutomationLibraryCommandsTest)\.' --output-on-failure
+~~~
+
+The build and both runs exited with code 0. All four focused tests passed. The six affected
+suites reported 87 passes and three skips. The skipped deletion tests require the optional
+`raw/airplane` data. The changed QML passed parsing, and the automated controller tests
+ran offscreen. Desktop interaction tests were omitted at the user's request.
+
 ### PS4a — Editor history and asset replay
 
 1. Record editor history and required asset bytes through their owners. Keep editor journal
@@ -498,4 +534,4 @@ operation is missing, revise the phase before implementation proceeds.
 
 For each phase, record the date, branch and revision, changed owners, success and failure call
 chains, commands and exit codes, test totals, manual verification, and performance evidence.
-PS3, PS4a, PS4b, and PS5 await implementation evidence.
+PS4a, PS4b, and PS5 await implementation evidence.

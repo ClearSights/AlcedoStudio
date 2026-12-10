@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -142,7 +143,9 @@ class FileSystem {
    * @throws std::runtime_error when @p parent_id is not a live folder, when @p name is empty, or
    *         when the parent holds an element named @p name.
    */
-  auto CreateFolderIn(sl_element_id_t parent_id, const file_name_t& name)
+  /// Recovery may supply a vacant recorded ID instead of allocating a new ID.
+  auto CreateFolderIn(sl_element_id_t parent_id, const file_name_t& name,
+                      std::optional<sl_element_id_t> recorded_id = {})
       -> std::shared_ptr<SleeveFolder>;
   /**
    * @brief Gives the file @p file_id the name @p name. A file name is a label: other files can

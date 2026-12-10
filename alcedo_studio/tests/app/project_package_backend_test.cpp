@@ -32,6 +32,7 @@
 #include <system_error>
 #include <vector>
 
+#include "app/project_library_mutations.hpp"
 #include "app/project_package_writer.hpp"
 #include "app/project_recovery_open.hpp"
 #include "app/project_service.hpp"
@@ -372,6 +373,117 @@ TEST_F(ProjectPackageBackendTest, CorruptCompleteJournalRecordKeepsEarlierRecove
   EXPECT_THROW((void)ProjectRecoveryStore::Open(root, entries.front()), std::runtime_error);
   EXPECT_EQ(ReadAll(journal), before);
   EXPECT_TRUE(std::filesystem::exists(entries.front().directory / "session.json"));
+}
+
+TEST_F(ProjectPackageBackendTest, CommittedRatingSurvivesProcessTermination) {
+  QTemporaryDir recovery_directory(QDir::tempPath() + QStringLiteral("/rec-XXXXXX"));
+  ASSERT_TRUE(recovery_directory.isValid());
+  const auto root = std::filesystem::path(recovery_directory.path().toStdWString());
+  const auto package = root_ / "project.alcd";
+  auto live = RecoveryFixture(root_);
+  ProjectPackageWriter writer(live, live->GetMetaPath(), package, std::make_shared<std::mutex>());
+  ASSERT_TRUE(writer.SaveAndWait(ProjectPackageWriter::Publication::kReplace).succeeded());
+  const auto published_bytes = ReadAll(package);
+  ASSERT_NO_FATAL_FAILURE(TerminateRecoveryProcess(root, package, QStringLiteral("library")));
+  EXPECT_EQ(ReadAll(package), published_bytes);
+
+  const auto workspace = root_ / "reopened";
+  std::filesystem::create_directory(workspace);
+  const auto opened = OpenProjectWithRecovery(root, package, workspace, QStringLiteral("reopened"));
+  ASSERT_TRUE(opened.project);
+  auto& storage = *opened.project->GetStorage();
+  const auto image = storage.GetImageStore().GetImageById(1);
+  ASSERT_TRUE(image);
+  EXPECT_EQ(image->exif_display_.rating_, 4);
+  EXPECT_EQ(image->color_labels_, ColorLabelBit(ColorLabel::kBlue));
+  EXPECT_TRUE(image->delete_mark_);
+  const auto caption = storage.GetAiStore().GetActiveUnderstanding(1);
+  const auto reason = storage.GetAiStore().GetActiveRating(1);
+  ASSERT_TRUE(caption);
+  ASSERT_TRUE(reason);
+  EXPECT_EQ(caption->caption_, "Evening on the coast");
+  EXPECT_EQ(reason->reasons_, "Sharp and well exposed");
+}
+
+TEST_F(ProjectPackageBackendTest, ReplayedFolderLinkHasTheSameElementId) {
+  QTemporaryDir recovery_directory(QDir::tempPath() + QStringLiteral("/rec-XXXXXX"));
+  ASSERT_TRUE(recovery_directory.isValid());
+  const auto root = std::filesystem::path(recovery_directory.path().toStdWString());
+  const auto package = root_ / "project.alcd";
+  auto live = RecoveryFixture(root_);
+  ProjectPackageWriter writer(live, live->GetMetaPath(), package, std::make_shared<std::mutex>());
+  ASSERT_TRUE(writer.SaveAndWait(ProjectPackageWriter::Publication::kReplace).succeeded());
+  const auto editing = root_ / "editing";
+  const auto reopened = root_ / "reopened";
+  std::filesystem::create_directory(editing);
+  std::filesystem::create_directory(reopened);
+  sl_element_id_t album = 0;
+  {
+    const auto opened = OpenProjectWithRecovery(root, package, editing, QStringLiteral("editing"));
+    ASSERT_TRUE(opened.project);
+    auto& project = *opened.project;
+    // A previous allocation can leave a gap. Recovery must use the recorded id.
+    ASSERT_TRUE(project.GetSleeveService()->CreateFolder(L"/", L"unrecorded").second.success_);
+    const auto created = CommitLibraryFolder(project, LibraryFolderChange::kCreate, L"/", L"album");
+    ASSERT_EQ(created.status_, AlbumFolderEditStatus::Done);
+    album = created.folder_.folder_id_;
+    ASSERT_EQ(CommitLibraryLinks(project, album, {1, 2}).deleted_files_.size(), 2);
+    ASSERT_EQ(CommitLibraryRemoval(project, album, {2}).deleted_files_.size(), 1);
+    ASSERT_EQ(CommitLibraryFolder(project, LibraryFolderChange::kRename, L"/album", L"keepers")
+                  .status_,
+              AlbumFolderEditStatus::Done);
+    ASSERT_EQ(CommitLibraryFolder(project, LibraryFolderChange::kCreate, L"/", L"collections")
+                  .status_,
+              AlbumFolderEditStatus::Done);
+    ASSERT_EQ(CommitLibraryFolder(project, LibraryFolderChange::kMove, L"/keepers", L"/collections")
+                  .status_,
+              AlbumFolderEditStatus::Done);
+    ASSERT_EQ(CommitLibraryFolder(project, LibraryFolderChange::kCreate, L"/", L"temporary")
+                  .status_,
+              AlbumFolderEditStatus::Done);
+    ASSERT_EQ(CommitLibraryFolder(project, LibraryFolderChange::kDelete, L"/temporary").status_,
+              AlbumFolderEditStatus::Done);
+  }
+
+  const auto restored = OpenProjectWithRecovery(root, package, reopened, QStringLiteral("reopened"));
+  ASSERT_TRUE(restored.project);
+  auto& sleeve = *restored.project->GetSleeveService();
+  EXPECT_EQ(sleeve.ResolveFolder(L"/collections/keepers")->element_id_, album);
+  const auto ids = sleeve.Read<std::vector<sl_element_id_t>>(
+      [album](FileSystem& fs) { return fs.ListFileIds(album); });
+  EXPECT_EQ(ids, (std::vector<sl_element_id_t>{1}));
+  EXPECT_THROW((void)sleeve.ResolveFolder(L"/temporary"), std::runtime_error);
+}
+
+TEST_F(ProjectPackageBackendTest, ReplayOfRemovalDoesNotTouchSourceFiles) {
+  QTemporaryDir recovery_directory(QDir::tempPath() + QStringLiteral("/rec-XXXXXX"));
+  ASSERT_TRUE(recovery_directory.isValid());
+  const auto root = std::filesystem::path(recovery_directory.path().toStdWString());
+  const auto package = root_ / "project.alcd";
+  const auto source = root_ / "one.jpg";
+  WriteText(source, "source file bytes");
+  auto live = RecoveryFixture(root_);
+  ProjectPackageWriter writer(live, live->GetMetaPath(), package, std::make_shared<std::mutex>());
+  ASSERT_TRUE(writer.SaveAndWait(ProjectPackageWriter::Publication::kReplace).succeeded());
+
+  const auto editing = root_ / "editing";
+  const auto reopened = root_ / "reopened";
+  std::filesystem::create_directory(editing);
+  std::filesystem::create_directory(reopened);
+  {
+    const auto opened = OpenProjectWithRecovery(root, package, editing, QStringLiteral("editing"));
+    ASSERT_TRUE(opened.project);
+    ASSERT_EQ(CommitLibraryRemoval(*opened.project, 0, {1}).deleted_files_.size(), 1);
+    EXPECT_EQ(opened.project->GetStorage()->GetImageStore().GetImageById(1), nullptr);
+    EXPECT_EQ(ReadAll(source), "source file bytes");
+  }
+  const auto restored = OpenProjectWithRecovery(root, package, reopened, QStringLiteral("reopened"));
+  ASSERT_TRUE(restored.project);
+  auto& storage = *restored.project->GetStorage();
+  EXPECT_FALSE(storage.GetElementStore().HasElement(1));
+  EXPECT_TRUE(storage.GetElementStore().HasElement(2));
+  EXPECT_EQ(storage.GetImageStore().GetImageById(1), nullptr);
+  EXPECT_EQ(ReadAll(source), "source file bytes");
 }
 
 TEST_F(ProjectPackageBackendTest, WriterReportsEachPublicationAndCanRetryAfterLockFailure) {

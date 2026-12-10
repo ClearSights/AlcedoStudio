@@ -320,10 +320,11 @@ auto SleeveServiceImpl::CreateFolder(const std::filesystem::path& parent_path,
 }
 
 auto SleeveServiceImpl::CreateFolderEntry(const std::filesystem::path& parent_path,
-                                          const file_name_t&           name)
+                                          const file_name_t& name,
+                                          std::optional<sl_element_id_t> recorded_id)
     -> std::pair<std::optional<FolderTreeEntry>, SyncResult> {
   return Write<std::optional<FolderTreeEntry>>(
-      [&parent_path, &name](FileSystem& fs) -> std::optional<FolderTreeEntry> {
+      [&parent_path, &name, recorded_id](FileSystem& fs) -> std::optional<FolderTreeEntry> {
         const auto parent = fs.Get(parent_path, false);
         if (!parent || parent->type_ != ElementType::FOLDER || !parent->IsLive()) {
           throw std::runtime_error("SleeveService: The parent path is not a folder.");
@@ -332,8 +333,8 @@ auto SleeveServiceImpl::CreateFolderEntry(const std::filesystem::path& parent_pa
         if (std::static_pointer_cast<SleeveFolder>(parent)->Contains(name)) {
           return std::nullopt;
         }
-        const auto created = fs.Create(parent_path, name, ElementType::FOLDER);
-        if (!created || created->type_ != ElementType::FOLDER) {
+        const auto created = fs.CreateFolderIn(parent->element_id_, name, recorded_id);
+        if (!created) {
           throw std::runtime_error("SleeveService: Failed to create folder.");
         }
         return FolderTreeEntry{.path_      = parent_path / created->element_name_,

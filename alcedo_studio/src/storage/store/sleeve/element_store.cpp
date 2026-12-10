@@ -25,6 +25,8 @@
 #include "sleeve/sleeve_element/sleeve_element.hpp"
 #include "sleeve/sleeve_element/sleeve_file.hpp"
 #include "sleeve/sleeve_element/sleeve_folder.hpp"
+#include "storage/store/edit_history/commit_graph_store.hpp"
+#include "storage/store/image/image_store.hpp"
 #include "storage/mapper/duckorm/duckdb_orm.hpp"
 #include "storage/mapper/duckorm/duckdb_select.hpp"
 #include "storage/mapper/image/source_file_mapper.hpp"
@@ -816,6 +818,12 @@ void ElementStore::RemoveFolderContent(sl_element_id_t folder_id, sl_element_id_
  * @param id
  * @return std::shared_ptr<SleeveElement>
  */
+auto ElementStore::HasElement(sl_element_id_t id) -> bool {
+  auto guard = database_.GetConnectionGuard();
+  auto db_lock = guard.Lock();
+  return ElementMapper(guard.conn_).GetById(id).has_value();
+}
+
 auto ElementStore::GetElementById(const sl_element_id_t id) -> std::shared_ptr<SleeveElement> {
   auto guard   = database_.GetConnectionGuard();
   auto db_lock = guard.Lock();
@@ -1061,7 +1069,19 @@ void ElementStore::WriteSync(std::span<const std::shared_ptr<SleeveElement>> ins
     UpdateElementRows(guard.conn_, element);
   }
   if (!deletes.empty()) {
+    std::vector<image_id_t> orphan_candidates;
+    CommitGraphStore graph(guard.conn_);
+    for (const auto& element : deletes) {
+      if (element->type_ == ElementType::FILE) {
+        const auto file = std::static_pointer_cast<SleeveFile>(element);
+        if (file->image_id_ != 0) {
+          orphan_candidates.push_back(file->image_id_);
+        }
+        graph.DeleteGraphForElementInTransaction(file->element_id_);
+      }
+    }
     RemoveElementBatchRows(guard.conn_, deletes);
+    ImageStore::RemoveUnreferencedImagesInTransaction(guard.conn_, orphan_candidates);
   }
   transaction.commit();
 }
