@@ -2,7 +2,11 @@
 //  SPDX-License-Identifier: Apache-2.0
 
 #include <QSignalSpy>
+#include <QTimer>
+#include <algorithm>
+#include <chrono>
 #include <filesystem>
+#include <iostream>
 #include <memory>
 #include <optional>
 #include <string>
@@ -177,17 +181,31 @@ auto ThumbnailRatingByElement(ApplicationModuleHost& backend, sl_element_id_t el
   return -1;
 }
 
+auto WaitForPackageReplacement(const std::filesystem::path&    package,
+                               std::filesystem::file_time_type before) -> bool {
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (std::chrono::steady_clock::now() < end) {
+    if (std::filesystem::last_write_time(package) != before) {
+      return true;
+    }
+    ProcessEvents(20);
+  }
+  return false;
+}
+
 TEST_F(RatingTests, SetImageRating_SyncsRatingToPackedDatabase) {
   const auto populated = CreatePopulatedPackedProject(temp_dir_, 0);
   ASSERT_TRUE(populated.has_value());
 
   ApplicationModuleHost backend;
   ASSERT_TRUE(LoadPackedProject(backend, populated->packed_path_));
+  const auto before = std::filesystem::last_write_time(populated->packed_path_);
 
   const QVariantMap result = backend.images()->SetImageRating(populated->element_id_, populated->image_id_, 4);
   ASSERT_TRUE(result.value("success").toBool()) << result.value("message").toString().toStdString();
   EXPECT_EQ(result.value("rating").toInt(), 4);
 
+  ASSERT_TRUE(WaitForPackageReplacement(populated->packed_path_, before));
   const auto persisted_rating =
       ReadPackedImageRating(populated->packed_path_, populated->image_id_, temp_dir_);
   ASSERT_TRUE(persisted_rating.has_value());
@@ -269,6 +287,7 @@ TEST_F(RatingTests, SetImageRatings_RatesEveryTargetAndSyncsToPackedDatabase) {
 
   ApplicationModuleHost backend;
   ASSERT_TRUE(LoadPackedProject(backend, populated->packed_path_));
+  const auto        before = std::filesystem::last_write_time(populated->packed_path_);
 
   const QVariantMap result = backend.images()->SetImageRatings(RatingTargets(populated->images_), 4);
   ASSERT_TRUE(result.value("success").toBool()) << result.value("message").toString().toStdString();
@@ -277,6 +296,7 @@ TEST_F(RatingTests, SetImageRatings_RatesEveryTargetAndSyncsToPackedDatabase) {
   EXPECT_EQ(result.value("failedCount").toInt(), 0);
   EXPECT_EQ(result.value("ratedElementIds").toList().size(), 3);
 
+  ASSERT_TRUE(WaitForPackageReplacement(populated->packed_path_, before));
   for (const auto& image : populated->images_) {
     EXPECT_EQ(ThumbnailRatingByElement(backend, image.element_id_), 4);
     const QVariantMap state = backend.images()->GetImageRating(image.element_id_, image.image_id_);
@@ -374,6 +394,7 @@ TEST_F(RatingTests, StartSetImageRatings_SavesOnWorkerAsBackgroundTask) {
 
   ApplicationModuleHost backend;
   ASSERT_TRUE(LoadPackedProject(backend, populated->packed_path_));
+  const auto        before = std::filesystem::last_write_time(populated->packed_path_);
 
   QSignalSpy        finished_spy(backend.images(), &ImageController::ImageRatingsFinished);
   const QVariantMap started =
@@ -402,6 +423,7 @@ TEST_F(RatingTests, StartSetImageRatings_SavesOnWorkerAsBackgroundTask) {
   EXPECT_EQ(FindTaskOfKind(backend, QStringLiteral("ratingUpdate")).value("state").toString(),
             QStringLiteral("succeeded"));
 
+  ASSERT_TRUE(WaitForPackageReplacement(populated->packed_path_, before));
   for (const auto& image : populated->images_) {
     EXPECT_EQ(ThumbnailRatingByElement(backend, image.element_id_), 5);
     const auto persisted = ReadPackedImageRating(populated->packed_path_, image.image_id_, temp_dir_);
@@ -417,6 +439,7 @@ TEST_F(RatingTests, FailedOlderRatingKeepsLaterPendingValue) {
   const auto& other = fixture->images_[1];
   ApplicationModuleHost backend;
   ASSERT_TRUE(LoadPackedProject(backend, fixture->packed_path_));
+  const auto before      = std::filesystem::last_write_time(fixture->packed_path_);
   int completions = 0;
   QObject::connect(backend.images(), &ImageController::ImageRatingsFinished, backend.images(),
                    [&](const QVariantMap& result) {
@@ -438,7 +461,135 @@ TEST_F(RatingTests, FailedOlderRatingKeepsLaterPendingValue) {
   EXPECT_TRUE(finished.at(1).at(0).toMap().value("success").toBool());
   EXPECT_EQ(ThumbnailRatingByElement(backend, first.element_id_), 5);
   EXPECT_EQ(ThumbnailRatingByElement(backend, other.element_id_), 2);
+  ASSERT_TRUE(WaitForPackageReplacement(fixture->packed_path_, before));
   EXPECT_EQ(ReadPackedImageRating(fixture->packed_path_, first.image_id_, temp_dir_), 5);
+}
+
+TEST_F(RatingTests, FailedAutosaveKeepsTheOldPackageUntilRetry) {
+  const auto fixture = CreatePopulatedPackedProject(temp_dir_, 1);
+  ASSERT_TRUE(fixture);
+  ApplicationModuleHost backend;
+  ASSERT_TRUE(LoadPackedProject(backend, fixture->packed_path_));
+
+  QString error;
+  auto    package_lock = project_pack::LockPackedProjectWrite(fixture->packed_path_, &error);
+  ASSERT_TRUE(package_lock) << error.toStdString();
+  QSignalSpy rating_finished(backend.images(), &ImageController::ImageRatingsFinished);
+  QSignalSpy autosave_error(backend.project(), &ProjectModule::AutosaveErrorChanged);
+  ASSERT_TRUE(backend.images()
+                  ->StartSetImageRatings(RatingTargets({*fixture}), 5)
+                  .value("started")
+                  .toBool());
+  EXPECT_EQ(ThumbnailRatingByElement(backend, fixture->element_id_), 5);
+  ASSERT_TRUE(WaitForSignal(rating_finished, 15000));
+  ASSERT_TRUE(rating_finished.first().first().toMap().value("success").toBool());
+  ASSERT_TRUE(WaitForSignal(autosave_error, 15000));
+  EXPECT_FALSE(backend.project()->AutosaveError().isEmpty());
+  EXPECT_EQ(ReadPackedImageRating(fixture->packed_path_, fixture->image_id_, temp_dir_), 1);
+  package_lock.reset();
+  ASSERT_TRUE(SaveProjectAndWait(*backend.project()));
+  EXPECT_TRUE(backend.project()->AutosaveError().isEmpty());
+  EXPECT_EQ(ReadPackedImageRating(fixture->packed_path_, fixture->image_id_, temp_dir_), 5);
+}
+
+TEST_F(RatingTests, LargeProjectRatingBurstBecomesVisibleBeforePublication) {
+  const auto fixture = qEnvironmentVariable("ALCEDO_RATING_PERFORMANCE_PACKAGE");
+  if (fixture.isEmpty()) {
+    GTEST_SKIP() << "Set ALCEDO_RATING_PERFORMANCE_PACKAGE to a large compatible .alcd fixture";
+  }
+  const auto package = temp_dir_ / "rating-performance.alcd";
+  std::filesystem::copy_file(std::filesystem::path(fixture.toStdWString()), package);
+  const auto            bytes = std::filesystem::file_size(package);
+  ApplicationModuleHost backend;
+  ASSERT_TRUE(LoadPackedProject(backend, package));
+  backend.library()->ReloadCurrentFolder();
+  const auto mode = qEnvironmentVariable("ALCEDO_RATING_PERFORMANCE_MODE");
+  if (mode == QStringLiteral("sorted")) {
+    backend.library()->ToggleInspectorSort(QStringLiteral("rating"), true);
+    const auto sort_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (backend.library()->SortFieldName() != QStringLiteral("rating") &&
+           std::chrono::steady_clock::now() < sort_deadline) {
+      ProcessEvents(20);
+    }
+    ASSERT_EQ(backend.library()->SortFieldName(), QStringLiteral("rating"));
+  }
+  const auto photos =
+      backend.project()->handler().project()->GetStorage()->GetElementStore().CountFilesInFolder(0);
+  ASSERT_GE(photos, 30u);
+  const auto page_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+  while (backend.library()->ShownCount() < 30 && backend.library()->QueryError().isEmpty() &&
+         std::chrono::steady_clock::now() < page_deadline) {
+    backend.library()->LoadThumbnailsThroughIndex(29);
+    ProcessEvents(40);
+  }
+  const auto rows = backend.library()->Thumbnails();
+  ASSERT_GE(rows.size(), 30) << backend.library()->QueryError().toStdString();
+  const auto journal = backend.project()->handler().project()->GetRecoveryStore()->journal_path();
+  const auto initial_journal_bytes = std::filesystem::file_size(journal);
+  using Clock = std::chrono::steady_clock;
+  std::vector<Clock::time_point> submitted;
+  std::vector<double>            visible_ms, committed_ms;
+  QSignalSpy                     finished(backend.images(), &ImageController::ImageRatingsFinished);
+  QObject::connect(
+      backend.images(), &ImageController::ImageRatingsFinished, backend.images(),
+      [&](const QVariantMap& result) {
+        EXPECT_TRUE(result.value("success").toBool())
+            << result.value("message").toString().toStdString();
+        const auto elapsed = Clock::now() - submitted.at(committed_ms.size());
+        committed_ms.push_back(std::chrono::duration<double, std::milli>(elapsed).count());
+      });
+  int    packages      = 0;
+  auto   last_modified = std::filesystem::last_write_time(package);
+  QTimer publication_watch;
+  QObject::connect(&publication_watch, &QTimer::timeout, &publication_watch, [&] {
+    std::error_code error;
+    const auto      modified = std::filesystem::last_write_time(package, error);
+    if (!error && modified != last_modified) {
+      last_modified = modified;
+      ++packages;
+    }
+  });
+  publication_watch.start(10);
+
+  QSignalSpy explicit_save(backend.project(), &ProjectModule::projectSaveFinished);
+  if (mode == QStringLiteral("publishing")) {
+    ASSERT_TRUE(backend.project()->SaveProject());
+    ProcessEvents(50);
+    ASSERT_TRUE(explicit_save.isEmpty());
+  }
+
+  for (int i = 0; i < 30; ++i) {
+    const auto row     = rows[i].toMap();
+    const auto element = row.value("elementId").toUInt();
+    const auto stars   = row.value("rating").toInt() == 5 ? 2 : 5;
+    submitted.push_back(Clock::now());
+    ASSERT_TRUE(backend.images()->StartSetImageRatings({row}, stars).value("started").toBool());
+    visible_ms.push_back(
+        std::chrono::duration<double, std::milli>(Clock::now() - submitted.back()).count());
+    EXPECT_EQ(ThumbnailRatingByElement(backend, element), stars);
+  }
+  while (finished.size() < 30) {
+    ASSERT_TRUE(finished.wait(15000));
+  }
+  const int  expected_packages = mode == QStringLiteral("publishing") ? 2 : 1;
+  const auto deadline          = Clock::now() + std::chrono::seconds(20);
+  while (packages < expected_packages && Clock::now() < deadline) {
+    ProcessEvents(20);
+  }
+  ASSERT_GE(packages, expected_packages);
+  const auto completion_ms =
+      std::chrono::duration<double, std::milli>(Clock::now() - submitted.front()).count();
+  ProcessEvents(600);
+  const auto p95 = [](std::vector<double>& times) {
+    std::sort(times.begin(), times.end());
+    return times.at((times.size() * 95 + 99) / 100 - 1);
+  };
+  std::cout << "mode=" << mode.toStdString() << " package_bytes=" << bytes << " photos=" << photos
+            << " input_to_star_p95_ms=" << p95(visible_ms)
+            << " input_to_commit_p95_ms=" << p95(committed_ms)
+            << " publication_ms=" << completion_ms << " replacements=" << packages
+            << " journal_bytes=" << std::filesystem::file_size(journal) - initial_journal_bytes
+            << '\n';
 }
 
 TEST_F(RatingTests, ImageMetadata_NormalizesRatingToFiveStarStandard) {

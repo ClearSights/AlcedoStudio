@@ -82,6 +82,7 @@ bool ProjectHandler::RequestEnterLoadedProject() {
     return false;
   }
   project_entered_ = true;
+  EnableAutosave();
   project_module_.RegisterRecentProject(recent_project_path_);
   project_module_.NotifyProjectEntryStateChanged();
   return true;
@@ -295,6 +296,7 @@ bool ProjectHandler::StartProjectLoad(
 
           // The replaced project's services are retired after the new project is installed.
           auto retired = std::make_shared<RetiredProject>();
+          retired->discard_recovery_       = !persistPrevious;
           retired->package_writer_         = std::move(ph.package_writer_);
           retired->project_                = std::move(ph.project_);
           retired->pipeline_service_       = std::move(ph.pipeline_service_);
@@ -329,6 +331,9 @@ bool ProjectHandler::StartProjectLoad(
           }
 
           ph.ClearProjectData();
+          if (ph.project_entered_) {
+            ph.EnableAutosave();
+          }
           self->HandleProjectOpened();
           self->SetTaskState(PL_TEXT("No background tasks"), 0, false);
 
@@ -424,27 +429,27 @@ bool ProjectHandler::PurgeUninstalledSemanticModels() {
   return changed;
 }
 
-bool ProjectHandler::PersistCurrentProjectState() {
-  try {
-    if (pipeline_service_) {
-      pipeline_service_->Sync();
+void ProjectHandler::EnableAutosave() {
+  QPointer<ProjectModule>                   self(&project_module_);
+  const std::weak_ptr<ProjectPackageWriter> writer = package_writer_;
+  package_writer_->EnableAutosave([self, writer](ProjectSaveResult result) {
+    if (!self) {
+      return;
     }
-    if (thumbnail_service_) {
-      auto stats = thumbnail_service_->GetDiskCacheStats();
-      if (stats.enabled) {
-        thumbnail_service_->FlushDiskCacheMetadata();
-      }
-    }
-    if (project_) {
-      project_->GetSleeveService()->Sync();
-      project_->GetImagePoolService()->SyncWithStorage();
-      if (!meta_path_.empty()) {
-        project_->SaveProject(meta_path_);
-      }
-    }
-    return true;
-  } catch (...) {
-    return false;
+    QMetaObject::invokeMethod(
+        self,
+        [self, writer, result = std::move(result)] {
+          if (self && writer.lock() == self->handler().package_writer_) {
+            self->HandleAutosaveResult(result);
+          }
+        },
+        Qt::QueuedConnection);
+  });
+}
+
+void ProjectHandler::ResumeAutosave() {
+  if (package_writer_) {
+    package_writer_->ResumeAutosave();
   }
 }
 
@@ -548,20 +553,24 @@ void ProjectHandler::CloseProject(bool discard_recovery) {
   RetireProject(std::move(retired));
 }
 
-bool ProjectHandler::PackageCurrentProjectFiles(QString* errorOut) const {
-  return project_package_path_.empty() || MakeSaveAndPackageJob()(errorOut);
+auto ProjectHandler::MakeMountAutosaveRequest() const -> std::function<bool(QString*)> {
+  return [writer = std::weak_ptr(package_writer_)](QString*) {
+    const auto active = writer.lock();
+    return active && active->RequestAutosave();
+  };
 }
 
-auto ProjectHandler::MakeSaveAndPackageJob(bool require_current_package) const
-    -> std::function<bool(QString*)> {
-  return [writer = std::weak_ptr(package_writer_), require_current_package](QString* errorOut) {
+auto ProjectHandler::MakePauseAutosaveJob() const -> std::function<void()> {
+  return [writer = package_writer_] { writer->PauseAutosaveAndDrain(); };
+}
+
+auto ProjectHandler::MakeMaintenanceMarksSaveJob() const -> std::function<bool(QString*)> {
+  return [writer = std::weak_ptr(package_writer_)](QString* errorOut) {
     const auto active = writer.lock();
     if (!active) {
       return false;
     }
-    const auto result = active->SaveAndWait(
-        require_current_package ? ProjectPackageWriter::Publication::kRequireCurrent
-                                : ProjectPackageWriter::Publication::kReplace);
+    const auto result = active->SaveAndWait(ProjectPackageWriter::Publication::kRequireCurrent);
     if (result.package_conflict) {
       std::rethrow_exception(result.package_conflict);
     }
@@ -577,9 +586,13 @@ auto ProjectHandler::MakeMaintenanceJob(std::shared_ptr<ProjectMaintenancePackag
                                         std::filesystem::path backup_directory) const
     -> std::function<void()> {
   return [project = project_, path = project_package_path_, mutex = package_mutex_,
-          operation = std::move(operation), removals = std::move(removals),
-          journal_directory = editor_journal_directory(),
-          backup_directory  = std::move(backup_directory)] {
+          writer = package_writer_, operation = std::move(operation),
+          removals = std::move(removals), journal_directory = editor_journal_directory(),
+          backup_directory = std::move(backup_directory)] {
+    writer->PauseAutosaveAndDrain();
+    if (const auto& recovery = project->GetRecoveryStore()) {
+      recovery->RetryAppend();
+    }
     std::lock_guard lock(*mutex);
     operation->Apply(project, path, removals, journal_directory, backup_directory);
   };

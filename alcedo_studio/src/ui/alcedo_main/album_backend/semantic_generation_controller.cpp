@@ -1021,10 +1021,6 @@ void SemanticGenerationController::Finish(std::vector<SemanticGenerationItemResu
   status_->ScheduleIdleTaskStateReset(2200);
   RefreshAlbumSummary();
   library_->ReloadCurrentFolder();
-  if (project_->handler().PersistCurrentProjectState()) {
-    QString ignored_error;
-    (void)project_->handler().PackageCurrentProjectFiles(&ignored_error);
-  }
   const bool generation_failed = canceled == 0 && embedded == 0 && !all_labeled && failed > 0;
   if (generation_failed) {
     ReportRecord(

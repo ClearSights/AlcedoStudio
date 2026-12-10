@@ -224,7 +224,7 @@ class CountingScanPort final : public MountScanPort {
     return result;
   }
 
-  auto SaveProject() -> bool override {
+  auto ScheduleProjectSave() -> bool override {
     std::lock_guard lock(mutex_);
     ++save_count_;
     return !fail_saves_;

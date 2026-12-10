@@ -122,8 +122,7 @@ class AdjustmentTransferApplyCoordinator final : public QObject {
 
   /// Owner-thread completion: HDR flag, thumbnail refresh, and the result map.
   auto           FinishApply(const TargetApplyOutcome& outcome) -> QVariantMap;
-  void           RefreshOneTarget(sl_element_id_t element_id, bool is_hdr,
-                                  bool* hdr_metadata_dirty);
+  void                      RefreshOneTarget(sl_element_id_t element_id, bool is_hdr);
 
   ProjectModule*            project_          = nullptr;
   LibraryModule*            library_          = nullptr;

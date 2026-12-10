@@ -335,8 +335,7 @@ class FolderController final : public QObject {
   [[nodiscard]] auto RefuseFolderEditStatus(FolderEdit edit, AlbumFolderEditStatus status,
                                             const QString& name) const -> FolderEditOutcome;
   /// Saves and packages the project; false when either step fails.
-  [[nodiscard]] bool SaveProjectState() const;
-  void               ReportFolderEditDone(const i18n::LocalizedText& message, bool save_ok) const;
+  void               ReportFolderEditDone(const i18n::LocalizedText& message) const;
   /// Clears the Inspector filters and the search and reloads the Library for a new selection.
   void               ReloadSelectedScope();
   /// Takes the result of the tree read @p generation on the UI thread: replaces the nodes and the

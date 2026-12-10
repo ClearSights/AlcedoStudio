@@ -1,7 +1,7 @@
 # Background saves for project packages
 
 - Date: 2026-12-08
-- Status: PS1 through PS4b complete. PS5 is planned.
+- Status: PS1 through PS5 complete.
 - Source audit: upstream main, `9430e63ae0bd2cc62b881ba82af2e81d42321ddb`
 
 ## Decisions
@@ -234,7 +234,7 @@ package that covers the full journal and has no pending editor records permits c
 | PS3 | Replay for Library mutations | PS2 | 1,050–1,650 | Complete |
 | PS4a | Replay for editor history and assets | PS2–PS3 | 700–1,200 | Complete |
 | PS4b | Replay for import, mounts, and semantic data | PS2–PS3 | 1,000–1,650 | Complete |
-| PS5 | Activate bounded autosave and migrate package callers | PS1–PS4b | 1,000–1,700 | Planned |
+| PS5 | Activate bounded autosave and migrate package callers | PS1–PS4b | 1,000–1,700 | Complete |
 
 Split editor checkpoint replay from import and semantic replay because they have different owners
 and failure cases. Enable the durability promise and timed publication after all replay checks pass.
@@ -550,6 +550,58 @@ Use `AlbumBackendRatingTest`, `AutomationLibraryCommandsTest`, `MountScanCoordin
 `ApplicationCloseCoordinatorTest`, and `ProjectMaintenanceApplyTest`. Finish when timing, reopen,
 and conflict recovery checks pass.
 
+#### PS5 completion record (2026-12-09)
+
+**Status** Complete on `design/project-package-saves` after `5348d422c`.
+
+- Rating input → update the Library model → commit the live row on the serial rating worker →
+  append the recovery record → schedule package publication. Album changes, Library marks,
+  captions, deletes, editor checkpoints, HDR paste, imports, mounts, and semantic results
+  use the same durable-change notification. An unchanged HDR flag leaves the journal alone.
+- Portable publication → wait for 400 ms of quiet or the original 3 s deadline → take the group
+  → capture the database and journal offset → replace the package. A change committed during
+  publication joins the next pending group. Imports can hold capture until committed file rows
+  accompany their history roots. The staged copy lives inside the locked runtime workspace.
+- Save Project and leaving a project → settle admitted writes and the editor checkpoint →
+  request immediate publication. Editor-to-Library navigation uses the editor checkpoint and
+  ordinary autosave schedule. A package failure keeps the local records and exposes Retry Save.
+- Maintenance → pause and drain the writer before checked marks, apply, or restore → verify
+  activation → resume. Cleanup for a discarded workspace can run while publication is paused.
+
+Windows Release verification used the shared dependency preset. The selected suites ran
+offscreen. The startup sweep and maintenance reopen checks were rerun after fixing the failures
+from the first broader run. `qmlformat` parsed the autosave error and Retry Save UI.
+
+~~~powershell
+cmd /c scripts\msvc_env.cmd --build --preset win_release_shared --target ProjectPackageBackendTest AlbumBackendRatingTest AutomationLibraryCommandsTest MountScanCoordinatorTest ApplicationCloseCoordinatorTest ProjectMaintenanceApplyTest ProjectMaintenanceControllerTest AlbumBackendProjectTest AlbumBackendImportTest AlbumBackendFolderTest AlbumBackendImageDeleteTest FolderControllerMountTest --parallel 4
+ctest --test-dir build/release -R '^(ProjectPackageBackendTest|AlbumBackendRatingTest|AutomationLibraryCommandsTest|MountScanCoordinatorTest|ApplicationCloseCoordinatorTest|ProjectMaintenanceApplyTest|ProjectMaintenanceControllerTest|AlbumBackendProjectTest|AlbumBackendImportTest|AlbumBackendFolderTest|AlbumBackendImageDeleteTest|FolderControllerMountTest)\.' --output-on-failure
+~~~
+
+The final Release run reported 248 passes, 18 skips, and zero failures across 266 selected
+cases. The skips cover 17 optional fixture cases and the opt-in benchmark. All three benchmark
+modes passed in separate invocations.
+
+The optional offscreen benchmark used disposable copies of `Photos.alcd` on D:. The original
+`Photos_gh_release.alcd` filename was absent. The source package was 218,380,792 bytes. Each
+run queued 30 ratings on one Library event-loop turn.
+
+| Mode | Photos at start | Input to model p95 | Input to commit acknowledgement p95 | Elapsed to the observed replacement | Replacements |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Burst | 9,557 | 0.047 ms | 4.20 s | 5.48 s | 1 |
+| Rating sort | 9,685 | 0.088 ms | 2.32 s | 3.79 s | 1 |
+| Explicit save underway | 9,557 | 0.085 ms | 5.98 s | 10.73 s | 2 |
+
+The active-save run includes the explicit save and the later autosave. The sorted run added
+780 bytes to the recovery journal. The two runs that overlapped startup work added 2,191,018
+bytes each across the measurement window. The November baseline measured a synchronous
+headless command end to end. The current measurements time the Library controller on a
+disposable package. A fresh same-disk control, storage-lock duration, and physical display
+paint latency remain unmeasured.
+
+To repeat the benchmark, set `ALCEDO_RATING_PERFORMANCE_PACKAGE` to a compatible package and
+`ALCEDO_RATING_PERFORMANCE_MODE` to `burst`, `sorted`, or `publishing`. Select
+`LargeProjectRatingBurstBecomesVisibleBeforePublication` with `ctest -V -R`.
+
 ## Verification
 
 - Run a Windows Release scenario on a disposable package near 211 MB. Compare a clean baseline
@@ -598,4 +650,3 @@ operation is missing, revise the phase before implementation proceeds.
 
 For each phase, record the date, branch and revision, changed owners, success and failure call
 chains, commands and exit codes, test totals, manual verification, and performance evidence.
-PS5 awaits implementation evidence.

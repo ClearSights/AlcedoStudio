@@ -51,7 +51,8 @@ class ProjectMaintenanceControllerTest : public ::testing::Test {
     host.project()->handler().import_service()->ImportToFolder(sources, {}, options, job);
     ASSERT_EQ(future.wait_for(std::chrono::seconds(90)), std::future_status::ready);
     ASSERT_EQ(future.get().imported_, sources.size());
-    host.project()->handler().import_service()->SyncImports(job->import_log_->Snapshot(), L"");
+    host.project()->handler().import_service()->SyncImports(job->import_log_->Snapshot(), L"",
+                                                            *job);
     ASSERT_TRUE(job->IsCancelationAcked());
   }
   auto ScanAndSelect(ApplicationModuleHost& host) -> uint {
@@ -244,6 +245,8 @@ TEST_F(ProjectMaintenanceControllerTest, RemoveSelectedCommandRequiresExplicitId
 TEST_F(ProjectMaintenanceControllerTest, FirstPackagePublicationReopensAndReportsActualCounts) {
   ApplicationModuleHost host;
   Open(host);
+  // Exercise maintenance publishing the first package when no timed save has run yet.
+  host.project()->handler().MakePauseAutosaveJob()();
   ImportDuplicates(host);
   const auto id = ScanAndSelect(host);
   ASSERT_NE(id, 0);
@@ -353,6 +356,7 @@ TEST_F(ProjectMaintenanceControllerTest, MountsStayPausedAfterConflictUntilTheNe
   ASSERT_NO_FATAL_FAILURE(ImportPhotos(later, {newer_photo}));
   ASSERT_TRUE(test::SaveProjectAndWait(*later.project()));
   const auto newer_digest = ProjectMaintenancePackage::Digest(package);
+  const auto newer_saved_at = std::filesystem::last_write_time(package);
   auto&      later_store =
       later.project()->handler().project()->GetStorage()->GetProjectMaintenanceStore();
   const auto ordinary_ids = later_store.ListEntryIds(0);
@@ -382,6 +386,9 @@ TEST_F(ProjectMaintenanceControllerTest, MountsStayPausedAfterConflictUntilTheNe
   ASSERT_TRUE(reloaded.wait(15000));
   ASSERT_TRUE(QTest::qWaitFor(
       [&] { return earlier.mount_scans()->IsStarted() && earlier.IsIdle(); }, 15000));
+  // The resumed scan reports completion after its live commit. Wait for the timed package save.
+  ASSERT_TRUE(QTest::qWaitFor(
+      [&] { return std::filesystem::last_write_time(package) != newer_saved_at; }, 15000));
 
   ProjectPackageService packages;
   std::filesystem::path readback_db, readback_meta;

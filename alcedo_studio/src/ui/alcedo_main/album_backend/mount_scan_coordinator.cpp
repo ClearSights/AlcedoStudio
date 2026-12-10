@@ -113,16 +113,16 @@ ProjectMountScanPort::ProjectMountScanPort(
     : mounts_(std::move(mounts)),
       importer_(importer),
       invalidate_thumbnail_(std::move(invalidate_thumbnail)),
-      save_project_(std::move(save_project)) {
-  if (!mounts_ || importer_ == nullptr || !save_project_) {
+      schedule_save_(std::move(save_project)) {
+  if (!mounts_ || importer_ == nullptr || !schedule_save_) {
     throw std::invalid_argument(
         "ProjectMountScanPort: the mount service, the importer, and the save are required");
   }
 }
 
-auto ProjectMountScanPort::SaveProject() -> bool {
+auto ProjectMountScanPort::ScheduleProjectSave() -> bool {
   QString error;
-  return save_project_(&error);
+  return schedule_save_(&error);
 }
 
 auto ProjectMountScanPort::ListMounts() -> std::vector<MountSummary> {
@@ -781,12 +781,12 @@ void MountScanCoordinator::StartNextScan() {
             result.status = MountScanStatus::kStorageFailure;
             result.error  = "unknown error";
           }
-          // #1015: the stored changes reach the project file before the worker ends, so the
-          // close, the load, and the exit, which wait for the worker, never save next to it.
+          // Schedule the final state of a changed scan. Project close waits for the worker
+          // before its immediate save captures the completed batch.
           bool save_failed = false;
           if (MountScanStoredChanges(result)) {
             try {
-              save_failed = !port->SaveProject();
+              save_failed = !port->ScheduleProjectSave();
             } catch (...) {
               save_failed = true;
             }

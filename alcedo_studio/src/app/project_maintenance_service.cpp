@@ -25,7 +25,8 @@ auto ProjectMaintenanceService::Scan(ProjectMaintenanceStore&           store,
                                      std::optional<sl_element_id_t>     active_entry,
                                      const std::function<bool()>&       canceled,
                                      const std::function<void(size_t)>& progress,
-                                     SourceChecker checker, bool mark_changed_sources) -> bool {
+                                     SourceChecker checker, bool mark_changed_sources,
+                                     const std::function<void()>& before_mark_write) -> bool {
   Clear();
   if (!checker) checker = CheckSource;
   std::map<image_path_t::string_type, std::vector<MaintenanceEntryEvidence>> groups;
@@ -143,7 +144,12 @@ auto ProjectMaintenanceService::Scan(ProjectMaintenanceStore&           store,
     }
   }
   if (canceled && canceled()) return false;
-  changed_marks_written_ = store.UpdateSourceChangeMarks(marks);
+  if (!marks.empty()) {
+    if (before_mark_write) {
+      before_mark_write();
+    }
+    changed_marks_written_ = store.UpdateSourceChangeMarks(marks);
+  }
   complete_ = true;
   return true;
 }

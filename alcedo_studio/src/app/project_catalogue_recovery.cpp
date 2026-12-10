@@ -115,7 +115,7 @@ auto EncodeImportedFiles(Storage& storage, const ImportLogSnapshot& log)
       ids.push_back(entry.element_id_);
     }
   }
-  if (ids.empty() && !log.source_records) {
+  if (ids.empty() && (!log.source_records || log.source_records->empty())) {
     return {};
   }
   std::unordered_map<sl_element_id_t, std::vector<sl_element_id_t>> albums;

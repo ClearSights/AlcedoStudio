@@ -735,10 +735,24 @@ void ProjectModule::SaveOnWriter(bool closing, SaveCompletion completion) {
                                     result = std::move(result)] {
       if (self) {
         self->project_save_pending_ = false;
+        if (!self->autosave_error_.isEmpty()) {
+          self->HandleAutosaveResult(result);
+        }
         completion(result.succeeded(), result.error);
       }
     }, Qt::QueuedConnection);
   });
+}
+
+void ProjectModule::HandleAutosaveResult(const ProjectSaveResult& result) {
+  const auto error =
+      result.succeeded()
+          ? QString{}
+          : (result.error.isEmpty() ? tr("Automatic project save failed.") : result.error);
+  if (error != autosave_error_) {
+    autosave_error_ = error;
+    emit AutosaveErrorChanged();
+  }
 }
 
 void ProjectModule::ReportSaveFailure(const QString& error) {
@@ -798,6 +812,7 @@ void ProjectModule::HandleProjectOpened() {
 }
 
 void ProjectModule::ClearProjectUiState() {
+  HandleAutosaveResult({});
   if (lifecycle_hooks_.clear_project_ui_state) {
     lifecycle_hooks_.clear_project_ui_state();
   }

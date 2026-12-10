@@ -352,12 +352,12 @@ TEST_F(FolderControllerMountTest, ScanThatOnlyRenamesTheVolumeSavesTheProjectFil
   // changed since.
   const std::string old_name = volume + " (old)";
   handler.project()->GetStorage()->GetMountStore().UpdateMountVolumeName(mount_id, old_name);
-  ASSERT_TRUE(handler.MakeSaveAndPackageJob()(nullptr));
+  ASSERT_TRUE(SaveProjectAndWait(*backend_.project()));
   ASSERT_EQ(saved_name(), old_name);
 
   ASSERT_NO_FATAL_FAILURE(Synchronize());
   EXPECT_EQ(Summary().record.volume_name, volume);
-  EXPECT_EQ(saved_name(), volume);
+  ASSERT_TRUE(WaitFor([&] { return saved_name() == volume; }));
 }
 
 TEST_F(FolderControllerMountTest, MountInsideAMountedFolderIsRefusedWithNoRow) {

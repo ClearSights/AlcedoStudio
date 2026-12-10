@@ -60,7 +60,7 @@ void ApplyLocations(ImagePoolService& images, const json& data) {
 }  // namespace
 
 void RecordMountMutation(const MountRecoveryRecorder& recorder,
-                         const std::function<json()>& mutation) {
+                         const std::function<json()>& mutation, bool schedule_publication) {
   if (!recorder) {
     (void)mutation();
     return;
@@ -70,7 +70,9 @@ void RecordMountMutation(const MountRecoveryRecorder& recorder,
     if (data.is_null()) {
       return {};
     }
-    return EncodeProjectData(ProjectRecoveryOperation::kCatalogue, std::move(data));
+    auto record = EncodeProjectData(ProjectRecoveryOperation::kCatalogue, std::move(data));
+    record.schedule_publication = schedule_publication;
+    return record;
   });
 }
 

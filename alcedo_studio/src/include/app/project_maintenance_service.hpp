@@ -45,7 +45,8 @@ class ProjectMaintenanceService {
             std::optional<sl_element_id_t>     active_entry = {},
             const std::function<bool()>&       canceled     = {},
             const std::function<void(size_t)>& progress = {}, SourceChecker checker = {},
-            bool mark_changed_sources = false) -> bool;
+            bool mark_changed_sources = false, const std::function<void()>& before_mark_write = {})
+      -> bool;
   /// Release results when changing projects. Call after the scan worker has settled.
   void Clear();
   auto Findings() const -> const std::vector<MaintenanceFinding>& { return findings_; }

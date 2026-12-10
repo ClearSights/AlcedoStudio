@@ -149,9 +149,12 @@ bool ProjectMaintenanceController::Scan(bool mark_changed_sources) {
   const auto journal     = project_.handler().editor_journal_directory();
   const auto active =
       editor_.has_image() ? std::optional<sl_element_id_t>(editor_.element_id()) : std::nullopt;
-  auto save = mark_changed_sources ? project_.handler().MakeSaveAndPackageJob(true)
-                                   : std::function<bool(QString*)>{};
-  worker_   = std::thread([this, project, journal, active, save = std::move(save)] {
+  auto       save = mark_changed_sources ? project_.handler().MakeMaintenanceMarksSaveJob()
+                                         : std::function<bool(QString*)>{};
+  const auto pause_autosave =
+      mark_changed_sources ? project_.handler().MakePauseAutosaveJob() : std::function<void()>{};
+  worker_ = std::thread([this, project, journal, active, save = std::move(save), pause_autosave] {
+    bool    writer_paused = false;
     bool    complete = false;
     QString failure;
     bool    refresh_marks = false;
@@ -171,7 +174,11 @@ bool ProjectMaintenanceController::Scan(bool mark_changed_sources) {
                   },
                   Qt::QueuedConnection);
           },
-          {}, static_cast<bool>(save));
+          {}, static_cast<bool>(save),
+          [&] {
+            pause_autosave();
+            writer_paused = true;
+          });
       if (complete && service_.ChangedMarksWritten()) {
         refresh_marks = true;
         QString save_error;
@@ -193,8 +200,11 @@ bool ProjectMaintenanceController::Scan(bool mark_changed_sources) {
     }
     QMetaObject::invokeMethod(
         this,
-        [this, complete, failure, refresh_marks, package_conflict] {
+        [this, project, complete, failure, refresh_marks, package_conflict, writer_paused] {
           JoinWorker();
+          if (writer_paused && !package_conflict && project_.handler().project() == project) {
+            project_.handler().ResumeAutosave();
+          }
           busy_  = false;
           error_ = failure;
           state_ = package_conflict ? QStringLiteral("conflict")
@@ -484,6 +494,7 @@ void ProjectMaintenanceController::OnProjectLoadFinished() {
     }
   }
   operation_->Finish();
+  project_.handler().ResumeAutosave();
   if (restoring_) {
     Fail(original_error_ + tr("\nThe verified backup was restored and reopened."));
     return;
@@ -547,7 +558,10 @@ void ProjectMaintenanceController::Fail(const QString& reason, bool recovery,
   } else {
     tasks_.FinishTask(task_id_, BackgroundTaskState::Failed, error_);
     // A restart schedules scans immediately. Their save still belongs to the old workspace.
-    if (!package_conflict) project_.ResumeMountScans();
+    if (!package_conflict) {
+      project_.handler().ResumeAutosave();
+      project_.ResumeMountScans();
+    }
   }
   emit Changed();
   emit Finished(false);

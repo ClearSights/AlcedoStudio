@@ -157,10 +157,13 @@ class MountScanRun {
       return;
     }
     const auto stamp = NowUtc();
-    RecordMountMutation(recovery_, [&]() -> nlohmann::json {
-      mounts_.UpdateMountLastScanTime(mount_.id, stamp);
-      return {{"op", "mount_scan_time"}, {"mount", mount_.id}, {"time", stamp}};
-    });
+    RecordMountMutation(
+        recovery_,
+        [&]() -> nlohmann::json {
+          mounts_.UpdateMountLastScanTime(mount_.id, stamp);
+          return {{"op", "mount_scan_time"}, {"mount", mount_.id}, {"time", stamp}};
+        },
+        false);
     result_.status = MountScanStatus::kComplete;
   }
 

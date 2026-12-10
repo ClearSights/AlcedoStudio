@@ -196,15 +196,12 @@ class ImageController final : public QObject {
   struct RatingBatchOutcome {
     QString           error_;
     std::vector<bool> rated_{};  // per target
-    bool              save_ok_ = false;
   };
 
   [[nodiscard]] auto PrepareRatingBatch(const QVariantList& targetEntries, int rating,
                                         QVariantMap* error_result) -> std::optional<RatingBatch>;
   [[nodiscard]] static auto PersistRatingBatch(const std::shared_ptr<ProjectService>& project,
-                                               const RatingBatch&                     batch,
-                                               const std::function<bool(QString*)>&   save_job)
-      -> RatingBatchOutcome;
+                                               const RatingBatch& batch) -> RatingBatchOutcome;
   void ShowPendingRatings(const RatingBatch& batch);
   [[nodiscard]] auto FinishRatingBatch(const RatingBatch&        batch,
                                        const RatingBatchOutcome& outcome) -> QVariantMap;
@@ -240,7 +237,6 @@ class ImageController final : public QObject {
   struct MarkBatchOutcome {
     QString           error_;
     std::vector<bool> marked_{};  // per target
-    bool              save_ok_ = false;
   };
 
   // One target per image of @p targetEntries, in entry order (the first entry of an image wins).
@@ -253,9 +249,7 @@ class ImageController final : public QObject {
   [[nodiscard]] auto PrepareMarkBatch(const QVariantList& targetEntries, MarkChange change,
                                       QVariantMap* error_result) -> std::optional<MarkBatch>;
   [[nodiscard]] static auto PersistMarkBatch(const std::shared_ptr<ProjectService>& project,
-                                             const MarkBatch&                       batch,
-                                             const std::function<bool(QString*)>&   save_job)
-      -> MarkBatchOutcome;
+                                             const MarkBatch& batch) -> MarkBatchOutcome;
   [[nodiscard]] auto FinishMarkBatch(const MarkBatch& batch, const MarkBatchOutcome& outcome)
       -> QVariantMap;
   // Applies @p change to the library view state and the thumbnail model rows of @p targets.
@@ -309,7 +303,6 @@ class ImageController final : public QObject {
                                                        const std::shared_ptr<DeleteBatch>&        batch,
                                                        const std::shared_ptr<DeleteBatchOutcome>& outcome);
   [[nodiscard]] auto   ResolveRatingTarget(uint elementId, uint imageId) const -> RatingTarget;
-  [[nodiscard]] auto   SaveProjectSnapshot() -> bool;
 
   ProjectModule*       project_           = nullptr;
   LibraryModule*       library_           = nullptr;

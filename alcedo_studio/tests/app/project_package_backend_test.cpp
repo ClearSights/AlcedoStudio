@@ -14,12 +14,14 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QImage>
-#include <QTemporaryDir>
 #include <QLockFile>
 #include <QProcess>
+#include <QScopeGuard>
 #include <QString>
+#include <QTemporaryDir>
 #include <array>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -31,8 +33,11 @@
 #include <random>
 #include <string>
 #include <system_error>
+#include <thread>
+#include <utility>
 #include <vector>
 
+#include "../support/storage_test_access.hpp"
 #include "app/import_service.hpp"
 #include "app/pipeline_service.hpp"
 #include "app/project_library_mutations.hpp"
@@ -42,7 +47,6 @@
 #include "app/project_service.hpp"
 #include "sleeve/sleeve_filter/filter_factory.hpp"
 #include "storage/query/filter_compiler.hpp"
-#include "../support/storage_test_access.hpp"
 #include "support/test_temp_directory.hpp"
 
 #ifdef _WIN32
@@ -191,6 +195,255 @@ auto RecoveryFixture(const std::filesystem::path& root) -> std::shared_ptr<Proje
     throw std::runtime_error("Cannot persist the Library files for the recovery fixture");
   }
   return project;
+}
+
+class AutosaveResults {
+ public:
+  void Add(ProjectSaveResult result) {
+    {
+      const std::lock_guard lock(mutex_);
+      results_.push_back(std::move(result));
+    }
+    ready_.notify_all();
+  }
+
+  auto WaitFor(std::size_t count, std::chrono::milliseconds timeout = std::chrono::seconds(5))
+      -> bool {
+    std::unique_lock lock(mutex_);
+    return ready_.wait_for(lock, timeout, [&] { return results_.size() >= count; });
+  }
+
+  auto At(std::size_t index) -> ProjectSaveResult {
+    const std::lock_guard lock(mutex_);
+    return results_.at(index);
+  }
+
+ private:
+  std::mutex                     mutex_;
+  std::condition_variable        ready_;
+  std::vector<ProjectSaveResult> results_;
+};
+
+auto OpenAutosaveFixture(const std::filesystem::path& root) -> ProjectRecoveryOpenResult {
+  const auto package = root / "autosave.alcd";
+  {
+    auto                 base = RecoveryFixture(root);
+    ProjectPackageWriter writer(base, base->GetMetaPath(), package, std::make_shared<std::mutex>());
+    const auto           initial = writer.SaveAndWait(ProjectPackageWriter::Publication::kReplace);
+    if (!initial.succeeded()) {
+      throw std::runtime_error(initial.error.toStdString());
+    }
+  }
+  const auto workspace = root / "working";
+  std::filesystem::create_directory(workspace);
+  return OpenProjectWithRecovery(root / "recovery", package, workspace, QStringLiteral("work"));
+}
+
+auto PublishedRating(const std::filesystem::path& package, const std::filesystem::path& output)
+    -> int {
+  std::string ignored;
+  QString     error;
+  if (!project_pack::ReadPackedProject(package, &ignored, output, &error)) {
+    throw std::runtime_error(error.toStdString());
+  }
+  Storage database(output);
+  return database.GetImageStore().GetImageById(1)->exif_display_.rating_;
+}
+
+TEST_F(ProjectPackageBackendTest, BurstRatingsPublishOnceAfterThePause) {
+  using namespace std::chrono_literals;
+  auto opened = OpenAutosaveFixture(root_);
+  ASSERT_TRUE(opened.project);
+  AutosaveResults                       results;
+  std::chrono::steady_clock::time_point capture_started;
+  ProjectPackageWriter writer(opened.project, opened.project->GetMetaPath(), opened.package,
+                              std::make_shared<std::mutex>(), {300ms, 3s},
+                              [&](ProjectSaveStep step) {
+                                if (step == ProjectSaveStep::kCapture &&
+                                    capture_started == std::chrono::steady_clock::time_point{}) {
+                                  capture_started = std::chrono::steady_clock::now();
+                                }
+                              });
+  writer.EnableAutosave([&](auto result) { results.Add(std::move(result)); });
+
+  std::chrono::steady_clock::time_point last_input;
+  for (const int stars : {1, 3, 5, 2, 4}) {
+    last_input = std::chrono::steady_clock::now();
+    opened.project->CommitLibraryRating(1, 1, stars);
+  }
+  ASSERT_TRUE(results.WaitFor(1));
+  EXPECT_TRUE(results.At(0).succeeded()) << results.At(0).error.toStdString();
+  EXPECT_GE(capture_started - last_input, 300ms);
+  EXPECT_EQ(PublishedRating(opened.package, root_ / "burst.db"), 4);
+  EXPECT_FALSE(results.WaitFor(2, 400ms));
+}
+
+TEST_F(ProjectPackageBackendTest, ContinuousRatingsStartSaveByTheMaximumWait) {
+  using namespace std::chrono_literals;
+  auto opened = OpenAutosaveFixture(root_);
+  ASSERT_TRUE(opened.project);
+  using Clock = std::chrono::steady_clock;
+  std::promise<Clock::time_point> starting_capture;
+  auto                            captured = starting_capture.get_future();
+  bool                            first    = true;
+  ProjectPackageWriter            writer(
+      opened.project, opened.project->GetMetaPath(), opened.package, std::make_shared<std::mutex>(),
+      {350ms, 750ms}, [&](ProjectSaveStep step) {
+        if (step == ProjectSaveStep::kCapture && std::exchange(first, false)) {
+          starting_capture.set_value(Clock::now());
+        }
+      });
+  writer.EnableAutosave({});
+  const auto first_input = Clock::now();
+  const auto expiry      = first_input + 2s;
+  int        stars       = 0;
+  do {
+    opened.project->CommitLibraryRating(1, 1, stars++ % 6);
+    if (captured.wait_for(50ms) == std::future_status::ready) {
+      break;
+    }
+  } while (std::chrono::steady_clock::now() < expiry);
+  ASSERT_EQ(captured.wait_for(0ms), std::future_status::ready);
+  EXPECT_LE(captured.get() - first_input, 1500ms);
+  EXPECT_GT(stars, 1);
+}
+
+TEST_F(ProjectPackageBackendTest, CompletionOfFirstSaveLeavesLaterRatingPending) {
+  using namespace std::chrono_literals;
+  auto opened = OpenAutosaveFixture(root_);
+  ASSERT_TRUE(opened.project);
+  AutosaveResults      results;
+  std::promise<void>   first_captured, first_continue, second_capture, second_continue;
+  auto                 first_ready    = first_captured.get_future();
+  auto                 second_ready   = second_capture.get_future();
+  auto                 proceed_first  = first_continue.get_future();
+  auto                 proceed_second = second_continue.get_future();
+  int                  captures       = 0;
+  ProjectPackageWriter writer(opened.project, opened.project->GetMetaPath(), opened.package,
+                              std::make_shared<std::mutex>(), {100ms, 2s},
+                              [&](ProjectSaveStep step) {
+                                if (step == ProjectSaveStep::kCapture && ++captures == 2) {
+                                  second_capture.set_value();
+                                  proceed_second.wait();
+                                } else if (step == ProjectSaveStep::kMetadata && captures == 1) {
+                                  first_captured.set_value();
+                                  proceed_first.wait();
+                                }
+                              });
+  auto                 release_first  = qScopeGuard([&] { first_continue.set_value(); });
+  auto                 release_second = qScopeGuard([&] { second_continue.set_value(); });
+  writer.EnableAutosave([&](auto result) { results.Add(std::move(result)); });
+  opened.project->CommitLibraryRating(1, 1, 2);
+  ASSERT_EQ(first_ready.wait_for(5s), std::future_status::ready);
+  opened.project->CommitLibraryRating(1, 1, 5);
+  first_continue.set_value();
+  release_first.dismiss();
+
+  ASSERT_TRUE(results.WaitFor(1));
+  ASSERT_TRUE(results.At(0).succeeded()) << results.At(0).error.toStdString();
+  ASSERT_EQ(second_ready.wait_for(5s), std::future_status::ready);
+  EXPECT_EQ(PublishedRating(opened.package, root_ / "first.db"), 2);
+  second_continue.set_value();
+  release_second.dismiss();
+  ASSERT_TRUE(results.WaitFor(2));
+  ASSERT_TRUE(results.At(1).succeeded()) << results.At(1).error.toStdString();
+  EXPECT_EQ(PublishedRating(opened.package, root_ / "second.db"), 5);
+}
+
+TEST_F(ProjectPackageBackendTest, MaintenanceWaitsForRunningPublication) {
+  using namespace std::chrono_literals;
+  auto opened = OpenAutosaveFixture(root_);
+  ASSERT_TRUE(opened.project);
+  AutosaveResults      results;
+  std::promise<void>   captured, continue_publication;
+  auto                 reached_capture = captured.get_future();
+  auto                 proceed         = continue_publication.get_future();
+  bool                 first           = true;
+  ProjectPackageWriter writer(
+      opened.project, opened.project->GetMetaPath(), opened.package, std::make_shared<std::mutex>(),
+      {60ms, 1s}, [&](ProjectSaveStep step) {
+        if (step == ProjectSaveStep::kMetadata && std::exchange(first, false)) {
+          captured.set_value();
+          proceed.wait();
+        }
+      });
+  std::future<void> maintenance;
+  auto              release = qScopeGuard([&] { continue_publication.set_value(); });
+  writer.EnableAutosave([&](auto result) { results.Add(std::move(result)); });
+  opened.project->CommitLibraryRating(1, 1, 2);
+  ASSERT_EQ(reached_capture.wait_for(5s), std::future_status::ready);
+  maintenance = std::async(std::launch::async, [&] { writer.PauseAutosaveAndDrain(); });
+  EXPECT_EQ(maintenance.wait_for(100ms), std::future_status::timeout);
+  opened.project->CommitLibraryRating(1, 1, 3);
+  continue_publication.set_value();
+  release.dismiss();
+  ASSERT_EQ(maintenance.wait_for(5s), std::future_status::ready);
+  ASSERT_TRUE(results.WaitFor(1));
+  EXPECT_TRUE(results.At(0).succeeded()) << results.At(0).error.toStdString();
+  EXPECT_FALSE(results.WaitFor(2, 150ms));
+  EXPECT_EQ(PublishedRating(opened.package, root_ / "drained.db"), 2);
+  writer.ResumeAutosave();
+  ASSERT_TRUE(results.WaitFor(2));
+  EXPECT_TRUE(results.At(1).succeeded()) << results.At(1).error.toStdString();
+  EXPECT_EQ(PublishedRating(opened.package, root_ / "resumed.db"), 3);
+}
+
+TEST_F(ProjectPackageBackendTest, AutosaveWaitsForImportedFilesAfterWritingTheirRoots) {
+  using namespace std::chrono_literals;
+  auto opened = OpenAutosaveFixture(root_);
+  ASSERT_TRUE(opened.project);
+  AutosaveResults      results;
+  std::promise<void>   first_capture_started, first_capture_finished;
+  auto                 capture    = first_capture_started.get_future();
+  auto                 captured   = first_capture_finished.get_future();
+  bool                 first      = true;
+  bool                 first_copy = true;
+  ProjectPackageWriter writer(
+      opened.project, opened.project->GetMetaPath(), opened.package, std::make_shared<std::mutex>(),
+      {60ms, 1s}, [&](ProjectSaveStep step) {
+        if (step == ProjectSaveStep::kCapture && std::exchange(first, false)) {
+          first_capture_started.set_value();
+        }
+        if (step == ProjectSaveStep::kMetadata && std::exchange(first_copy, false)) {
+          first_capture_finished.set_value();
+        }
+      });
+  writer.EnableAutosave([&](auto result) { results.Add(std::move(result)); });
+
+  auto&             project  = *opened.project;
+  auto              pipeline = std::make_shared<PipelineMgmtService>(project.GetStorage());
+  ImportServiceImpl importer(project.GetSleeveService(), project.GetImagePoolService(), pipeline,
+                             std::make_shared<ProductDefaultRawImportLookSource>(),
+                             project.GetRecoveryStore());
+  const auto        photo = root_ / "imported.png";
+  QImage            image(16, 12, QImage::Format_RGB32);
+  image.fill(Qt::yellow);
+  ASSERT_TRUE(image.save(QString::fromStdWString(photo.wstring())));
+  auto                       job = std::make_shared<ImportJob>();
+  std::promise<ImportResult> read;
+  auto                       read_complete = read.get_future();
+  job->on_finished_ = [&](const ImportResult& result) { read.set_value(result); };
+  importer.ImportToFolder({photo}, {}, {}, job);
+  ASSERT_EQ(read_complete.wait_for(10s), std::future_status::ready);
+  ASSERT_EQ(read_complete.get().imported_, 1u);
+  EXPECT_EQ(project.GetStorage()->GetElementStore().CountFilesInFolder(0), 2);
+
+  project.CommitLibraryRating(1, 1, 4);
+  ASSERT_EQ(capture.wait_for(5s), std::future_status::ready);
+  EXPECT_EQ(captured.wait_for(250ms), std::future_status::timeout);
+  EXPECT_EQ(PublishedRating(opened.package, root_ / "before-import.db"), 0);
+
+  importer.SyncImports(job->import_log_->Snapshot(), {}, *job);
+  ASSERT_TRUE(results.WaitFor(1));
+  ASSERT_TRUE(results.At(0).succeeded()) << results.At(0).error.toStdString();
+  std::string metadata;
+  QString     error;
+  const auto  copied = root_ / "after-import.db";
+  ASSERT_TRUE(project_pack::ReadPackedProject(opened.package, &metadata, copied, &error))
+      << error.toStdString();
+  Storage published(copied);
+  EXPECT_EQ(published.GetElementStore().CountFilesInFolder(0), 3);
+  EXPECT_EQ(published.GetImageStore().GetImageById(1)->exif_display_.rating_, 4);
 }
 
 TEST_F(ProjectPackageBackendTest, ReplayRestoresImportedPhotosWithSourceOffline) {
@@ -924,6 +1177,43 @@ TEST_F(ProjectPackageBackendTest, SweepRemovesOnlyAbandonedWorkspacesAndSnapshot
   SetModifiedHoursAgo(held, 1);
   project_pack::RemoveAbandonedProjectTempFiles(root_);
   EXPECT_FALSE(std::filesystem::exists(held));
+}
+
+TEST_F(ProjectPackageBackendTest, WorkspaceSweepKeepsTheSnapshotOfAnActivePublication) {
+  const auto workspace = root_ / "runtime_active_package";
+  const auto abandoned = root_ / "pack_snapshot_1_2.db";
+  std::filesystem::create_directory(workspace);
+  WriteText(abandoned, "abandoned");
+  SetModifiedHoursAgo(abandoned, 1);
+  project_pack::ProjectWorkspaceLock owner_lock;
+  QString error;
+  ASSERT_TRUE(owner_lock.Acquire(workspace, &error)) << error.toStdString();
+  auto project = RecoveryFixture(workspace);
+  const auto package = root_ / "active.alcd";
+  std::filesystem::path staged_database;
+  ProjectPackageWriter writer(
+      project, project->GetMetaPath(), package, std::make_shared<std::mutex>(), {},
+      [&](ProjectSaveStep step) {
+        if (step != ProjectSaveStep::kPublish) {
+          return;
+        }
+        for (const auto& entry : std::filesystem::directory_iterator(workspace)) {
+          if (entry.is_directory() && entry.path().filename().wstring().starts_with(L"package-save-")) {
+            staged_database = entry.path() / "project.db";
+            break;
+          }
+        }
+        ASSERT_TRUE(std::filesystem::exists(staged_database));
+        SetModifiedHoursAgo(workspace, 1);
+        project_pack::RemoveAbandonedProjectTempFiles(root_);
+        EXPECT_TRUE(std::filesystem::exists(staged_database));
+        EXPECT_FALSE(std::filesystem::exists(abandoned));
+      });
+  const auto result = writer.SaveAndWait(ProjectPackageWriter::Publication::kReplace);
+  ASSERT_TRUE(result.succeeded()) << result.error.toStdString();
+  EXPECT_TRUE(std::filesystem::exists(package));
+  EXPECT_FALSE(staged_database.empty());
+  EXPECT_FALSE(std::filesystem::exists(staged_database));
 }
 
 /// CreateProjectWorkspace returns the workspace with its owner lock held.

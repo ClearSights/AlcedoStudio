@@ -150,7 +150,7 @@ class ScanInBatchPort final : public MountScanPort {
     return result;
   }
   // The canceled scan stored no change, so the coordinator never calls it.
-  auto SaveProject() -> bool override { return true; }
+  auto ScheduleProjectSave() -> bool override { return true; }
 
   void Release() {
     {

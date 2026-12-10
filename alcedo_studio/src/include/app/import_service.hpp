@@ -161,10 +161,16 @@ class ImportJob {
   /// reports reads the latest counts here instead of keeping its own copy.
   std::shared_ptr<ImportProgress> progress_ = nullptr;
 
-  ~ImportJob()                           = default;
+  ~ImportJob();
 
   auto IsCancelled() const -> bool { return canceled_.load(); }
   auto IsCancelationAcked() const -> bool { return cancelation_acked_.load(); }
+
+ private:
+  friend class ImportServiceImpl;
+  void BeginPackageImport(const std::shared_ptr<ProjectRecoveryStore>& recovery);
+  void FinishPackageImport();
+  std::shared_ptr<ProjectRecoveryStore> package_import_;
 };
 
 class ImportService {
@@ -255,6 +261,8 @@ class ImportServiceImpl final : public ImportService, public MountFileImporter {
       -> std::shared_ptr<ImportJob> override;
 
   void SyncImports(const ImportLogSnapshot& log_snapshot, const image_path_t& dest) override;
+  /// Publish the completed import before releasing the package capture wait.
+  void SyncImports(const ImportLogSnapshot& log_snapshot, const image_path_t& dest, ImportJob& job);
 
   /// The import of ImportToFolder for the new files of a mount scan: each file gets the mount id
   /// and the home folder of its request. Waits for the import, then runs SyncImports.

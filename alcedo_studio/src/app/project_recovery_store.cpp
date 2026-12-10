@@ -379,6 +379,7 @@ void ProjectRecoveryStore::Commit(const ProjectRecoveryRecord& record, const Mut
   RequireReady();
   mutation();
   pending_ = std::move(frame);
+  pending_schedules_publication_ = record.schedule_publication;
   AppendPending();
 }
 
@@ -387,6 +388,7 @@ void ProjectRecoveryStore::CommitGenerated(const CommittedRecord& mutation) {
   RequireReady();
   if (auto record = mutation()) {
     pending_ = EncodeRecord(*record);
+    pending_schedules_publication_ = record->schedule_publication;
     AppendPending();
   }
 }
@@ -412,6 +414,18 @@ void ProjectRecoveryStore::AppendPending() {
   FlushJournal(file);
   durable_offset_ += static_cast<uint64_t>(pending_.size());
   pending_.clear();
+  if (std::exchange(pending_schedules_publication_, false) && durable_change_observer_) {
+    durable_change_observer_();
+  }
+}
+
+void ProjectRecoveryStore::ObserveDurableChanges(DurableChangeObserver observer) {
+  std::lock_guard lock(mutex_);
+  durable_change_observer_    = std::move(observer);
+  const auto published_offset = entry_.published ? entry_.published->offset : 0;
+  if (durable_change_observer_ && durable_offset_ > published_offset) {
+    durable_change_observer_();
+  }
 }
 
 void ProjectRecoveryStore::RetryAppend() {
@@ -421,8 +435,32 @@ void ProjectRecoveryStore::RetryAppend() {
   }
 }
 
-auto ProjectRecoveryStore::Capture(const Mutation& capture) -> uint64_t {
+void ProjectRecoveryStore::BeginImport() {
   std::lock_guard lock(mutex_);
+  RequireReady();
+  ++imports_in_progress_;
+}
+
+void ProjectRecoveryStore::EndImport() {
+  {
+    std::lock_guard lock(mutex_);
+    --imports_in_progress_;
+  }
+  imports_finished_.notify_all();
+}
+
+void ProjectRecoveryStore::WakeCaptureWaiters() {
+  const std::lock_guard lock(mutex_);
+  imports_finished_.notify_all();
+}
+
+auto ProjectRecoveryStore::Capture(const Mutation& capture, const std::atomic<bool>* stop)
+    -> uint64_t {
+  std::unique_lock lock(mutex_);
+  imports_finished_.wait(lock, [&] { return imports_in_progress_ == 0 || (stop && stop->load()); });
+  if (imports_in_progress_ != 0) {
+    throw std::runtime_error("The project closed before import storage finished");
+  }
   RequireReady();
   capture();
   return durable_offset_;

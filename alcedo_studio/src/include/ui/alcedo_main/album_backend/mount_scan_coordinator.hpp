@@ -81,11 +81,11 @@ class MountScanPort {
                          const std::function<void(const MountScanProgress&)>& on_progress,
                          bool find_moved_volume) -> MountScanResult = 0;
   /**
-   * @brief Save the project file after a scan that stored changes (MountScanStoredChanges;
-   *        #1015). Called on the worker thread right after ScanMount, before the worker ends.
-   * @return false when the save failed. An exception counts as a failure.
+   * @brief Submit a timed save when the scan stored changes. Called on the worker thread
+   *        after ScanMount returns and before the coordinator reports completion.
+   * @return false when the writer refused the request. An exception counts as a failure.
    */
-  virtual auto SaveProject() -> bool                                = 0;
+  virtual auto ScheduleProjectSave() -> bool                        = 0;
 };
 
 /// The production port: MountService::ScanMount with the import service of the project.
@@ -93,8 +93,8 @@ class ProjectMountScanPort final : public MountScanPort {
  public:
   /// @param invalidate_thumbnail Called on the worker thread for each file that changed in
   ///        place, moved, or returned.
-  /// @param save_project ProjectHandler::MakeSaveAndPackageJob of the project: the metadata
-  ///        save and the package write, the step that ends a user import. Required.
+  /// @param save_project Submit the completed scan through
+  /// ProjectHandler::MakeMountAutosaveRequest.
   ProjectMountScanPort(std::shared_ptr<MountService> mounts, MountFileImporter* importer,
                        std::function<void(sl_element_id_t)> invalidate_thumbnail,
                        std::function<bool(QString*)>        save_project);
@@ -103,13 +103,13 @@ class ProjectMountScanPort final : public MountScanPort {
   auto ScanMount(mount_id_t mount_id, const std::atomic<bool>& stop_requested,
                  const std::function<void(const MountScanProgress&)>& on_progress,
                  bool find_moved_volume) -> MountScanResult override;
-  auto SaveProject() -> bool override;
+  auto ScheduleProjectSave() -> bool override;
 
  private:
   std::shared_ptr<MountService>        mounts_;
   MountFileImporter*                   importer_ = nullptr;
   std::function<void(sl_element_id_t)> invalidate_thumbnail_;
-  std::function<bool(QString*)>        save_project_;
+  std::function<bool(QString*)>        schedule_save_;
 };
 
 /// Steady time and single-shot timers of the coordinator. A test advances the time by hand.

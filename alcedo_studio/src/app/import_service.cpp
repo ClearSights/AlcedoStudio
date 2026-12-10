@@ -269,6 +269,21 @@ static void WriteImportRootBatch(std::vector<ImportRootBatchWriter::PendingRoot>
   ReportImportProgress(job, *progress);
 }
 
+ImportJob::~ImportJob() { FinishPackageImport(); }
+
+void ImportJob::BeginPackageImport(const std::shared_ptr<ProjectRecoveryStore>& recovery) {
+  if (recovery) {
+    recovery->BeginImport();
+    package_import_ = recovery;
+  }
+}
+
+void ImportJob::FinishPackageImport() {
+  if (auto recovery = std::move(package_import_)) {
+    recovery->EndImport();
+  }
+}
+
 auto ImportServiceImpl::ImportToFolder(const std::vector<image_path_t>& paths,
                                        const image_path_t& dest, const ImportOptions& options,
                                        std::shared_ptr<ImportJob> job)
@@ -341,7 +356,7 @@ auto ImportServiceImpl::ImportMountedFiles(std::span<const MountFileImportReques
   finished_future.wait();
 
   const auto snapshot = job->import_log_->Snapshot();
-  SyncImports(snapshot, L"");
+  SyncImports(snapshot, L"", *job);
 
   // SyncImports removed the element of each failed file; each other placeholder is stored.
   std::unordered_map<image_path_t::string_type, std::string> failed;
@@ -398,6 +413,20 @@ void ImportServiceImpl::StartImport(const std::vector<image_path_t>& paths, File
                              progress_ptr, options = std::move(options),
                              sources         = std::move(sources),
                              raw_import_look = std::move(raw_import_look)]() {
+    if (job) {
+      try {
+        job->BeginPackageImport(recovery_);
+      } catch (const std::exception& error) {
+        ALCEDO_LOG_WARN(Library) << "Cannot begin a project import: " << error.what();
+        const auto count     = progress_ptr->total_;
+        const auto raw_count = progress_ptr->raw_total_;
+        SetImportResult(job, ImportResult{.requested_     = count,
+                                          .failed_        = count,
+                                          .raw_requested_ = raw_count,
+                                          .raw_failed_    = raw_count});
+        return;
+      }
+    }
     CreatePlaceholdersAndSubmit(paths, placement, job, import_log, progress_ptr, options, sources,
                                 raw_import_look);
   });
@@ -641,6 +670,12 @@ void ImportServiceImpl::SyncImports(const ImportLogSnapshot& log_snapshot,
   } else {
     StoreImports(log_snapshot);
   }
+}
+
+void ImportServiceImpl::SyncImports(const ImportLogSnapshot& log_snapshot, const image_path_t& dest,
+                                    ImportJob& job) {
+  auto finish = qScopeGuard([&] { job.FinishPackageImport(); });
+  SyncImports(log_snapshot, dest);
 }
 
 void ImportServiceImpl::StoreImports(const ImportLogSnapshot& log_snapshot) {

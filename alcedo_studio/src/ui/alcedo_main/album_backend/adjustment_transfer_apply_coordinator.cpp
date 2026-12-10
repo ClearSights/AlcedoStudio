@@ -299,12 +299,10 @@ auto AdjustmentTransferApplyCoordinator::ApplyPackageToTargets(
 
 auto AdjustmentTransferApplyCoordinator::FinishApply(const TargetApplyOutcome& outcome)
     -> QVariantMap {
-  const auto& result             = outcome.result_;
-  bool        hdr_metadata_dirty = false;
+  const auto& result = outcome.result_;
   for (sl_element_id_t element_id : result.applied_ids_) {
     const auto hdr = outcome.hdr_by_target_.find(element_id);
-    RefreshOneTarget(element_id, hdr != outcome.hdr_by_target_.end() && hdr->second,
-                     &hdr_metadata_dirty);
+    RefreshOneTarget(element_id, hdr != outcome.hdr_by_target_.end() && hdr->second);
     if (const auto edit_state = outcome.edit_state_by_target_.find(element_id);
         edit_state != outcome.edit_state_by_target_.end()) {
       library_->SetAlbumItemEditState(element_id, 0, edit_state->second.edited_at_ns_,
@@ -312,19 +310,6 @@ auto AdjustmentTransferApplyCoordinator::FinishApply(const TargetApplyOutcome& o
     }
     emit TargetRefreshed(static_cast<uint>(element_id));
   }
-  if (hdr_metadata_dirty) {
-    if (auto project = project_->handler().project()) {
-      try {
-        project->GetImagePoolService()->SyncWithStorage();
-        QString ignored_error;
-        if (project_->handler().PersistCurrentProjectState()) {
-          (void)project_->handler().PackageCurrentProjectFiles(&ignored_error);
-        }
-      } catch (...) {
-      }
-    }
-  }
-
   QVariantList applied_ids;
   for (sl_element_id_t element_id : result.applied_ids_) {
     applied_ids.push_back(static_cast<uint>(element_id));
@@ -359,18 +344,13 @@ auto AdjustmentTransferApplyCoordinator::FinishedResult(const QString& task_id) 
   return finished_result_;
 }
 
-void AdjustmentTransferApplyCoordinator::RefreshOneTarget(sl_element_id_t element_id,
-                                                          bool            is_hdr,
-                                                          bool*           hdr_metadata_dirty) {
+void AdjustmentTransferApplyCoordinator::RefreshOneTarget(sl_element_id_t element_id, bool is_hdr) {
   auto             thumbnail_service = project_->handler().thumbnail_service();
   const auto*      item              = library_->FindAlbumItem(element_id);
   const image_id_t image_id          = item != nullptr ? item->image_id : 0;
-  // Only a changed HDR flag needs the project metadata write and package.
+  // The image owner records only changed HDR flags.
   if (image_id != 0 && item->is_hdr != is_hdr) {
     library_->PersistImageHdrFlag(element_id, image_id, is_hdr);
-    if (hdr_metadata_dirty != nullptr) {
-      *hdr_metadata_dirty = true;
-    }
   }
   if (thumbnail_service) {
     try {

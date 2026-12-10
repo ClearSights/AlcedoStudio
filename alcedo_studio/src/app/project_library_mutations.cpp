@@ -206,15 +206,30 @@ void CommitLibraryMark(ProjectService& project, sl_element_id_t element, image_i
 
 void CommitLibraryHdrFlag(ProjectService& project, sl_element_id_t element, image_id_t image,
                           bool is_hdr) {
-  const auto apply = [&] {
+  const auto apply = [&]() -> std::optional<ProjectRecoveryRecord> {
     project.RequireLibraryImage(element, image);
-    project.GetImagePoolService()->ApplyStoredFieldEdit(
-        image, [is_hdr](Image& stored) { stored.SetHdrDisplayMetadata(is_hdr); });
+    auto       images  = project.GetImagePoolService();
+    const auto current = images->Read<bool>(image, [](const std::shared_ptr<Image>& stored) {
+      if (stored->has_exif_display_.load()) {
+        return stored->exif_display_.is_hdr_;
+      }
+      ExifDisplayMetaData metadata;
+      if (stored->has_exif_json_.load()) {
+        metadata.FromJson(stored->exif_json_);
+      }
+      return metadata.is_hdr_;
+    });
+    if (current == is_hdr) {
+      return {};
+    }
+    images->ApplyStoredFieldEdit(image,
+                                 [is_hdr](Image& stored) { stored.SetHdrDisplayMetadata(is_hdr); });
+    return Record({{"op", "hdr"}, {"image", image}, {"value", is_hdr}});
   };
   if (const auto& recovery = project.GetRecoveryStore()) {
-    recovery->Commit(Record({{"op", "hdr"}, {"image", image}, {"value", is_hdr}}), apply);
+    recovery->CommitGenerated(apply);
   } else {
-    apply();
+    (void)apply();
   }
 }
 

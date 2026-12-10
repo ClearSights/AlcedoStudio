@@ -517,22 +517,6 @@ void ImageController::BindMountScans(MountScanCoordinator* mount_scans) {
   mount_scans_ = mount_scans;
 }
 
-auto ImageController::SaveProjectSnapshot() -> bool {
-  bool save_ok = true;
-  try {
-    if (!project_->handler().meta_path().empty()) {
-      project_->handler().project()->SaveProject(project_->handler().meta_path());
-    }
-    QString ignored_error;
-    if (!project_->handler().PackageCurrentProjectFiles(&ignored_error)) {
-      save_ok = false;
-    }
-  } catch (...) {
-    save_ok = false;
-  }
-  return save_ok;
-}
-
 auto ImageController::CollectDeleteTargets(const QVariantList& targetEntries) const
     -> std::vector<DeleteTarget> {
   std::vector<DeleteTarget> targets;
@@ -820,21 +804,6 @@ auto ImageController::LinkImagesToFolder(const QVariantList& targetEntries,
     added_ids.push_back(file.element_id_);
   }
 
-  bool save_ok = true;
-  if (!added_ids.empty()) {
-    try {
-      if (!ph.meta_path().empty()) {
-        ph.project()->SaveProject(ph.meta_path());
-      }
-      QString ignored_error;
-      if (!ph.PackageCurrentProjectFiles(&ignored_error)) {
-        save_ok = false;
-      }
-    } catch (...) {
-      save_ok = false;
-    }
-  }
-
   if (!added_ids.empty()) {
     folders_->RefreshImageCounts();
   }
@@ -858,10 +827,6 @@ auto ImageController::LinkImagesToFolder(const QVariantList& targetEntries,
   } else {
     msg = PL_TEXT("Added %1 image(s); %2 failed.", added_count, failed_count);
   }
-  if (!save_ok) {
-    msg = PL_TEXT("%1 Project state save failed.", msg.Render());
-  }
-
   status_->SetServiceMessage(msg);
   status_->SetTaskState(msg, added_count > 0 ? 100 : 0, false);
   if (added_count > 0) {
@@ -949,9 +914,8 @@ auto ImageController::MakeDeleteJob(DeleteBatch batch) const
     -> std::function<DeleteBatchOutcome()> {
   const auto& ph   = project_->handler();
   const auto& proj = ph.project();
-  return [batch = std::move(batch), project = proj,
-          image_pool = proj->GetImagePoolService(), export_svc = ph.export_service(),
-          pipeline_svc = ph.pipeline_service(), save_job = ph.MakeSaveAndPackageJob()]() {
+  return [batch = std::move(batch), project = proj, image_pool = proj->GetImagePoolService(),
+          export_svc = ph.export_service(), pipeline_svc = ph.pipeline_service()]() {
     DeleteBatchOutcome           outcome;
 
     std::vector<sl_element_id_t> delete_element_ids;
@@ -1016,10 +980,6 @@ auto ImageController::MakeDeleteJob(DeleteBatch batch) const
       }
     }
 
-    QString ignored_error;
-    if (!save_job(&ignored_error)) {
-      outcome.save_ok_ = false;
-    }
     return outcome;
   };
 }
@@ -1083,7 +1043,7 @@ auto ImageController::FinishDeleteBatch(const DeleteBatch& batch, const DeleteBa
                   static_cast<int>(batch.locked_element_ids_.size()));
   }
   if (!outcome.save_ok_) {
-    msg = PL_TEXT("%1 Project state save failed.", msg.Render());
+    msg = PL_TEXT("%1 The image cache could not be refreshed.", msg.Render());
   }
 
   status_->SetServiceMessage(msg);
@@ -1430,9 +1390,7 @@ auto ImageController::SetViewRatings(const std::vector<RatingTarget>& targets,
 }
 
 auto ImageController::PersistRatingBatch(const std::shared_ptr<ProjectService>& project,
-                                         const RatingBatch&                     batch,
-                                         const std::function<bool(QString*)>&   save_job)
-    -> RatingBatchOutcome {
+                                         const RatingBatch& batch) -> RatingBatchOutcome {
   RatingBatchOutcome outcome;
   outcome.rated_.assign(batch.targets_.size(), false);
   if (!project) {
@@ -1449,10 +1407,6 @@ auto ImageController::PersistRatingBatch(const std::shared_ptr<ProjectService>& 
     }
   }
 
-  if (std::find(outcome.rated_.begin(), outcome.rated_.end(), true) != outcome.rated_.end()) {
-    QString ignored_error;
-    outcome.save_ok_ = save_job ? save_job(&ignored_error) : true;
-  }
   return outcome;
 }
 
@@ -1525,14 +1479,9 @@ auto ImageController::FinishRatingBatch(const RatingBatch&        batch,
   if (!failed_ids.empty()) {
     msg = PL_TEXT("%1 %2 images failed.", msg.Render(), static_cast<int>(failed_ids.size()));
   }
-  if (!outcome.save_ok_) {
-    msg = PL_TEXT("%1 Project state save failed.", msg.Render());
-  }
   status_->SetServiceMessage(msg);
-  status_->SetTaskState(msg, outcome.save_ok_ ? 100 : 0, false);
-  if (outcome.save_ok_) {
-    status_->ScheduleIdleTaskStateReset(1200);
-  }
+  status_->SetTaskState(msg, 100, false);
+  status_->ScheduleIdleTaskStateReset(1200);
 
   result["success"] = true;
   result["message"] = msg.Render();
@@ -1554,10 +1503,8 @@ auto ImageController::SetImageRatings(const QVariantList& targetEntries, int rat
   ShowPendingRatings(*batch);
   const auto& ph = project_->handler();
   using Job = std::packaged_task<RatingBatchOutcome()>;
-  auto job = std::make_shared<Job>(
-      [project = ph.project(), save = ph.MakeSaveAndPackageJob(), &batch] {
-        return PersistRatingBatch(project, *batch, save);
-      });
+  auto job       = std::make_shared<Job>(
+      [project = ph.project(), &batch] { return PersistRatingBatch(project, *batch); });
   auto finished = job->get_future();
   rating_worker_.Submit([job] { (*job)(); });
   return FinishRatingBatch(*batch, finished.get());
@@ -1605,10 +1552,9 @@ auto ImageController::StartSetImageRatings(const QVariantList& targetEntries, in
 
   const auto&               ph = project_->handler();
   QPointer<ImageController> self(this);
-  rating_worker_.Submit([self, project = ph.project(), save_job = ph.MakeSaveAndPackageJob(),
-                         batch = std::move(*batch), task_id, is_multi_photo]() mutable {
-    auto outcome = std::make_shared<RatingBatchOutcome>(
-        PersistRatingBatch(project, batch, save_job));
+  rating_worker_.Submit([self, project = ph.project(), batch = std::move(*batch), task_id,
+                         is_multi_photo]() mutable {
+    auto outcome        = std::make_shared<RatingBatchOutcome>(PersistRatingBatch(project, batch));
     auto finished_batch = std::make_shared<RatingBatch>(std::move(batch));
     QMetaObject::invokeMethod(
         self.data(),
@@ -1780,9 +1726,7 @@ auto ImageController::TargetElementIds(const std::vector<RatingTarget>& targets)
 }
 
 auto ImageController::PersistMarkBatch(const std::shared_ptr<ProjectService>& project,
-                                       const MarkBatch&                       batch,
-                                       const std::function<bool(QString*)>&   save_job)
-    -> MarkBatchOutcome {
+                                       const MarkBatch& batch) -> MarkBatchOutcome {
   MarkBatchOutcome outcome;
   outcome.marked_.assign(batch.targets_.size(), false);
   if (!project) {
@@ -1802,10 +1746,6 @@ auto ImageController::PersistMarkBatch(const std::shared_ptr<ProjectService>& pr
     }
   }
 
-  if (std::find(outcome.marked_.begin(), outcome.marked_.end(), true) != outcome.marked_.end()) {
-    QString ignored_error;
-    outcome.save_ok_ = save_job ? save_job(&ignored_error) : true;
-  }
   return outcome;
 }
 
@@ -1860,14 +1800,9 @@ auto ImageController::FinishMarkBatch(const MarkBatch& batch, const MarkBatchOut
   if (!failed_ids.empty()) {
     msg = PL_TEXT("%1 %2 images failed.", msg.Render(), static_cast<int>(failed_ids.size()));
   }
-  if (!outcome.save_ok_) {
-    msg = PL_TEXT("%1 Project state save failed.", msg.Render());
-  }
   status_->SetServiceMessage(msg);
-  status_->SetTaskState(msg, outcome.save_ok_ ? 100 : 0, false);
-  if (outcome.save_ok_) {
-    status_->ScheduleIdleTaskStateReset(1200);
-  }
+  status_->SetTaskState(msg, 100, false);
+  status_->ScheduleIdleTaskStateReset(1200);
 
   result["success"] = true;
   result["message"] = msg.Render();
@@ -1886,7 +1821,7 @@ auto ImageController::SetImageMarks(const QVariantList& targetEntries, MarkChang
   }
   batch->previous_view_marks_ = ApplyViewMarkChange(batch->targets_, batch->change_);
   const auto& ph              = project_->handler();
-  const auto  outcome = PersistMarkBatch(ph.project(), *batch, ph.MakeSaveAndPackageJob());
+  const auto  outcome         = PersistMarkBatch(ph.project(), *batch);
   return FinishMarkBatch(*batch, outcome);
 }
 
@@ -1935,10 +1870,8 @@ auto ImageController::StartSetImageMarks(const QVariantList& targetEntries, Mark
 
   const auto&               ph = project_->handler();
   QPointer<ImageController> self(this);
-  std::thread([self, project = ph.project(), save_job = ph.MakeSaveAndPackageJob(),
-               batch = std::move(*batch)]() mutable {
-    auto outcome =
-        std::make_shared<MarkBatchOutcome>(PersistMarkBatch(project, batch, save_job));
+  std::thread([self, project = ph.project(), batch = std::move(*batch)]() mutable {
+    auto outcome        = std::make_shared<MarkBatchOutcome>(PersistMarkBatch(project, batch));
     auto finished_batch = std::make_shared<MarkBatch>(std::move(batch));
     QMetaObject::invokeMethod(
         self.data(),
@@ -2056,16 +1989,10 @@ auto ImageController::SetImageDescription(uint elementId, const QString& caption
                       trimmed_caption.toStdString());
 
     stats_->RebuildThumbnailView();
-    bool save_ok = SaveProjectSnapshot();
-    auto msg     = PL_TEXT("Description saved.");
-    if (!save_ok) {
-      msg = PL_TEXT("%1 Project state save failed.", msg.Render());
-    }
+    const auto msg = PL_TEXT("Description saved.");
     status_->SetServiceMessage(msg);
-    status_->SetTaskState(msg, save_ok ? 100 : 0, false);
-    if (save_ok) {
-      status_->ScheduleIdleTaskStateReset(1200);
-    }
+    status_->SetTaskState(msg, 100, false);
+    status_->ScheduleIdleTaskStateReset(1200);
 
     result["success"] = true;
     result["caption"] = trimmed_caption;
@@ -2130,16 +2057,10 @@ auto ImageController::SetImageRatingReasons(uint elementId, const QString& reaso
     CommitLibraryText(*project, file_id, LibraryTextField::kRatingReason,
                       trimmed_reasons.toStdString());
 
-    bool save_ok = SaveProjectSnapshot();
-    auto msg     = PL_TEXT("Rating reason saved.");
-    if (!save_ok) {
-      msg = PL_TEXT("%1 Project state save failed.", msg.Render());
-    }
+    const auto msg = PL_TEXT("Rating reason saved.");
     status_->SetServiceMessage(msg);
-    status_->SetTaskState(msg, save_ok ? 100 : 0, false);
-    if (save_ok) {
-      status_->ScheduleIdleTaskStateReset(1200);
-    }
+    status_->SetTaskState(msg, 100, false);
+    status_->ScheduleIdleTaskStateReset(1200);
 
     result["success"] = true;
     result["reasons"] = trimmed_reasons;

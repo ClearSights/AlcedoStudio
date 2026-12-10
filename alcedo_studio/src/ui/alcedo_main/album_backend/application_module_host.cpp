@@ -1047,11 +1047,10 @@ void ApplicationModuleHost::SyncMountScans() {
             },
             Qt::QueuedConnection);
       };
-  // #1015: a scan that stored changes saves the project file on its worker, like the finalize
-  // step of a user import.
+  // A scan schedules publication after its final state is durable.
   mount_scans_->Start(std::make_shared<ProjectMountScanPort>(project->GetMountService(), importer,
                                                              std::move(invalidate_thumbnail),
-                                                             handler.MakeSaveAndPackageJob()));
+                                                             handler.MakeMountAutosaveRequest()));
 }
 
 void ApplicationModuleHost::ShutdownModules() {

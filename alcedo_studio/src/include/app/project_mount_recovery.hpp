@@ -14,7 +14,8 @@ using MountRecoveryRecorder = std::function<void(const ProjectRecoveryStore::Com
 
 /// Serializes each completed mount operation with package capture.
 void RecordMountMutation(const MountRecoveryRecorder&           recorder,
-                         const std::function<nlohmann::json()>& mutation);
+                         const std::function<nlohmann::json()>& mutation,
+                         bool                                   schedule_publication = true);
 
 /// Store the exact effect of a mount tree batch, including allocated folders and source state.
 auto EncodeAppliedMountTree(SleeveServiceImpl& sleeve, const MountTreeChanges& tree,

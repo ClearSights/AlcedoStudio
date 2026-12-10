@@ -63,6 +63,7 @@ class ProjectModule final : public QObject, public IUiStatusSink {
   Q_OBJECT
   Q_PROPERTY(bool serviceReady READ ServiceReady NOTIFY ServiceStateChanged)
   Q_PROPERTY(QString serviceMessage READ ServiceMessage NOTIFY ServiceStateChanged)
+  Q_PROPERTY(QString autosaveError READ AutosaveError NOTIFY AutosaveErrorChanged)
   Q_PROPERTY(QVariantList recentProjects READ RecentProjects NOTIFY RecentProjectsChanged)
   // Settings > Acceleration (#1417): the Vulkan device of this process, its driver version, and
   // the state of the Vulkan start check of this start. Empty before the start sets them.
@@ -129,6 +130,8 @@ class ProjectModule final : public QObject, public IUiStatusSink {
   // ── Q_PROPERTY getters ─────────────────────────────────────────────────
   bool         ServiceReady() const { return service_ready_; }
   QString      ServiceMessage() const { return service_message_text_.Render(); }
+  QString      AutosaveError() const { return autosave_error_; }
+  void         HandleAutosaveResult(const ProjectSaveResult& result);
   QVariantList RecentProjects() const { return recent_projects_; }
   QString      AcceleratorDevice() const { return accelerator_device_; }
   QString      AcceleratorDriverVersion() const { return accelerator_driver_version_; }
@@ -246,6 +249,7 @@ class ProjectModule final : public QObject, public IUiStatusSink {
   void projectRecoveryChanged();
   void projectRecoveryRequested();
   void projectSaveFinished(bool saved, const QString& message);
+  void AutosaveErrorChanged();
   void ServiceStateChanged();
   void RecentProjectsChanged();
   void AcceleratorStateChanged();
@@ -266,6 +270,7 @@ class ProjectModule final : public QObject, public IUiStatusSink {
   std::function<void(QString)> editor_checkpoint_completion_;
   bool editor_finalize_requested_ = false;
   bool project_save_pending_ = false;
+  QString                      autosave_error_;
   void           SetAcceleratorPreparationState(bool preparing, const i18n::LocalizedText& status);
   bool           IsAcceleratorWarningAcknowledged() const;
   void           PersistAcceleratorWarningAcknowledgement() const;

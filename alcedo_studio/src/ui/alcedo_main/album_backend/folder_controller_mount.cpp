@@ -280,7 +280,6 @@ auto FolderController::StartCreateMount(const std::filesystem::path& directory,
         if (!error) {
           mount_scans_->ReloadMounts();
           library_->ReloadFolderTree();
-          (void)SaveProjectState();
           mount_scans_->RequestScan(*created, MountScanTrigger::kSynchronize,
                                     std::move(first_scan_ended));
         }
@@ -313,7 +312,6 @@ auto FolderController::StartUnmount(mount_id_t mount_id, MountCommandDone done) 
                                       mount_scans_->ReloadMounts();
                                       library_->ReloadFolderTree();
                                       library_->RequestLibraryContentRefresh();
-                                      (void)SaveProjectState();
                                     }
                                     if (done) {
                                       done(error);
@@ -340,7 +338,6 @@ auto FolderController::StartRelocateMountRoot(mount_id_t                   mount
           mount_scans_->RequestScan(mount_id, MountScanTrigger::kSynchronize,
                                     std::move(scan_ended));
           RefreshImageCounts();
-          (void)SaveProjectState();
         }
         if (done) {
           done(error);
@@ -366,7 +363,6 @@ auto FolderController::StartLocateMissingPhoto(sl_element_id_t              elem
           // The located file can be in a directory that the last scan did not see.
           library_->ReloadFolderTree();
           library_->RequestLibraryContentRefresh();
-          (void)SaveProjectState();
         }
         if (done) {
           done(error);
@@ -402,7 +398,6 @@ auto FolderController::StartRemoveMissingPhotos(
           library_->selection()->Prune(removal->element_ids);
           library_->RequestLibraryContentRefresh();
           RefreshImageCounts();
-          (void)SaveProjectState();
         }
         if (done) {
           done(error, *removal);

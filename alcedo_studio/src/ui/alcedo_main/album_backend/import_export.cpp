@@ -950,38 +950,23 @@ void ImportExportHandler::FinishImport(const ImportResult& result) {
   emit importStateChanged();
   status_->SetTaskState(import_status_text_, 0, false);
 
-  // Removing the rejected placeholders and writing the imported Images, elements, project file
-  // and package take seconds for a large folder; they run off the UI thread. import_running_
-  // stays true until CompleteImport, which keeps the import overlay, the project switch block
-  // and the shutdown wait in place for the whole write.
+  // Keep the UI and shutdown waiting for the live database and recovery record. Package
+  // publication runs independently after the journal entry becomes durable.
   JoinFinalizeThread();
   QPointer<ImportExportHandler> self(this);
-  finalize_thread_ = std::thread([self, result, snapshot,
+  finalize_thread_ = std::thread([self, result, snapshot, importJob,
                                   import_service = project_->handler().import_service(),
-                                  project        = project_->handler().project(),
-                                  save_and_package = project_->handler().MakeSaveAndPackageJob(),
-                                  dest             = import_target_folder_path_]() {
+                                  dest           = import_target_folder_path_]() {
     ImportFinalizeOutcome outcome;
     try {
       if (import_service) {
-        import_service->SyncImports(*snapshot, dest);
-      }
-      if (project) {
-        project->GetSleeveService()->Sync();
-        project->GetImagePoolService()->SyncWithStorage();
+        import_service->SyncImports(*snapshot, dest, *importJob);
       }
     } catch (const std::exception& e) {
       outcome.state_saved_ = false;
       outcome.state_error_ = e.what();
     } catch (...) {
       outcome.state_saved_ = false;
-    }
-    if (outcome.state_saved_ && project) {
-      outcome.package_saved_ = save_and_package(&outcome.package_error_);
-      // The job reports a failed SaveProject without a message.
-      if (!outcome.package_saved_ && outcome.package_error_.isEmpty()) {
-        outcome.state_saved_ = false;
-      }
     }
     QMetaObject::invokeMethod(
         self.data(),
@@ -998,7 +983,7 @@ void ImportExportHandler::CompleteImport(const ImportResult&                    
                                          const std::shared_ptr<const ImportLogSnapshot>& snapshot,
                                          const ImportFinalizeOutcome&                    outcome) {
   JoinFinalizeThread();
-  // The import is stored and saved; the held scans start again.
+  // The import is durable locally; the held scans start again.
   import_scan_hold_.Release();
   const bool reimporting_nikon_he        = nikon_ && nikon_->is_reimporting();
   const auto recovery_target_folder_id   = import_target_folder_id_;
@@ -1060,12 +1045,6 @@ void ImportExportHandler::CompleteImport(const ImportResult&                    
         outcome.state_error_.empty()
             ? std::string("Import finished, but saving project state failed.")
             : "Import finished, but saving project state failed: " + outcome.state_error_));
-  } else if (!outcome.package_saved_) {
-    ReportImportRecord(
-        MakeErrorRecord(ErrorCategory::ProjectSaveFailed,
-                        outcome.package_error_.isEmpty()
-                            ? std::string("Import finished, but project packing failed.")
-                            : outcome.package_error_.toStdString()));
   }
   if (auto files_failed = ImportFilesFailedRecord(*snapshot)) {
     ReportImportRecord(*files_failed);

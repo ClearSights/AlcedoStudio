@@ -641,27 +641,9 @@ auto FolderController::RefuseFolderEditStatus(FolderEdit edit, AlbumFolderEditSt
   return RefuseFolderEdit(FolderEditRefusal::kFailed, failed());
 }
 
-bool FolderController::SaveProjectState() const {
-  auto& ph = project_->handler();
-  try {
-    if (!ph.meta_path().empty()) {
-      ph.project()->SaveProject(ph.meta_path());
-    }
-    QString ignored_error;
-    return ph.PackageCurrentProjectFiles(&ignored_error);
-  } catch (...) {
-    return false;
-  }
-}
-
-void FolderController::ReportFolderEditDone(const i18n::LocalizedText& message,
-                                            bool                       save_ok) const {
-  auto msg = message;
-  if (!save_ok) {
-    msg = PL_TEXT("%1 Project state save failed.", message.Render());
-  }
-  status_->SetServiceMessage(msg);
-  status_->SetTaskState(msg, 100, false);
+void FolderController::ReportFolderEditDone(const i18n::LocalizedText& message) const {
+  status_->SetServiceMessage(message);
+  status_->SetTaskState(message, 100, false);
   status_->ScheduleIdleTaskStateReset(1200);
 }
 
@@ -737,11 +719,10 @@ auto FolderController::CreateFolderAt(const std::filesystem::path& parent_path, 
     return RefuseFolderEditStatus(FolderEdit::Create, result.status_, trimmed.value());
   }
 
-  const bool save_ok = SaveProjectState();
   library_->ReloadFolderTree();
   const auto message =
       PL_TEXT("Created folder %1", album_util::WStringToQString(result.folder_.folder_name_));
-  ReportFolderEditDone(message, save_ok);
+  ReportFolderEditDone(message);
   return FolderEditOutcome{.refusal_ = FolderEditRefusal::kNone,
                            .message_ = message.Render(),
                            .folder_  = result.folder_};
@@ -783,11 +764,10 @@ auto FolderController::RenameFolderAt(const std::filesystem::path& folder_path,
     return RefuseFolderEditStatus(FolderEdit::Rename, result.status_, name.value());
   }
 
-  const bool save_ok = SaveProjectState();
   library_->ReloadFolderTree(
       RemapFolderPath(current_folder_path_, folder_path, result.folder_.folder_path_));
   const auto message = PL_TEXT("Renamed folder to %1", name.value());
-  ReportFolderEditDone(message, save_ok);
+  ReportFolderEditDone(message);
   return FolderEditOutcome{.refusal_ = FolderEditRefusal::kNone,
                            .message_ = message.Render(),
                            .folder_  = result.folder_};
@@ -826,11 +806,10 @@ auto FolderController::MoveFolderAt(const std::filesystem::path& folder_path,
     return RefuseFolderEditStatus(FolderEdit::Move, result.status_, QString());
   }
 
-  const bool save_ok = SaveProjectState();
   library_->ReloadFolderTree(
       RemapFolderPath(current_folder_path_, folder_path, result.folder_.folder_path_));
   const auto message = PL_TEXT("Folder moved.");
-  ReportFolderEditDone(message, save_ok);
+  ReportFolderEditDone(message);
   return FolderEditOutcome{.refusal_ = FolderEditRefusal::kNone,
                            .message_ = message.Render(),
                            .folder_  = result.folder_};
@@ -875,10 +854,9 @@ auto FolderController::DeleteFolderAt(const std::filesystem::path& folder_path)
     return RefuseFolderEditStatus(FolderEdit::Delete, result.status_, QString());
   }
 
-  const bool save_ok = SaveProjectState();
   library_->ReloadFolderTree(next_path);
   const auto message = PL_TEXT("Folder deleted.");
-  ReportFolderEditDone(message, save_ok);
+  ReportFolderEditDone(message);
   return FolderEditOutcome{
       .refusal_ = FolderEditRefusal::kNone, .message_ = message.Render(), .folder_ = {}};
 }

@@ -5,6 +5,9 @@
 
 #include <QByteArray>
 #include <QString>
+#include <atomic>
+#include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -37,6 +40,8 @@ enum class ProjectRecoveryOperation : uint8_t {
 struct ProjectRecoveryRecord {
   ProjectRecoveryOperation operation;
   QByteArray payload;
+  /// Scan timestamps remain recoverable without starting an otherwise unnecessary publication.
+  bool                     schedule_publication = true;
 };
 
 /// A package identity and the journal byte offset through which its database was captured.
@@ -68,6 +73,7 @@ struct ProjectRecoveryInput {
 class ProjectRecoveryStore {
  public:
   using Mutation = std::function<void()>;
+  using DurableChangeObserver = std::function<void()>;
   using ReplayRating = std::function<void(ProjectRatingRecoveryRecord)>;
   using ReplayRecord = std::function<void(const ProjectRecoveryRecord&)>;
   using CommittedRecord = std::function<std::optional<ProjectRecoveryRecord>()>;
@@ -111,8 +117,16 @@ class ProjectRecoveryStore {
   void CommitGenerated(const CommittedRecord& mutation);
   /// Flush the same record again without running its database mutation a second time.
   void RetryAppend();
-  /// Capture while replayable commits are excluded and return the exact durable journal offset.
-  [[nodiscard]] auto Capture(const Mutation& capture) -> uint64_t;
+  /// Install the writer's scheduler. Calls it under the commit lock, including for a recovered
+  /// unpublished suffix. The observer schedules work without waiting for the writer.
+  void               ObserveDurableChanges(DurableChangeObserver observer);
+  /// Imports write their history roots before publishing the associated files. Wait for all
+  /// such jobs to finish before copying the database and bind the exact durable journal offset.
+  void               BeginImport();
+  void               EndImport();
+  void               WakeCaptureWaiters();
+  [[nodiscard]] auto Capture(const Mutation& capture, const std::atomic<bool>* stop = nullptr)
+      -> uint64_t;
   /// Persist the prepared pair before replacement and the published pair after it succeeds.
   void RecordPrepared(ProjectRecoveryPublication publication);
   void RecordPublished(ProjectRecoveryPublication publication);
@@ -134,8 +148,12 @@ class ProjectRecoveryStore {
   ProjectRecoveryEntry entry_;
   project_pack::ProjectWorkspaceLock owner_;
   mutable std::mutex mutex_;
+  std::condition_variable            imports_finished_;
+  std::size_t                        imports_in_progress_ = 0;
   uint64_t durable_offset_ = 0;
   QByteArray pending_;
+  bool                               pending_schedules_publication_ = false;
+  DurableChangeObserver              durable_change_observer_;
 };
 
 }  // namespace alcedo

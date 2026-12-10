@@ -557,8 +557,7 @@ TEST_F(ProjectTests, PackUnpack_RoundTrip_Succeeds) {
   auto project =
       std::make_shared<ProjectService>(dbPath, metaPath, ProjectOpenMode::kLoadExisting);
 
-  std::filesystem::path snapshotPath;
-  ASSERT_TRUE(project_pack::BuildTempDbSnapshotPath(&snapshotPath, nullptr));
+  const auto snapshotPath = temp_dir_ / "pack-snapshot.db";
   ASSERT_TRUE(project_pack::CreateLiveDbSnapshot(project, snapshotPath, nullptr));
 
   const auto packedPath = temp_dir_ / "roundtrip.alcd";
@@ -615,8 +614,7 @@ TEST_F(ProjectTests, PackUnpack_CorruptHeader_Detected) {
   auto project =
       std::make_shared<ProjectService>(dbPath, metaPath, ProjectOpenMode::kLoadExisting);
 
-  std::filesystem::path snapshotPath;
-  ASSERT_TRUE(project_pack::BuildTempDbSnapshotPath(&snapshotPath, nullptr));
+  const auto snapshotPath = temp_dir_ / "pack-snapshot.db";
   ASSERT_TRUE(project_pack::CreateLiveDbSnapshot(project, snapshotPath, nullptr));
 
   const auto packedPath = temp_dir_ / "corrupt_hdr.alcd";
@@ -650,8 +648,7 @@ TEST_F(ProjectTests, PackUnpack_CorruptChecksum_Detected) {
   auto project =
       std::make_shared<ProjectService>(dbPath, metaPath, ProjectOpenMode::kLoadExisting);
 
-  std::filesystem::path snapshotPath;
-  ASSERT_TRUE(project_pack::BuildTempDbSnapshotPath(&snapshotPath, nullptr));
+  const auto snapshotPath = temp_dir_ / "pack-snapshot.db";
   ASSERT_TRUE(project_pack::CreateLiveDbSnapshot(project, snapshotPath, nullptr));
 
   const auto packedPath = temp_dir_ / "corrupt_cs.alcd";
@@ -704,8 +701,7 @@ TEST_F(ProjectTests, DataSummary_WarnsOnTamperedMetadata) {
   auto project =
       std::make_shared<ProjectService>(dbPath, metaPath, ProjectOpenMode::kLoadExisting);
 
-  std::filesystem::path snapshotPath;
-  ASSERT_TRUE(project_pack::BuildTempDbSnapshotPath(&snapshotPath, nullptr));
+  const auto snapshotPath = temp_dir_ / "pack-snapshot.db";
   ASSERT_TRUE(project_pack::CreateLiveDbSnapshot(project, snapshotPath, nullptr));
 
   const auto packedPath = temp_dir_ / "tamper_meta.alcd";
@@ -1158,12 +1154,14 @@ TEST_F(WelcomePreviewTests, ProjectSwitchAfterAnEditorSessionRemovesPreviousWork
   const std::filesystem::path workspace_a = host.project()->handler().workspace_dir();
   ASSERT_FALSE(workspace_a.empty());
   const std::weak_ptr<Storage> storage_a = host.project()->handler().project()->GetStorage();
+  const auto package_before = std::filesystem::last_write_time(populated->packed_path_);
 
   host.workspace_router()->OpenEditor(static_cast<uint>(populated->file_id_),
                                       static_cast<uint>(populated->image_id_));
   ProcessEvents(2000);
   host.workspace_router()->OpenLibrary();
   ProcessEvents(1000);
+  EXPECT_EQ(std::filesystem::last_write_time(populated->packed_path_), package_before);
 
   ASSERT_TRUE(host.project()->PreviewProject(PathToQString(project_b)));
   ASSERT_TRUE(WaitForProjectLoadIdle(host));

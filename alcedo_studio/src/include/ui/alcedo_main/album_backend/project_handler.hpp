@@ -69,8 +69,7 @@ class ProjectHandler {
   ///   recent entry.
   /// - Running kPreview load: changes the load to kEnter; the completion enters the project.
   /// Returns false and changes nothing in every other state.
-  bool RequestEnterLoadedProject();
-  bool PersistCurrentProjectState();
+  bool               RequestEnterLoadedProject();
   /// Queue an explicit or final save on the writer. Completion runs on the writer thread.
   /// A final save for an unentered project only flushes its thumbnail cache.
   void RequestSave(bool closing, ProjectPackageWriter::Completion completion);
@@ -80,11 +79,12 @@ class ProjectHandler {
   /// paths, and retires the services and the unpacked workspace. Call PersistProjectForClose
   /// first to keep the changes. Does nothing when no project is loaded. UI thread only.
   void CloseProject(bool discard_recovery = false);
-  bool PackageCurrentProjectFiles(QString* errorOut = nullptr) const;
-  /// Existing immediate callers can await the runtime writer from their own worker or UI
-  /// entry point. Maintenance can require that the package checksum still matches.
-  [[nodiscard]] auto MakeSaveAndPackageJob(bool require_current_package = false) const
-      -> std::function<bool(QString*)>;
+  /// Mount scans request a timed publication after recording their final scan state.
+  [[nodiscard]] auto MakeMountAutosaveRequest() const -> std::function<bool(QString*)>;
+  /// Maintenance's source marks require a checked publication before reporting success.
+  [[nodiscard]] auto MakeMaintenanceMarksSaveJob() const -> std::function<bool(QString*)>;
+  [[nodiscard]] auto MakePauseAutosaveJob() const -> std::function<void()>;
+  void               ResumeAutosave();
   /// Capture only owner references and explicit removals for one maintenance package job.
   /// The worker shares package write exclusion with all normal saves. No history cleanup.
   auto MakeMaintenanceJob(std::shared_ptr<ProjectMaintenancePackage> operation,
@@ -155,6 +155,7 @@ class ProjectHandler {
   enum class SavePreparation { kSave, kClose, kPreview };
   /// Capture owner references and settle their writes before the writer copies the database.
   auto MakeSavePreparation(SavePreparation preparation) const -> ProjectPackageWriter::Prepare;
+  void EnableAutosave();
 
   /// Services of a project that a load replaced, and its unpacked workspace to remove.
   struct RetiredProject {
