@@ -1585,6 +1585,8 @@ auto Table() -> const std::array<EditorParameterCatalogEntry, 33>& {
              Conversion::Percent, kPercentRange),
       Scalar("clarity", {}, EditorAdjustmentField::Clarity, "post", "clarity", Conversion::Identity,
              kSignedPercentRange),
+      Scalar("dehaze", {}, EditorAdjustmentField::Dehaze, "post", "strength", Conversion::Identity,
+             kSignedPercentRange),
       Scalar("sharpen", {}, EditorAdjustmentField::Sharpen, "post", "offset", Conversion::Identity,
              kPercentRange),
       Scalar("film_grain", {}, EditorAdjustmentField::FilmGrain, "post", "strength",
