@@ -4,7 +4,6 @@
 #include "edit/runtime/graph_compiler.hpp"
 
 #include <algorithm>
-#include <cmath>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -554,11 +553,12 @@ void GraphCompiler::BindFrameGeometry(ExecutionPlan& plan, const PipelineDocumen
       ResolveRenderGeometry(geom_source, ImageParamsForRequest(document, request.document_geometry),
                             request.view, request.resolution, request.footprint);
   plan.encode_geometry_resample = !IsIdentityResample(plan.geometry);
+  BindDehaze(plan, document, document.Drt()->Params().DehazeStrength());
 }
 
 void GraphCompiler::BindDehaze(ExecutionPlan& plan, const PipelineDocument& document,
                                float strength) {
-  if (!std::isfinite(strength) || strength < -100.0F || strength > 100.0F) {
+  if (!DrtParamsModel::IsValidDehazeStrength(strength)) {
     throw std::invalid_argument("GraphCompiler: Dehaze strength must be finite and in [-100, 100]");
   }
   if (strength == 0.0F) {

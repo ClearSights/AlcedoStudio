@@ -1,7 +1,7 @@
 # Vulkan Dehaze slider
 
 - Date: 2026-12-08
-- Status: DH1 and DH2 complete. DH3 and DH4 planned.
+- Status: DH1 through DH3 complete. DH4 is planned.
 - Source audit: `9430e63ae0bd2cc62b881ba82af2e81d42321ddb` (`upstream/main`)
 - Parent: [Roadmap](../../roadmap.md#still-planned)
 - Dependencies: [Vulkan backend](vulkan_compute_backend_plan.md), [Vulkan-only policy](vulkan_only_backend_plan.md), and [Editor QML design](../../../../alcedo_studio/src/ui/alcedo_main/DESIGN.md).
@@ -78,7 +78,7 @@ Estimates include source, tests, build files, and documentation. Separate GPU ma
 | --- | --- | --- | ---: | --- |
 | DH1 | Vulkan estimation and reconstruction with analytic image tests | Vulkan runtime | 800–1,250 | Complete |
 | DH2 | Whole-image analysis request, result retention, and region mapping | DH1 | 850–1,500 | Complete |
-| DH3 | One project field and a complete editor-to-render path | DH2 | 750–1,500 | Planned |
+| DH3 | One project field and a complete editor-to-render path | DH2 | 750–1,500 | Complete with native interaction checks skipped |
 | DH4 | Real-image, viewport, performance, and export qualification | DH3 | 350–850 | Planned |
 
 ### DH1 — Vulkan estimation and reconstruction
@@ -240,8 +240,59 @@ analysis recording. SDR uses its fixed peak.
 
 **Run and completion.** Build the editor and targeted app and runtime tests below.
 
-- [ ] The owner, history, and transfer tests pass. A real edit renders in the editor and survives reopen.
-- [ ] The DH3 completion record contains the field write call chain and manual UI results.
+- [x] The Dehaze owner, history, and transfer tests pass. A real edit renders in the headless editor and survives project reopen.
+- [x] Check QML placement and the shared adjustment model. The user excluded desktop UI checks from this run.
+
+#### DH3 implementation record
+
+`DrtParamsModel` stores Dehaze in slider units and omits it at zero. The DRT parameter target
+has a node ID and no adjustment instance ID. The existing Display Transform transfer item
+carries Dehaze with Diffusion and applies zero when the source omits Dehaze. The editor catalog
+and CLI use the same signed range and identity conversion.
+
+- Editor write: `AdjustmentSlider` → `EditorAdjustmentValueModel` → editor session command →
+  `ApplyEditorParameterWrite` → `DrtParamsModel::ApplyDehazeStrength`. Settled writes build a
+  `SetParameterChange` with the previous and new strengths. Undo, Redo, and version checkout
+  replay that field through the same owner.
+- Frame: the shared renderer calls `GraphCompiler::BindFrameGeometry` for every request.
+  The binder reads Dehaze from the document. At zero it clears the optional pass request.
+  At other values the Vulkan executor reconstructs the scene before Diffusion and the display
+  transform. GUI, headless, and export calls use that frame binder.
+- Invalid write: the parser checks the original numeric value before narrowing it to float.
+  Typed batch validation checks both stored values before applying any change. The CLI
+  checks every Dehaze value before starting `editor.batch_set`. Valid CLI edits still
+  run in order with one commit per change.
+
+#### DH3 verification
+
+Windows `win_debug` in the Dehaze worktree uses shared Qt 6.12.0, vcpkg, Slang, and ccache.
+Vulkan tests ran on the NVIDIA GeForce RTX 3080.
+
+- The core selection ran 739 cases. 730 passed, eight skipped for optional inputs, and one
+  failed on stale translation context counts. The catalog rerun passed all 68 cases after updating
+  those counts. [Existing translation count issue](https://github.com/zidage/AlcedoStudio/issues/1380)
+- All 14 Vulkan Dehaze cases passed. The new frame-binding test renders at zero, applies a
+  signed document value to the same compiled plan, and resets the output to the original pixels.
+- The projection and history-batch rejection tests passed. The compiled Chinese catalog
+  resolves `Dehaze` to `去朦胧`. Qt's QML bytecode compiler accepted the edited panel.
+- The editor and CLI built. The build used the shared `protoc` and staged the shared DuckDB and
+  OpenCV runtime dependencies in the local debug output.
+- The integration selection ran 279 cases. 270 passed, including the Dehaze compatibility,
+  Undo, Redo, version checkout, and Display Transform transfer cases. The headless editor
+  test rejected a later invalid batch entry before applying the first edit, changed the
+  rendered RAW preview, and recovered the stored value after stopping and reopening the
+  project. The CLI catalog and shared adjustment model checks also passed.
+- A clean build of DH2 at `aab805277` reproduced all nine integration failures. They concern
+  stored checkpoint expectations, paste hashes, and an existing transfer key check. No
+  additional failures appeared with DH3. [Checkpoint expectations](https://github.com/zidage/AlcedoStudio/issues/553) ·
+  [Transfer format key](https://github.com/zidage/AlcedoStudio/issues/554) ·
+  [Paste hashes](https://github.com/zidage/AlcedoStudio/issues/555)
+- After restoring DH3, a fresh build and all 23 focused Vulkan, parameter, history,
+  serialization, transfer, and catalog checks passed.
+- The pre-commit rerun passed all 25 selected cases, including the two headless CLI scenarios.
+  The QML places the shared controls in Clarity, Dehaze, Sharpen order. Native drag, keyboard,
+  and session interaction checks were skipped at the user's request. An earlier editor launch
+  reached the Vulkan welcome screen and stalled in the Windows project picker.
 
 ### DH4 — Image quality, latency, zoom, and export
 

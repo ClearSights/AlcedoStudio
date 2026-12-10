@@ -220,6 +220,32 @@ TEST_F(VulkanDehazeRenderTest, StrengthChangesReuseAnalysisAndGradeChangesRebuil
   EXPECT_NE(key(), opacity_key);
 }
 
+TEST_F(VulkanDehazeRenderTest, FrameBindingUsesDocumentStrengthWithoutRecompilingTheStaticPlan) {
+  auto               document = Document();
+  const auto         input    = SceneInput();
+  VulkanRenderDevice device;
+  auto               plan    = GraphCompiler::CompileStatic(document, input.CompileSource());
+  const auto         request = DetailRequest();
+  const auto         draw    = [&] {
+    GraphCompiler::BindFrameGeometry(plan, document, request);
+    return Render(device, plan, input, document);
+  };
+  const auto original = draw();
+  EXPECT_FALSE(plan.dehaze.has_value());
+
+  document.Drt()->Params().ApplyDehazeStrength(-42.0f);
+  const auto edited = draw();
+  ASSERT_TRUE(plan.dehaze.has_value());
+  EXPECT_FLOAT_EQ(plan.dehaze->strength, -42.0f);
+  EXPECT_NE(edited, original);
+  EXPECT_EQ(device.PassStats().dehaze_analysis_build, 1U);
+
+  document.Drt()->Params().ApplyDehazeStrength(0.0f);
+  EXPECT_EQ(draw(), original);
+  EXPECT_FALSE(plan.dehaze.has_value());
+  EXPECT_EQ(device.PassStats().dehaze_analysis_build, 0U);
+}
+
 TEST_F(VulkanDehazeRenderTest, FailedAnalysisDoesNotPublishCacheResult) {
   const auto                     document = Document();
   const auto                     input    = SceneInput();
