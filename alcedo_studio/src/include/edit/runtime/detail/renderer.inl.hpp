@@ -512,6 +512,8 @@ auto Renderer<Backend>::RenderImageOnce(const PipelineGraphSnapshot&        snap
     }
   };
 
+  const auto presented_geometry = plan.geometry.PresentationGeometry();
+
   // The probed coverage follows its photo frame: same identity, same geometry.
   const auto publish_probe = [&]() -> MaskCoverageProbeOutcome {
     if (!probe.has_value()) {
@@ -523,7 +525,7 @@ auto Renderer<Backend>::RenderImageOnce(const PipelineGraphSnapshot&        snap
         MaskCoveragePresentation{
             MaskCoverageFrameIdentity{metadata.presentation_request_id, metadata.session_epoch,
                                       metadata.image_identity},
-            plan.geometry},
+            presented_geometry},
         *request.mask_coverage_sink);
   };
 
@@ -578,11 +580,11 @@ auto Renderer<Backend>::RenderImageOnce(const PipelineGraphSnapshot&        snap
       // Attach the exact resolved geometry so viewer-side Mask mapping uses the
       // frame being presented instead of a separately derived document mapping.
       FrameCompletionSubmission presented = request.submission;
-      presented.geometry                  = plan.geometry;
+      presented.geometry                  = presented_geometry;
       FramePresenter<Backend>::Present(*render_device, output_id, *request.sink, presented,
                                        display_config);
       if (IsRenderReferenceFrame(presented.mode, presented.metadata.frame_role)) {
-        presented_frame_geometry_ = plan.geometry;
+        presented_frame_geometry_ = presented_geometry;
       }
     }
     if (request.require_host_output) {
@@ -592,7 +594,7 @@ auto Renderer<Backend>::RenderImageOnce(const PipelineGraphSnapshot&        snap
       publish_histogram();
       publish_point_sample();
       return {.pixels        = std::move(host),
-              .geometry      = plan.geometry,
+              .geometry      = presented_geometry,
               .display       = display_config,
               .mask_coverage = coverage};
     }
@@ -601,7 +603,7 @@ auto Renderer<Backend>::RenderImageOnce(const PipelineGraphSnapshot&        snap
     publish_histogram();
     publish_point_sample();
     return {.pixels        = std::make_shared<ImageBuffer>(),
-            .geometry      = plan.geometry,
+            .geometry      = presented_geometry,
             .display       = display_config,
             .mask_coverage = coverage};
   } catch (const std::exception& ex) {

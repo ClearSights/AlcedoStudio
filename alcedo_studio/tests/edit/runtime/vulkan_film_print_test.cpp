@@ -71,6 +71,42 @@ TEST_F(VulkanFilmPrintTest, PointStagesStayInTheDisplayRange) {
   }
 }
 
+TEST_F(VulkanFilmPrintTest, TextureChangesDisplayOutputButLeavesLinearNegativeScanUntouched) {
+  constexpr Extent2D extent{128, 32};
+  ExecutionPlan      plan;
+  SetView(plan, extent, extent);
+  auto linear = PatchField(extent.width, extent.height, 60, 15, 3);
+  for (std::uint32_t y = 0; y < extent.height; ++y) {
+    for (std::uint32_t x = 0; x < extent.width; ++x) {
+      const auto  i      = (static_cast<std::size_t>(y) * extent.width + x) * 4;
+      const float detail = std::exp2(0.14f * std::cos(0.785398163f * static_cast<float>(x)));
+      linear[i] *= detail;
+      linear[i + 1] *= detail;
+      linear[i + 2] *= detail;
+    }
+  }
+
+  VulkanRenderDevice display_device;
+  auto               print   = FilmDocument("kodak_5207", "kodak_2383");
+  const auto         neutral = RenderFilm(display_device, plan, print, linear);
+  auto               active  = plan;
+  print.Drt()->SetTextureAmount(90.0f);
+  active.drt.post_adjustments.push_back({print.Drt()->TextureAdjustmentId(), type_ids::Texture(),
+                                         CompiledAdjustmentAlgorithm::Neighborhood});
+  const auto textured = RenderFilm(display_device, active, print, linear);
+  ExpectFiniteImage("Film Print Texture", textured, extent.width, extent.height);
+  ExpectInRange("Film Print Texture", textured, 0.0f, 1.0f);
+  EXPECT_NE(textured, neutral);
+
+  auto scan                      = ScanDocument("kodak_5207", "off");
+  plan.film_scan_linear_output   = true;
+  active.film_scan_linear_output = true;
+  VulkanRenderDevice scan_device;
+  const auto         linear_scan = RenderFilm(scan_device, plan, scan, linear);
+  scan.Drt()->SetTextureAmount(90.0f);
+  EXPECT_EQ(RenderFilm(scan_device, active, scan, linear), linear_scan);
+}
+
 TEST_F(VulkanFilmPrintTest, ImagePlaneStaysInTheDisplayRange) {
   constexpr std::uint32_t kWidth  = 320;
   constexpr std::uint32_t kHeight = 200;

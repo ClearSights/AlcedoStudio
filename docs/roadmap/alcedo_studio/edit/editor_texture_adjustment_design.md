@@ -1,7 +1,7 @@
 # Editor Texture adjustment design
 
 Date: 2026-12-09
-Status: T1 and T2 implemented and verified. T3 planned.
+Status: T1–T3 implemented and verified with Windows headless tests.
 Source audit: `upstream/main` at `4c269f4db520997aae1a8ad6465a9310c955bf91`
 
 ## Decisions
@@ -342,6 +342,43 @@ failures excluded.
   and viewport placement.
 - Exit when the photo quality and performance criteria below pass. Record the actual
   RGBA and scratch allocation deltas, peak GPU memory, and the release-build measurements.
+
+#### T3 implementation record (2026-12-09)
+
+Texture extends the processing grid only for a partial viewport and only within the
+edited image. `GraphCompiler` resolves the padded extent and keeps the visible sampling
+grid through an integer translation. The display result key includes the visible
+rectangle. Vulkan DRT records into a padded RGBA32F image, copies the visible rectangle
+to the display result, and releases the padded image to the pool after recording the copy.
+The frame and any mask-coverage preview publish the same visible geometry.
+
+- Success: visible request → `ResolveRenderGeometry` → padded grading and `ExecuteVulkanDrt`
+  → `CopyTexture2DRegion` → `PresentationGeometry` → visible frame. Full-frame renders
+  use the requested extent directly. The linear Negative Scan output bypasses Texture.
+- Failure: invalid resolved geometry or a failed Vulkan allocation, dispatch, or region copy
+  propagates to the existing frame or export error path.
+- Resource use: the visible result is 16 bytes per visible pixel. A padded viewport needs
+  a temporary RGBA32F result at 16 bytes per padded pixel through the copy, and the upstream
+  RGBA surfaces also use the padded dimensions. The Texture pass still uses 15,552 bytes of
+  workgroup memory and no full-image luminance scratch. Peak device memory was not measured.
+- The targeted Windows shared debug build and CTest selection are shown below. All 137
+  discovered cases passed in 72.83 s. New checks cover the sampling transform of a rotated
+  crop, panned overlap through visible edges, Film Print and linear Negative Scan,
+  and the effect, output dimensions, and alpha of native and resized RAW exports.
+- On the GeForce RTX 3080 with Vulkan 1.4.357, one RAW fixture's summed GPU submission
+  time was 142.14 ms at zero and 202.39 ms with Texture at native size. At a 640-pixel
+  long edge it was 18.75 ms and 19.65 ms, respectively. These debug measurements cover
+  the complete export GPU work. The host did not have the Khronos validation layer.
+- `cmd /c scripts\msvc_env.cmd --build --preset win_debug_shared --parallel 4 --target alcedo_main`
+  exited successfully with `PROTOC` set to the executable built from the shared Protobuf
+  sources. The build compiled the QML panel and translations and linked the application.
+- The requested headless run omits the live UI checks, Lightroom comparison, and release
+  measurements for slider latency and peak device memory.
+
+```powershell
+cmd /c scripts\msvc_env.cmd --build --preset win_debug_shared --parallel 4 --target GpuDagGeometryTest GpuDagRawInputTest VulkanDrtTest VulkanFilmPrintTest VulkanExportTest
+ctest --test-dir build/debug -V -R '^VulkanDrtTest\.|^VulkanFilmPrintTest\..*(Texture|RegionAfterAFullFrame)|^VulkanExportTest\..*TextureChangesNative|^GpuDagGeometryTest\.|^GpuDagRawInputTest\.(GpuDagResultContentKey|DrtPost|GpuDagGraphCompiler)'
+```
 
 ## Qualification and evidence
 

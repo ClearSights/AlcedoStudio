@@ -356,8 +356,10 @@ class PlanExecutor {
       report_group(DevelopGroup::Display, group_count - 1);
       {
         // The display result covers both passes: a valid display skips the scene decode too.
-        const bool display_valid = BindOrMiss(workspace, invalidation, plan.display_output,
-                                              geometry_extent, completed, stats);
+        const auto        visible = plan.geometry.VisibleExtent();
+        const ImageExtent display_extent{visible.width, visible.height};
+        const bool        display_valid = BindOrMiss(workspace, invalidation, plan.display_output,
+                                                     display_extent, completed, stats);
         FrameSceneBinding linear_scene = scene;
         {
           diag::PreviewPassInterval diffusion_pass(plan.drt.node_id.Value(),
@@ -381,7 +383,7 @@ class PlanExecutor {
           GpuWorkSample<Device> gpu(device);
           PassEncoder<Backend, GpuPassKind::Drt>::Encode(device, plan, input, document,
                                                          linear_scene);
-          Record(device, invalidation, plan.display_output, geometry_extent);
+          Record(device, invalidation, plan.display_output, display_extent);
           ++stats.drt_execute;
         }
       }
@@ -437,6 +439,29 @@ class PlanExecutor {
     return images_owner.Images().BindValidResult(id, required, needed, completed) != nullptr;
   }
 
+  /// Records coverage on the photo's processing grid and publishes the matching viewport.
+  template <class Device, class RecordCoverage>
+  static void RecordCoverageDisplay(Device& device, const ResolvedRenderGeometry& geometry,
+                                    MaskCoverageProbeRecord<Backend>& probe,
+                                    RecordCoverage&&                  record_coverage) {
+    auto& workspace = device.Workspace();
+    auto& target    = workspace.AcquireMaskCoverageDisplayTarget(geometry.VisibleExtent(),
+                                                                 device.CommandContext());
+    if (geometry.visible_render_rect.has_value()) {
+      const auto         extent = geometry.render_extent;
+      const GraphValueId padded_id{NodeId{"mask_probe"}, PortId{"runtime.padded_coverage"}};
+      auto&              padded = workspace.AcquireImageForWrite(
+          padded_id, {extent.width, extent.height, TextureFormat::Rgba32f});
+      record_coverage(padded.Texture());
+      workspace.Device().CopyTexture2DRegion(padded.Texture(), *geometry.visible_render_rect,
+                                             target.texture, device.CommandContext());
+      workspace.ReleaseConsumedImage(padded_id);
+    } else {
+      record_coverage(target.texture);
+    }
+    probe.target = &target;
+  }
+
   /// Display write of the probed Mask: its bound R8 on the render grid into a coverage display
   /// target of the render extent, in the same submission as the photo passes.
   template <class Device>
@@ -450,10 +475,9 @@ class PlanExecutor {
                                std::string{probe.probe.mask_id.Value()} +
                                " has no bound coverage image");
     }
-    auto& target = workspace.AcquireMaskCoverageDisplayTarget(plan.geometry.render_extent,
-                                                              device.CommandContext());
-    RecordMaskValueDisplay(device, mask->Texture(), target.texture);
-    probe.target = &target;
+    RecordCoverageDisplay(device, plan.geometry, probe, [&](auto& destination) {
+      RecordMaskValueDisplay(device, mask->Texture(), destination);
+    });
   }
 
   /// Display write of the probed candidate of a new AI Mask (#604): its raster MaskEvaluate with
@@ -468,11 +492,10 @@ class PlanExecutor {
     const auto coverage  = workspace.AcquireAiMaskCandidateCoverage(
         candidate.selection.pixels, candidate.selection.analysis_extent, candidate.selection.edge,
         device.CommandContext());
-    auto& target = workspace.AcquireMaskCoverageDisplayTarget(plan.geometry.render_extent,
-                                                              device.CommandContext());
-    RecordMaskCandidateRangeDisplay(device, plan, *coverage, ProbeCandidateMaskModel(candidate),
-                                    scene, target.texture);
-    probe.target = &target;
+    RecordCoverageDisplay(device, plan.geometry, probe, [&](auto& destination) {
+      RecordMaskCandidateRangeDisplay(device, plan, *coverage, ProbeCandidateMaskModel(candidate),
+                                      scene, destination);
+    });
   }
 
   template <class Device>

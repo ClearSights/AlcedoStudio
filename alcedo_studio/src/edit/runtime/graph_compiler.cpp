@@ -549,9 +549,9 @@ void GraphCompiler::BindFrameGeometry(ExecutionPlan& plan, const PipelineDocumen
   const auto geom_source =
       MakeSourceGeometry(plan.source.develop_output_extent, plan.source.full_reference_extent,
                          plan.source.sensor_active_area, plan.source.downsample_passes);
-  plan.geometry =
-      ResolveRenderGeometry(geom_source, ImageParamsForRequest(document, request.document_geometry),
-                            request.view, request.resolution, request.footprint);
+  plan.geometry = ResolveRenderGeometry(
+      geom_source, ImageParamsForRequest(document, request.document_geometry), request.view,
+      request.resolution, request.footprint, document.Drt()->TextureAmount() != 0.0f);
   plan.encode_geometry_resample = !IsIdentityResample(plan.geometry);
 }
 

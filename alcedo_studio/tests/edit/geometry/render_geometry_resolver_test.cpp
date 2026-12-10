@@ -214,6 +214,36 @@ TEST(GpuDagGeometry, DecodeScaleDoesNotChangeNormalizedReferenceCoordinates) {
   EXPECT_NEAR(n_decoded.y, n_ref.y, 1.0e-5f);
 }
 
+TEST(GpuDagGeometry, TexturePaddingPreservesTheVisibleGridAndStaysInsideTheRotatedCrop) {
+  const auto          source = MakeSourceGeometry({288, 192}, {288, 192});
+  ImageGeometryParams image;
+  image.crop_rect        = NormalizedRect{0.12f, 0.16f, 0.61f, 0.58f};
+  image.rotation_degrees = 12.0f;
+  ViewRequest view;
+  view.visible_rect_in_edit_space = NormalizedRect{0.0f, 0.125f, 0.5f, 0.5f};
+  view.viewport_extent            = Extent2D{72, 42};
+  const auto original             = ResolveRenderGeometry(source, image, view, {}, {});
+  const auto padded               = ResolveRenderGeometry(source, image, view, {}, {}, true);
+  ASSERT_TRUE(padded.visible_render_rect.has_value());
+  EXPECT_EQ(padded.visible_render_rect->x, 0);
+  EXPECT_GT(padded.visible_render_rect->y, 0);
+  EXPECT_EQ(padded.VisibleExtent(), original.render_extent);
+  EXPECT_GT(padded.render_extent.width, original.render_extent.width);
+  EXPECT_GT(padded.render_extent.height, original.render_extent.height);
+  EXPECT_LE(padded.required_reference_region.x, original.required_reference_region.x);
+  EXPECT_GT(padded.required_reference_region.X1(), original.required_reference_region.X1());
+
+  const auto published = padded.PresentationGeometry();
+  EXPECT_FALSE(published.visible_render_rect.has_value());
+  EXPECT_EQ(published.render_extent, original.render_extent);
+  for (const auto pixel : {PixelCenter(0, 0), PixelCenter(40, 28)}) {
+    const auto expected = TransformPoint(original.render_to_reference, pixel);
+    const auto actual   = TransformPoint(published.render_to_reference, pixel);
+    EXPECT_NEAR(actual.x, expected.x, kPxEps);
+    EXPECT_NEAR(actual.y, expected.y, kPxEps);
+  }
+}
+
 TEST(GpuDagGeometry, RequiredInputRegionExpandsForBicubicFootprintAndClampsToDecodedBounds) {
   ViewRequest view;
   view.visible_rect_in_edit_space = NormalizedRect{0.0f, 0.0f, 0.25f, 0.25f};

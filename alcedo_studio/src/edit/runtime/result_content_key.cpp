@@ -688,6 +688,9 @@ auto BuildFrameResultContentKeys(const ExecutionPlan& plan, const PreparedRawInp
   } else {
     drt.MixU32(0);
   }
+  if (plan.geometry.visible_render_rect.has_value()) {
+    MixRect(drt, *plan.geometry.visible_render_rect);
+  }
   drt.MixU32(kDrtImplementationVersion);
   keys.drt_display = drt.Key();
   keys.values[plan.display_output] = keys.drt_display;

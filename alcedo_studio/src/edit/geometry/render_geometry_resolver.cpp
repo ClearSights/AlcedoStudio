@@ -145,11 +145,41 @@ void FillGpuData(ResolvedRenderGeometry& geometry) {
   geometry.gpu_data.filter         = static_cast<std::uint32_t>(geometry.filter);
 }
 
+/// Render pixels needed on one side by the cascaded filter and the fine-band RMS.
+auto TextureFilterPad(float scale) -> std::int32_t {
+  const auto first    = static_cast<std::int32_t>(std::ceil(2.0f * scale));
+  const auto band_pad = first + static_cast<std::int32_t>(std::ceil(4.0f * scale)) +
+                        static_cast<std::int32_t>(std::ceil(8.0f * scale));
+  return std::max(band_pad, first + 1);
+}
+
+auto AvailablePadding(float distance, std::int32_t limit) -> std::int32_t {
+  const auto pixels = std::floor(std::clamp(distance + 1e-4f, 0.0f, static_cast<float>(limit)));
+  return static_cast<std::int32_t>(pixels);
+}
+
 }  // namespace
+
+auto ResolvedRenderGeometry::PresentationGeometry() const -> ResolvedRenderGeometry {
+  if (!visible_render_rect.has_value()) return *this;
+  auto       presented          = *this;
+  const auto offset             = Matrix3x3::Translate(static_cast<float>(visible_render_rect->x),
+                                                       static_cast<float>(visible_render_rect->y));
+  const auto trim               = InvertAffine(offset);
+  presented.render_extent       = VisibleExtent();
+  presented.edit_to_render      = trim * edit_to_render;
+  presented.reference_to_render = trim * reference_to_render;
+  presented.render_to_reference = render_to_reference * offset;
+  presented.render_to_decoded   = render_to_decoded * offset;
+  presented.visible_render_rect.reset();
+  FillGpuData(presented);
+  return presented;
+}
 
 auto ResolveRenderGeometry(const SourceGeometry& source, const ImageGeometryParams& image,
                            const ViewRequest& view, const ResolutionRequest& resolution,
-                           const SamplingFootprint& footprint) -> ResolvedRenderGeometry {
+                           const SamplingFootprint& footprint, bool pad_for_texture)
+    -> ResolvedRenderGeometry {
   ThrowIfInvalidExtent(source.decoded_extent, "decoded_extent");
   ThrowIfInvalidExtent(source.full_reference_extent, "full_reference_extent");
   if (!std::isfinite(resolution.render_scale) || resolution.render_scale <= 0.0f) {
@@ -248,6 +278,26 @@ auto ResolveRenderGeometry(const SourceGeometry& source, const ImageGeometryPara
 
   geometry.reference_to_render = geometry.edit_to_render * geometry.reference_to_edit;
   geometry.render_to_reference = InvertAffine(geometry.reference_to_render);
+  if (pad_for_texture && !visible.IsFullFrame()) {
+    const auto pad_x      = TextureFilterPad(RenderAxisScale(geometry, true));
+    const auto pad_y      = TextureFilterPad(RenderAxisScale(geometry, false));
+    const auto left_pad   = AvailablePadding(v_left * rsx, pad_x);
+    const auto right_pad  = AvailablePadding((edit_w - v_right) * rsx, pad_x);
+    const auto top_pad    = AvailablePadding(v_top * rsy, pad_y);
+    const auto bottom_pad = AvailablePadding((edit_h - v_bottom) * rsy, pad_y);
+    if (left_pad + right_pad + top_pad + bottom_pad > 0) {
+      geometry.visible_render_rect =
+          RectI{left_pad, top_pad, static_cast<std::int32_t>(geometry.render_extent.width),
+                static_cast<std::int32_t>(geometry.render_extent.height)};
+      geometry.render_extent.width += static_cast<std::uint32_t>(left_pad + right_pad);
+      geometry.render_extent.height += static_cast<std::uint32_t>(top_pad + bottom_pad);
+      const auto pad =
+          Matrix3x3::Translate(static_cast<float>(left_pad), static_cast<float>(top_pad));
+      geometry.edit_to_render      = pad * geometry.edit_to_render;
+      geometry.reference_to_render = pad * geometry.reference_to_render;
+      geometry.render_to_reference = InvertAffine(geometry.reference_to_render);
+    }
+  }
   geometry.render_to_decoded =
       InvertAffine(geometry.decoded_to_reference) * geometry.render_to_reference;
 

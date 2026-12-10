@@ -189,8 +189,23 @@ auto ExecuteVulkanDrt(VulkanRenderDevice& device, const ExecutionPlan& plan,
   if (drt == nullptr) {
     Fail("missing DRT endpoint");
   }
-  const auto executed = DrtPostExecutor<VulkanDrtOps>::Execute(device, plan, document, scene);
-  return {executed.output, executed.display_post, executed.post_neighborhood_count, executed.trace};
+  const auto&        crop = plan.geometry.visible_render_rect;
+  const GraphValueId padded_output{drt->Id(), PortId{"runtime.padded_display"}};
+  const auto&        output = crop.has_value() ? padded_output : plan.display_output;
+  const auto         executed =
+      DrtPostExecutor<VulkanDrtOps>::Execute(device, plan, document, scene, output);
+  if (crop.has_value()) {
+    auto&      workspace = device.Workspace();
+    const auto extent    = plan.geometry.VisibleExtent();
+    auto&      visible   = workspace.AcquireImageForWrite(
+        plan.display_output, {extent.width, extent.height, TextureFormat::Rgba32f});
+    const auto padded = VulkanBindScene(device, FrameSceneBinding::DisplayImage(padded_output));
+    workspace.Device().CopyTexture2DRegion(*padded.image, *crop, visible.Texture(),
+                                           device.CommandContext());
+    workspace.ReleaseConsumedImage(padded_output);
+  }
+  return {plan.display_output, plan.display_output, executed.post_neighborhood_count,
+          executed.trace};
 }
 
 }  // namespace alcedo

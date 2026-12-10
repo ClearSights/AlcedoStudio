@@ -22,17 +22,17 @@ namespace alcedo {
  * @param resolution Render scale, max edge, and filter quality.
  * @param footprint Source-pixel neighborhood. @p requires_full_reference forces full decoded
  *        and reference required rects (LLF).
+ * @param pad_for_texture Include the Texture filter's support outside a zoomed viewport.
  *
  * @throws std::runtime_error if extents are zero or non-finite, or @p render_scale is not
  *         positive and finite.
  *
  * Not thread-safe only in the sense that it has no shared mutable state; the function is pure.
  */
-[[nodiscard]] auto ResolveRenderGeometry(const SourceGeometry&     source,
-                                         const ImageGeometryParams& image,
-                                         const ViewRequest&         view,
-                                         const ResolutionRequest&   resolution,
-                                         const SamplingFootprint&   footprint)
-    -> ResolvedRenderGeometry;
+[[nodiscard]] auto ResolveRenderGeometry(const SourceGeometry&      source,
+                                         const ImageGeometryParams& image, const ViewRequest& view,
+                                         const ResolutionRequest& resolution,
+                                         const SamplingFootprint& footprint,
+                                         bool pad_for_texture = false) -> ResolvedRenderGeometry;
 
 }  // namespace alcedo
