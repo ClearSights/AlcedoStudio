@@ -301,6 +301,10 @@ class EditorSessionController final : public QObject, public IEditorAdjustmentSu
   Q_INVOKABLE QString submitGeometryCommand(const QString& command);
   auto               submitWrite(QString fieldKey, alcedo::EditorParameterWrite write, bool settled)
       -> bool override;
+  auto captureWriteTarget(const QString& field_key) const
+      -> std::optional<EditorAdjustmentWriteTarget> override;
+  auto submitCapturedWrite(const EditorAdjustmentWriteTarget& target,
+                           alcedo::EditorParameterWrite write, bool settled) -> bool override;
   /**
    * @brief submitWrite that returns the session result of the enqueue.
    *

@@ -22,6 +22,7 @@
 #include "edit/graph/develop_node_model.hpp"
 #include "edit/graph/drt_node_model.hpp"
 #include "edit/graph/pipeline_document.hpp"
+#include "edit/graph/pipeline_graph_commands.hpp"
 #include "edit/operators/models/cat02_white_balance_model.hpp"
 #include "edit/operators/models/curve_model.hpp"
 #include "edit/operators/models/dirty_field_mask.hpp"
@@ -349,10 +350,10 @@ TEST(EditorPanelProjectionTest, ProjectsToneLookLutRawOdtAndGeometryFromExplicit
   EXPECT_EQ(grain->value_key, "strength");
   EXPECT_FLOAT_EQ(grain->value, 0.4f);
 
-  const auto* sharpen = NestedOf(projection, "sharpen");
+  const auto* sharpen = FindField(projection, "sharpen");
   ASSERT_NE(sharpen, nullptr);
-  EXPECT_EQ(sharpen->value_key, "offset");
-  EXPECT_FLOAT_EQ(sharpen->value, 0.35f);
+  ASSERT_TRUE(std::holds_alternative<SharpenPayload>(sharpen->value));
+  EXPECT_FLOAT_EQ(std::get<SharpenPayload>(sharpen->value).amount, 0.35f);
 
   const auto* raw = FindField(projection, "raw_decode");
   ASSERT_NE(raw, nullptr);
@@ -483,27 +484,48 @@ TEST(EditorPanelProjectionTest, MissingNodeOrInstanceFailsBeforeAnyPanelValue) {
   EXPECT_EQ(sentinel.fields.front().field_key, "leftover");
 }
 
-TEST(EditorPanelProjectionTest, DehazeInGradeAndDrtPanelsProjectsTheSameDocumentField) {
-  auto        document = CreateDefaultPipelineDocument();
+TEST(EditorPanelProjectionTest, DetailSelectionLoadsOnlyTheActiveOwner) {
+  auto         document = CreateDefaultPipelineDocument();
+  const auto   primary  = document.PrimaryGrade()->Id();
+  const auto   display  = document.Drt()->Id();
+  const NodeId other{"grade.other"};
+  ASSERT_TRUE(AddCleanColorGrade(document, display, other).empty());
+  document.PrimaryGrade()->SetEnabled(false);
   std::string error;
-  const auto  grade_target = CompleteSelectedNodeParameterTarget(
-      document, document.PrimaryGrade()->Id(), "dehaze", &error);
-  ASSERT_TRUE(grade_target.has_value()) << error;
-  EXPECT_EQ(grade_target->node_id, document.Drt()->Id());
-  EXPECT_EQ(grade_target->owner_kind, EditorParameterOwnerKind::DrtPost);
-  EXPECT_TRUE(grade_target->adjustment_instance_id.Empty());
-  ASSERT_TRUE(ApplyEditorParameterPatch(document, *grade_target, {{"strength", -25.0}}, &error))
-      << error;
-  for (const auto& node : {document.PrimaryGrade()->Id(), document.Drt()->Id()}) {
-    EditorPanelProjection projection;
+  for (const auto& node : {display, primary}) {
+    const float sign  = node == display ? 1.0f : -1.0f;
+    const auto  write = [&](const char* field, const nlohmann::json& value) {
+      const auto target = CompleteSelectedNodeParameterTarget(document, node, field, &error);
+      ASSERT_TRUE(target) << error;
+      ASSERT_TRUE(ApplyEditorParameterPatch(document, *target, value, &error)) << error;
+    };
+    write("texture", {{"texture", 16.0f * sign}});
+    write("clarity", {{"clarity", 24.0f * sign}});
+    write("dehaze", {{"strength", 35.0f * sign}});
+    write("sharpen", {{"amount", 40.0f}, {"radius", 6.0f + sign}, {"threshold", 0.25f}});
+  }
+  const auto            before_selection = document.ToJson();
+  EditorPanelProjection projection;
+  for (const auto& node : {primary, other, display, primary}) {
+    const float sign = node == other ? 0.0f : (node == display ? 1.0f : -1.0f);
     ASSERT_TRUE(ProjectSelectedNodePanelFields(document, node, 3, &projection, &error)) << error;
-    const auto* field = FindField(projection, "dehaze");
-    ASSERT_NE(field, nullptr);
-    const auto* value = std::get_if<EditorPanelNestedScalarValue>(&field->value);
-    ASSERT_NE(value, nullptr);
-    EXPECT_EQ(value->object_key, "dehaze");
-    EXPECT_EQ(value->value_key, "strength");
-    EXPECT_FLOAT_EQ(value->value, -25.0f);
+    for (const auto* key : {"texture", "clarity", "dehaze", "sharpen"}) {
+      const auto* field = FindField(projection, key);
+      ASSERT_NE(field, nullptr) << key;
+      EXPECT_EQ(field->source.node_id, node) << key;
+    }
+    ASSERT_TRUE(ScalarOf(projection, "texture"));
+    EXPECT_FLOAT_EQ(*ScalarOf(projection, "texture"), 16.0f * sign);
+    ASSERT_TRUE(ScalarOf(projection, "clarity"));
+    EXPECT_FLOAT_EQ(*ScalarOf(projection, "clarity"), 24.0f * sign);
+    ASSERT_NE(NestedOf(projection, "dehaze"), nullptr);
+    EXPECT_FLOAT_EQ(NestedOf(projection, "dehaze")->value, 35.0f * sign);
+    const auto* sharpen = std::get_if<SharpenPayload>(&FindField(projection, "sharpen")->value);
+    ASSERT_NE(sharpen, nullptr);
+    EXPECT_FLOAT_EQ(sharpen->amount, node == other ? 0.0f : 40.0f);
+    EXPECT_FLOAT_EQ(sharpen->radius, node == other ? 3.0f : 6.0f + sign);
+    EXPECT_FLOAT_EQ(sharpen->threshold, node == other ? 0.0f : 0.25f);
+    EXPECT_EQ(document.ToJson(), before_selection);
   }
 }
 

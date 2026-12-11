@@ -20,6 +20,7 @@
 #include "app/pipeline_document_history.hpp"
 #include "app/pipeline_history_applier.hpp"
 #include "app/pipeline_service.hpp"
+#include "edit/graph/adjustment_ownership.hpp"
 #include "edit/graph/color_grade_node_model.hpp"
 #include "edit/graph/pipeline_document.hpp"
 #include "edit/history/commit_graph.hpp"
@@ -47,8 +48,9 @@ namespace {
     if (drt != nullptr && projection_node == drt->Id()) {
       return true;
     }
-    return dynamic_cast<const ColorGradeNodeModel*>(document.Graph().FindNode(projection_node)) !=
-           nullptr;
+    return ColorGradeDetailType(target.field_key) == nullptr &&
+           dynamic_cast<const ColorGradeNodeModel*>(document.Graph().FindNode(projection_node)) !=
+               nullptr;
   }
   return target.node_id == projection_node;
 }
@@ -372,6 +374,12 @@ auto EditorHistoryMutation::CaptureAdjustmentBeforePreview(
       return false;
   }
   const auto& edit = sequence == state->pending_document_sequence.end() ? new_edit : sequence->second;
+  if (ColorGradeDetailType(patch.field_key) != nullptr &&
+      patch.target.owner_kind != EditorParameterOwnerKind::Unspecified &&
+      patch.target != edit.target) {
+    if (error) *error = "Detail write does not match the owner of the active edit";
+    return false;
+  }
   std::optional<NormalizedRect> requested_transform_crop;
   if (sequence != state->pending_document_sequence.end() &&
       patch.field_key == "geometry_transform" &&
@@ -440,7 +448,13 @@ auto EditorHistoryMutation::CommitAdjustment(const alcedo::EditorHistoryGuardHan
     return false;
   }
 
-  const auto locked_target = sequence->second.target;
+  const auto& locked_target = sequence->second.target;
+  if (ColorGradeDetailType(patch.field_key) != nullptr &&
+      patch.target.owner_kind != alcedo::EditorParameterOwnerKind::Unspecified &&
+      patch.target != locked_target) {
+    if (error) *error = "Detail release does not match the owner of the active edit";
+    return false;
+  }
   HistoryWorkingState::DocumentFieldEdit recorded = sequence->second;
   if (!ReadEditorParameterJson(state->document->Document(), locked_target,
                                &recorded.after_model_json, error))

@@ -2221,6 +2221,14 @@ Original source files on disk will be kept.</source>
         <source>Post Processing</source>
         <translation type="unfinished"></translation>
     </message>
+    <message>
+        <source>Sharpen Radius</source>
+        <translation>Sharpen Radius</translation>
+    </message>
+    <message>
+        <source>Sharpen Threshold</source>
+        <translation>Sharpen Threshold</translation>
+    </message>
 </context>
 <context>
     <name>EditorComparisonPanel</name>

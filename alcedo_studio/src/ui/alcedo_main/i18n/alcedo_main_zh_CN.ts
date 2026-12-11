@@ -3663,6 +3663,14 @@ Original source files on disk will be kept.</source>
         <source>Format</source>
         <translation>画幅</translation>
     </message>
+    <message>
+        <source>Sharpen Radius</source>
+        <translation>锐化半径</translation>
+    </message>
+    <message>
+        <source>Sharpen Threshold</source>
+        <translation>锐化阈值</translation>
+    </message>
 </context>
 <context>
     <name>EditorComparisonPanel</name>

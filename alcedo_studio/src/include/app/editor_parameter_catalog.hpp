@@ -174,6 +174,13 @@ class EditorParameterCatalog {
 
   /// The entry of @p field_key or of its alias. nullptr for a field that is not in the catalog.
   [[nodiscard]] static auto Find(std::string_view field_key) -> const EditorParameterCatalogEntry*;
+  /// Extra controls on the same typed field write, with their own ranges and units.
+  [[nodiscard]] static auto FindScalarComponent(std::string_view field_key,
+                                                std::string_view component)
+      -> const EditorParameterCatalogEntry*;
+  [[nodiscard]] static auto ToUiScalar(const EditorParameterCatalogEntry& entry,
+                                       const nlohmann::json&              model_json,
+                                       std::string* error = nullptr) -> std::optional<double>;
 
   /// Model value of the scalar UI value @p ui_value. @p ui_value must be in range.
   [[nodiscard]] static auto ScalarUiToModel(const EditorParameterCatalogEntry& entry,

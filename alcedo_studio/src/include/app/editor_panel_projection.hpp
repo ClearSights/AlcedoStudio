@@ -21,6 +21,7 @@
 #include "edit/operators/models/hls_model.hpp"
 #include "edit/operators/models/lmt_model.hpp"
 #include "edit/operators/models/lut_reference.hpp"
+#include "edit/operators/models/sharpen_model.hpp"
 
 namespace alcedo {
 
@@ -32,7 +33,7 @@ struct EditorPanelScalarValue {
   float       value = 0.0f;
 };
 
-/// Nested strength/offset such as film_grain.strength or sharpen.offset.
+/// Nested scalar such as film_grain.strength.
 struct EditorPanelNestedScalarValue {
   std::string object_key;
   std::string value_key;
@@ -158,13 +159,12 @@ struct EditorPanelGeometryValue {
   bool            use_projective_crop = false;
 };
 
-using EditorPanelFieldValue =
-    std::variant<EditorPanelScalarValue, EditorPanelNestedScalarValue, EditorPanelLutValue,
-                 EditorPanelCurveValue, EditorPanelHlsValue, EditorPanelColorWheelValue,
-                 EditorPanelColorTempValue, EditorPanelRawDecodeValue, EditorPanelOdtValue,
-                 EditorPanelLensValue, EditorPanelGeometryValue, EditorPanelGradeWhiteBalanceValue,
-                 EditorPanelInputProfileValue, EditorPanelFilmFormatValue,
-                 EditorPanelCameraProfileFileValue, ImageGeometryParams>;
+using EditorPanelFieldValue = std::variant<
+    EditorPanelScalarValue, EditorPanelNestedScalarValue, SharpenPayload, EditorPanelLutValue,
+    EditorPanelCurveValue, EditorPanelHlsValue, EditorPanelColorWheelValue,
+    EditorPanelColorTempValue, EditorPanelRawDecodeValue, EditorPanelOdtValue, EditorPanelLensValue,
+    EditorPanelGeometryValue, EditorPanelGradeWhiteBalanceValue, EditorPanelInputProfileValue,
+    EditorPanelFilmFormatValue, EditorPanelCameraProfileFileValue, ImageGeometryParams>;
 
 /**
  * @brief One panel field copied from a Graph Node Model.

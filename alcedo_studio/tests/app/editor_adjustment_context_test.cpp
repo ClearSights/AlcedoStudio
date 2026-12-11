@@ -494,7 +494,7 @@ TEST(EditorAdjustmentContextTest, DiffusionFieldTargetsDocumentDrtAndProjectsStr
   EXPECT_FLOAT_EQ(document.Drt()->Params().DiffusionStrength(), 0.8f);
 }
 
-TEST(EditorAdjustmentContextTest, ColorGradeLookPanelFieldsTargetDocumentDrtNode) {
+TEST(EditorAdjustmentContextTest, DetailFollowsSelectedGradeAndFilmEffectsUseDisplayTransform) {
   auto  document = CreateDefaultPipelineDocument();
   auto* drt      = document.Drt();
   ASSERT_NE(drt, nullptr);
@@ -503,7 +503,18 @@ TEST(EditorAdjustmentContextTest, ColorGradeLookPanelFieldsTargetDocumentDrtNode
   clarity->SetValue(12.0f);
 
   std::string error;
-  for (const char* field : {"clarity", "sharpen", "halation", "film_grain"}) {
+  for (const char* field : {"texture", "clarity", "dehaze", "sharpen"}) {
+    const auto grade =
+        CompleteSelectedNodeParameterTarget(document, NodeId{"grade.primary"}, field, &error);
+    ASSERT_TRUE(grade.has_value()) << field << ": " << error;
+    EXPECT_EQ(grade->owner_kind, EditorParameterOwnerKind::ColorGrade);
+    EXPECT_EQ(grade->node_id, document.PrimaryGrade()->Id());
+    EXPECT_FALSE(grade->adjustment_instance_id.Empty());
+    EXPECT_EQ(FieldOwnerParameterTarget(document, document.PrimaryGrade()->Id(), field, &error),
+              grade);
+    EXPECT_FALSE(FieldOwnerParameterTarget(document, NodeId{"grade.missing"}, field, &error));
+  }
+  for (const char* field : {"halation", "film_grain"}) {
     const auto target =
         CompleteSelectedNodeParameterTarget(document, NodeId{"grade.primary"}, field, &error);
     ASSERT_TRUE(target.has_value()) << field << ": " << error;
@@ -522,7 +533,13 @@ TEST(EditorAdjustmentContextTest, ColorGradeLookPanelFieldsTargetDocumentDrtNode
       ProjectSelectedNodePanelFields(document, NodeId{"grade.primary"}, 7, &projection, &error))
       << error;
   ASSERT_TRUE(ScalarOf(projection, "clarity").has_value());
+  EXPECT_FLOAT_EQ(*ScalarOf(projection, "clarity"), 0.0f);
+  ASSERT_TRUE(ProjectSelectedNodePanelFields(document, drt->Id(), 7, &projection, &error)) << error;
+  ASSERT_TRUE(ScalarOf(projection, "clarity").has_value());
   EXPECT_FLOAT_EQ(*ScalarOf(projection, "clarity"), 12.0f);
+  ASSERT_TRUE(
+      ProjectSelectedNodePanelFields(document, NodeId{"grade.primary"}, 7, &projection, &error))
+      << error;
   EXPECT_TRUE(ScalarOf(projection, "exposure").has_value());
 }
 

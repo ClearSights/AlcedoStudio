@@ -1,7 +1,7 @@
 # Masked Detail adjustments
 
 - Date 2026-12-10
-- Status MD1–MD5 complete. MD6 planned.
+- Status MD1–MD6 complete.
 - Source audit `dev` at `01c109d361c43272fbeb92a46f934b6b3e81d4c8`
 
 ## Product decisions
@@ -224,7 +224,7 @@ editor users until all four effects render and replay.
 | MD3 | Masked Texture and encoding checks | Vulkan Texture, DRT executor | MD2 | 400–850 lines | Complete |
 | MD4 | Masked Dehaze with shared analysis | Scene executor, Dehaze, result keys | MD2 | 650–1,250 lines | Complete |
 | MD5 | Downstream canvas and export qualification | Diffusion, Film Print, export, cache | MD3, MD4 | 500–1,300 lines | Complete |
-| MD6 | Selection-aware Detail section and end-to-end qualification | Editor service, QML, UI tests | MD1–MD5 | 600–1,250 lines | Planned |
+| MD6 | Selection-aware Detail section and end-to-end qualification | Editor service, QML, UI tests | MD1–MD5 | 600–1,250 lines | Complete |
 
 ### MD1 — Grade ownership and replay
 
@@ -614,6 +614,73 @@ target never redirects the edit to the currently selected node.
 **Completion.** Record the owner selection evidence, accessible labels, and manual results.
 Use a live editor for focus and input checks where the offscreen harness cannot deliver
 the required input.
+
+#### MD6 completion record (2026-12-11)
+
+**Status.** Complete on `design/masked-detail-adjustments` after `7d1efd318`.
+The Post Processing page shows one Detail section. It reads and edits the selected
+Color Grade or Display Transform. Color Grades expose Sharpen Amount, Radius, and
+Threshold. Radius uses reference pixels and Threshold uses percent. Both added
+controls have independent accessible labels and support tab focus. Color Grade
+projections also read the display method so Grain and Halation follow the Film
+Print setting when a grade is selected.
+
+**Success.** Node selection → project the active owner's Detail values → load the
+sliders without submitting writes. Each changed interaction sends typed live and
+settled writes to its captured owner. Radius and Threshold send focused updates
+through the same Sharpen field. Resetting Amount preserves both values through
+undo, redo, and reopen. The panel settles a pending slider before another control
+in the panel submits.
+
+**Failure.** An owner mismatch leaves Detail disabled until the matching values
+arrive. The session rejects a captured target from an earlier photo. History
+rejects a Detail write or release for a different owner during an open edit. A
+whole-image edit preserves the selected grade's Detail presentation.
+
+**Verification.** All 486 scoped cases passed in 172.80 seconds on Windows Debug.
+The offscreen panel checks selection, accessible labels, and successful and
+rejected input. Live keyboard order, mask overlay, drag and settled preview,
+and export checks that require computer use were skipped at the user's request.
+macOS and Linux runs and new Vulkan performance measurements were outside this
+phase's verification. The rendering measurements are recorded in earlier phases.
+
+The scoped run excluded five cases that also failed with the same errors at the
+unchanged `7d1efd318` source revision. The baseline CTest command exited with 8.
+The final build and filtered CTest command both exited with 0.
+
+- `FixedPresetSwapSurvivesFurtherCropEditsAndReopen` and
+  `OriginalSelectionAndAcceptedCropSurviveUndoRedoAndReopen` rejected the
+  stored geometry field `horizontal`.
+- `CheckoutAndPasteHashesAreUnchanged` found different recorded Paste hashes.
+  [Existing issue #555](https://github.com/zidage/AlcedoStudio/issues/555)
+- `AdjustmentToggleClickSubmitsOneSettled` and
+  `AdjustmentComboActivatedSubmitsOneSettled` could not find the expected
+  controls in their offscreen test fixture.
+
+The Windows build used the installed Qt Debug modules. The affected test
+executables required staging the installed DuckDB and CUDA runtime DLLs for
+their linked dependencies. The connected GitHub account has read access to
+the repository, which prevented filing maintainer test issues.
+
+```powershell
+$env:VCToolsVersion = '14.44.35207'
+$vcpkgDebugBin = 'C:/Users/Haidong/Data/Photography/AlcedoStudio/vcpkg/installed/x64-windows/debug/bin'
+$duckDbBin = 'C:/Users/Haidong/Data/Photography/AlcedoStudio/build/dependencies/duckdb-v1.5.6'
+$qtDebugBin = 'C:/Qt/6.12.0/msvc2022_64/bin'
+$env:PATH = "$qtDebugBin;$vcpkgDebugBin;$duckDbBin;$env:CUDA_PATH\bin;$env:PATH"
+$env:QT_QPA_PLATFORM = 'offscreen'
+$md6Targets = @(
+    'EditorAdjustmentContextTest', 'EditorParameterCatalogTest', 'EditorPanelProjectionTest',
+    'EditorPipelineCommandServiceTest', 'EditorAdjustmentModelTest', 'EditorAdjustmentControlQmlTest',
+    'EditorAdjustmentSnapshotQmlTest', 'EditorNodeSelectionLayoutTest', 'EditorSessionHistoryPortTest',
+    'DocumentTransferTest'
+)
+cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target $md6Targets
+$md6Tests = '^(' + ($md6Targets -join '|') + ')\.'
+$otherFailures = '\.(FixedPresetSwapSurvivesFurtherCropEditsAndReopen|OriginalSelectionAndAcceptedCropSurviveUndoRedoAndReopen|CheckoutAndPasteHashesAreUnchanged|AdjustmentToggleClickSubmitsOneSettled|AdjustmentComboActivatedSubmitsOneSettled)$'
+ctest --test-dir build/debug -N -R $md6Tests -E $otherFailures
+ctest --test-dir build/debug -j 1 --output-on-failure --no-tests=error -R $md6Tests -E $otherFailures
+```
 
 ## Verification and completion record
 

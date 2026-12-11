@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <QAccessible>
 #include <QApplication>
 #include <QColor>
 #include <QCoreApplication>
@@ -80,6 +81,29 @@ class SnapshotSession final : public QObject, public IEditorAdjustmentSubmitter 
     return true;
   }
   auto canEdit() const -> bool override { return true; }
+  auto captureWriteTarget(const QString& field_key) const
+      -> std::optional<EditorAdjustmentWriteTarget> override {
+    if (detail_owner.Empty()) return std::nullopt;
+    return EditorAdjustmentWriteTarget{{.owner_kind = alcedo::EditorParameterOwnerKind::ColorGrade,
+                                        .node_id    = detail_owner,
+                                        .field_key  = field_key.toStdString()},
+                                       revision_};
+  }
+  auto submitCapturedWrite(const EditorAdjustmentWriteTarget& target,
+                           alcedo::EditorParameterWrite write, bool settled) -> bool override {
+    if (target.session_generation != revision_) return false;
+    last_detail_target = target.parameter;
+    if (const auto* sharpen = std::get_if<alcedo::SharpenUpdate>(&write)) {
+      last_sharpen = *sharpen;
+    }
+    return submitWrite(QString::fromStdString(target.parameter.field_key), std::move(write),
+                       settled);
+  }
+
+  alcedo::NodeId                detail_owner;
+  alcedo::EditorParameterTarget last_detail_target;
+  alcedo::SharpenUpdate         last_sharpen;
+
   auto submitCount() const -> int { return submit_count_; }
   auto lastScalarField() const -> QString { return last_scalar_field_; }
   auto lastScalarValue() const -> float { return last_scalar_value_; }
@@ -113,7 +137,8 @@ void RegisterQmlTypesOnce() {
 
 class AdjustmentSnapshotQmlHarness {
  public:
-  explicit AdjustmentSnapshotQmlHarness(SnapshotSession* session) {
+  explicit AdjustmentSnapshotQmlHarness(SnapshotSession* session,
+                                        const QUrl&      url = AdjustmentStackUrl()) {
     RegisterQmlTypesOnce();
     AppTheme::RegisterFonts();
     AppTheme::Instance().setReduceMotion(true);
@@ -123,7 +148,7 @@ class AdjustmentSnapshotQmlHarness {
     engine_.addImportPath(QmlDirectory());
     engine_.rootContext()->setContextProperty(QStringLiteral("appTheme"), &AppTheme::Instance());
 
-    QQmlComponent component(&engine_, AdjustmentStackUrl());
+    QQmlComponent component(&engine_, url);
     if (component.isError()) {
       errors_ = component.errors();
       return;
@@ -161,6 +186,78 @@ class AdjustmentSnapshotQmlHarness {
   std::unique_ptr<QQuickItem> root_;
   QList<QQmlError>            errors_;
 };
+
+TEST(EditorAdjustmentSnapshotQmlTest,
+     DetailSelectionLoadsOnlyMatchingProjectionAndNamesSharpenControls) {
+  SnapshotSession              session({}, 1);
+  AdjustmentSnapshotQmlHarness harness(
+      &session, QUrl::fromLocalFile(QmlDirectory() + "/EditorPostProcessPanel.qml"));
+  auto* panel = harness.root();
+  ASSERT_NE(panel, nullptr) << harness.errors().toStdString();
+  const auto load = [&](const QString& node, double amount, double radius, double threshold) {
+    QVariantMap    settings{{"offset", amount}, {"radius", radius}, {"threshold", threshold}};
+    const QVariant snapshot =
+        QVariantMap{{"detailOwnerId", node}, {"sharpen", QVariantMap{{"sharpen", settings}}}};
+    ASSERT_TRUE(QMetaObject::invokeMethod(panel, "loadFromSnapshot", Q_ARG(QVariant, snapshot)));
+  };
+
+  auto* radius    = panel->findChild<QQuickItem*>("postSharpenRadiusSlider");
+  auto* threshold = panel->findChild<QQuickItem*>("postSharpenThresholdSlider");
+  auto* amount    = panel->findChild<QQuickItem*>("postSharpenSlider");
+  ASSERT_NE(radius, nullptr);
+  ASSERT_NE(threshold, nullptr);
+  ASSERT_NE(amount, nullptr);
+  panel->setProperty("selectedNodeKind", "colorGrade");
+  panel->setProperty("selectedNodeId", "grade.a");
+  load("grade.a", 32.0, 4.5, 0.25);
+  EXPECT_TRUE(radius->isVisible());
+  EXPECT_TRUE(threshold->isVisible());
+  EXPECT_TRUE(amount->isEnabled());
+  EXPECT_DOUBLE_EQ(radius->property("value").toDouble(), 4.5);
+  EXPECT_DOUBLE_EQ(threshold->property("value").toDouble(), 25.0);
+  for (const auto& [item, name] :
+       {std::pair{radius, "Sharpen Radius"}, std::pair{threshold, "Sharpen Threshold"}}) {
+    auto* rail = item->findChild<QQuickItem*>("adjustmentSliderRail");
+    ASSERT_NE(rail, nullptr);
+    const auto* accessible = QAccessible::queryAccessibleInterface(rail);
+    ASSERT_NE(accessible, nullptr);
+    EXPECT_EQ(accessible->role(), QAccessible::Slider);
+    EXPECT_EQ(accessible->text(QAccessible::Name), name);
+    EXPECT_TRUE(rail->activeFocusOnTab());
+  }
+
+  EXPECT_EQ(session.submitCount(), 0);
+  session.detail_owner = alcedo::NodeId{"grade.a"};
+  ASSERT_TRUE(QMetaObject::invokeMethod(threshold, "valueEntered", Q_ARG(double, 50.0)));
+  EXPECT_EQ(session.submitCount(), 2);
+  EXPECT_TRUE(session.lastSettled());
+  EXPECT_EQ(session.last_detail_target.node_id, session.detail_owner);
+  EXPECT_EQ(session.last_detail_target.field_key, "sharpen");
+  EXPECT_FALSE(session.last_sharpen.amount);
+  EXPECT_FALSE(session.last_sharpen.radius);
+  EXPECT_EQ(session.last_sharpen.threshold, 0.5f);
+
+  panel->setProperty("selectedNodeId", "grade.b");
+  load("grade.a", 32.0, 4.5, 0.25);
+  EXPECT_FALSE(amount->isEnabled());
+  EXPECT_DOUBLE_EQ(amount->property("value").toDouble(), 0.0);
+  load("grade.b", 0.0, 3.0, 0.0);
+  EXPECT_TRUE(amount->isEnabled());
+  EXPECT_DOUBLE_EQ(radius->property("value").toDouble(), 3.0);
+  session.detail_owner = {};
+  ASSERT_TRUE(QMetaObject::invokeMethod(amount, "valueEntered", Q_ARG(double, 25.0)));
+  EXPECT_EQ(session.submitCount(), 2);
+  EXPECT_DOUBLE_EQ(amount->property("value").toDouble(), 0.0);
+
+  panel->setProperty("selectedNodeId", "drt");
+  panel->setProperty("selectedNodeKind", "drt");
+  load("drt", 15.0, 3.0, 0.0);
+  EXPECT_FALSE(radius->isVisible());
+  EXPECT_FALSE(threshold->isVisible());
+  EXPECT_TRUE(amount->isEnabled());
+  EXPECT_DOUBLE_EQ(amount->property("value").toDouble(), 15.0);
+  EXPECT_EQ(session.submitCount(), 2);
+}
 
 TEST(EditorAdjustmentSnapshotQmlTest, ExistingSnapshotIsAppliedOnFirstEditorBinding) {
   QVariantMap snapshot;

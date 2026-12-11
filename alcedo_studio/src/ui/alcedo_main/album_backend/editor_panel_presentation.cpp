@@ -39,6 +39,12 @@ auto FieldMap(const alcedo::EditorPanelFieldPresentation& field) -> QVariantMap 
           QVariantMap inner;
           inner.insert(String(value.value_key), value.value);
           map.insert(String(value.object_key), inner);
+        } else if constexpr (std::is_same_v<T, alcedo::SharpenPayload>) {
+          QVariantMap settings;
+          settings.insert(QStringLiteral("offset"), value.amount);
+          settings.insert(QStringLiteral("radius"), value.radius);
+          settings.insert(QStringLiteral("threshold"), value.threshold);
+          map.insert(QStringLiteral("sharpen"), settings);
         } else if constexpr (std::is_same_v<T, alcedo::EditorPanelLutValue>) {
           // `path`/`ocio_lmt` carry a file reference's path; official and library references
           // are resolved to their current file by the LUT library model (loadSelection).
@@ -233,8 +239,15 @@ auto FieldMap(const alcedo::EditorPanelFieldPresentation& field) -> QVariantMap 
 
 auto PanelProjectionToVariantMap(const alcedo::EditorPanelProjection& projection) -> QVariantMap {
   QVariantMap map;
+  QString     detail_owner;
   for (const auto& field : projection.fields) {
     map.insert(QString::fromStdString(field.field_key), FieldMap(field));
+    if (field.field_key == "sharpen") {
+      detail_owner = QString::fromStdString(std::string{field.source.node_id.Value()});
+    }
+  }
+  if (!projection.fields.empty()) {
+    map.insert(QStringLiteral("detailOwnerId"), detail_owner);
   }
   return map;
 }

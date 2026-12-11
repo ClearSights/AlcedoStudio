@@ -3,9 +3,8 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Alcedo.Main 1.0
 
-// Post Processing page. Every control writes the document DRT node, whichever node is
-// selected. Dehaze and Diffusion work in scene-linear light before the display transform.
-// Texture, Clarity, Sharpen, Film Grain, and Halation work on the display image.
+// Post Processing page. Detail follows the selected Color Grade or Display Transform.
+// Diffusion, Film Grain, and Halation always edit the Display Transform.
 Item {
     id: root
     objectName: "editorAdjustmentPanel_post"
@@ -13,6 +12,8 @@ Item {
     property var theme: null
     property var editorSession: null
     property bool controlsEnabled: true
+    property string selectedNodeId: ""
+    property string selectedNodeKind: ""
 
     readonly property color colText: theme ? theme.colText : appTheme.textColor
     readonly property color colMuted: theme ? theme.colTextMuted : appTheme.textMutedColor
@@ -32,21 +33,48 @@ Item {
         id: parameterCatalog
     }
 
-    function wireEnabled() {
-        const on = root.controlsEnabled
-        diffusionModel.enabled = on
-        textureModel.enabled = on
-        clarityModel.enabled = on
-        dehazeModel.enabled = on
-        sharpenModel.enabled = on
-        filmGrainModel.enabled = on
-        halationModel.enabled = on
-        filmFormatModel.enabled = on
+    readonly property bool gradeDetail: selectedNodeKind === "colorGrade"
+    readonly property bool detailEnabled: controlsEnabled && selectedNodeId !== ""
+                                          && projectedDetailOwnerId === selectedNodeId
+    property string projectedDetailOwnerId: ""
+    readonly property string photoScope: editorSession
+                                         ? String(editorSession.viewportIdentityKey || "") : ""
+
+    readonly property list<Item> detailSliders: [textureSlider, claritySlider, dehazeSlider,
+                                                sharpenSlider, sharpenRadiusSlider,
+                                                sharpenThresholdSlider]
+    property bool initialized: false
+
+    function settleControls(exceptModel) {
+        for (const slider of [diffusionSlider, filmGrainSlider, halationSlider, ...detailSliders]) {
+            if (slider.model === exceptModel)
+                continue
+            slider.model.finishDrag()
+            slider.model.commitImmediately()
+        }
     }
 
-    onControlsEnabledChanged: wireEnabled()
+    onSelectedNodeIdChanged: {
+        if (!root.initialized)
+            return
+        for (const slider of detailSliders)
+            slider.cancelTextEdit()
+        settleControls(null)
+        loadFromSnapshot(root.editorSession ? root.editorSession.adjustmentSnapshot : null)
+    }
+
+    onPhotoScopeChanged: {
+        if (!root.initialized)
+            return
+        for (const slider of detailSliders) {
+            slider.cancelTextEdit()
+            slider.model.discardPendingInput()
+        }
+        loadFromSnapshot(root.editorSession ? root.editorSession.adjustmentSnapshot : null)
+    }
+
     Component.onCompleted: {
-        wireEnabled()
+        root.initialized = true
         filmFormatModel.currentIndex = filmFormatModel.defaultIndex
         // Bootstrap when the stack has not yet projected. Settled fan-out still
         // owns ongoing echoes via EditorAdjustmentStack.
@@ -54,6 +82,16 @@ Item {
     }
 
     function loadFromSnapshot(snapshot) {
+        root.projectedDetailOwnerId = snapshot ? String(snapshot.detailOwnerId || "") : ""
+        const detail = root.selectedNodeId !== ""
+                       && root.projectedDetailOwnerId === root.selectedNodeId
+        for (const slider of detailSliders) {
+            const model = slider.model
+            if (detail)
+                model.loadFromSnapshot(snapshot)
+            else if (!model.dragActive && !model.pendingSettled)
+                model.value = model.defaultValue
+        }
         if (snapshot === undefined || snapshot === null)
             return
         const odt = snapshot["odt"]
@@ -63,51 +101,78 @@ Item {
         root.loadFilmFormat(snapshot)
         // Each model converts its Model value to UI units through EditorParameterCatalog.
         diffusionModel.loadFromSnapshot(snapshot)
-        textureModel.loadFromSnapshot(snapshot)
-        clarityModel.loadFromSnapshot(snapshot)
-        dehazeModel.loadFromSnapshot(snapshot)
-        sharpenModel.loadFromSnapshot(snapshot)
         filmGrainModel.loadFromSnapshot(snapshot)
         halationModel.loadFromSnapshot(snapshot)
     }
 
     EditorAdjustmentValueModel {
         id: diffusionModel
+        enabled: root.controlsEnabled
         objectName: "postDiffusionModel"
         fieldKey: "diffusion"
         label: qsTr("Strength")
         submitter: root.editorSession
     }
-    EditorAdjustmentValueModel {
+    component DetailValueModel: EditorAdjustmentValueModel {
+        enabled: root.detailEnabled
+        lockTarget: true
+        submitter: root.editorSession
+    }
+
+    DetailValueModel {
         id: textureModel
         objectName: "postTextureModel"
         fieldKey: "texture"
         label: qsTr("Texture")
-        submitter: root.editorSession
     }
-    EditorAdjustmentValueModel {
+    DetailValueModel {
         id: clarityModel
         objectName: "postClarityModel"
         fieldKey: "clarity"
         label: qsTr("Clarity")
-        submitter: root.editorSession
     }
-    EditorAdjustmentValueModel {
+    DetailValueModel {
         id: dehazeModel
         objectName: "postDehazeModel"
         fieldKey: "dehaze"
         label: qsTr("Dehaze")
-        submitter: root.editorSession
     }
-    EditorAdjustmentValueModel {
+    DetailValueModel {
         id: sharpenModel
         objectName: "postSharpenModel"
         fieldKey: "sharpen"
         label: qsTr("Sharpen")
-        submitter: root.editorSession
+    }
+    DetailValueModel {
+        id: sharpenRadiusModel
+        objectName: "postSharpenRadiusModel"
+        fieldKey: "sharpen"
+        component: "radius"
+        label: qsTr("Sharpen Radius")
+    }
+    DetailValueModel {
+        id: sharpenThresholdModel
+        objectName: "postSharpenThresholdModel"
+        fieldKey: "sharpen"
+        component: "threshold"
+        label: qsTr("Sharpen Threshold")
+        suffix: "%"
+    }
+
+    component PostSlider: AdjustmentSlider {
+        onEditStarting: function(activeModel) { root.settleControls(activeModel) }
+    }
+
+    component DetailSlider: PostSlider {
+        onTextEditStarted: {
+            root.settleControls(model)
+            model.beginTextEdit()
+        }
+        onTextEditFinished: model.endTextEdit()
     }
     EditorAdjustmentValueModel {
         id: filmGrainModel
+        enabled: root.controlsEnabled
         objectName: "postFilmGrainModel"
         fieldKey: "film_grain"
         label: qsTr("Film Grain")
@@ -116,6 +181,7 @@ Item {
     // The film format of the DRT node: one write of film_format per selection.
     EditorAdjustmentEnumModel {
         id: filmFormatModel
+        enabled: root.controlsEnabled
         objectName: "postFilmFormatModel"
         fieldKey: "film_format"
         label: qsTr("Format")
@@ -152,6 +218,7 @@ Item {
 
     EditorAdjustmentValueModel {
         id: halationModel
+        enabled: root.controlsEnabled
         objectName: "postHalationModel"
         fieldKey: "halation"
         label: qsTr("Halation")
@@ -237,7 +304,8 @@ Item {
                     anchors.top: parent.top
                     anchors.margins: appTheme.spaceXs
                     spacing: appTheme.spaceSm
-                    AdjustmentSlider {
+                    PostSlider {
+                        id: diffusionSlider
                         objectName: "postDiffusionSlider"
                         Layout.fillWidth: true
                         model: diffusionModel
@@ -258,28 +326,46 @@ Item {
                     anchors.top: parent.top
                     anchors.margins: appTheme.spaceXs
                     spacing: appTheme.spaceSm
-                    AdjustmentSlider {
+                    DetailSlider {
+                        id: textureSlider
                         objectName: "postTextureSlider"
                         Layout.fillWidth: true
                         model: textureModel
                         flickable: postScroll
                     }
-                    AdjustmentSlider {
+                    DetailSlider {
+                        id: claritySlider
                         objectName: "postClaritySlider"
                         Layout.fillWidth: true
                         model: clarityModel
                         flickable: postScroll
                     }
-                    AdjustmentSlider {
+                    DetailSlider {
+                        id: dehazeSlider
                         objectName: "postDehazeSlider"
                         Layout.fillWidth: true
                         model: dehazeModel
                         flickable: postScroll
                     }
-                    AdjustmentSlider {
+                    DetailSlider {
+                        id: sharpenSlider
                         objectName: "postSharpenSlider"
                         Layout.fillWidth: true
                         model: sharpenModel
+                        flickable: postScroll
+                    }
+                    DetailSlider {
+                        id: sharpenRadiusSlider
+                        objectName: "postSharpenRadiusSlider"
+                        visible: root.gradeDetail
+                        model: sharpenRadiusModel
+                        flickable: postScroll
+                    }
+                    DetailSlider {
+                        id: sharpenThresholdSlider
+                        objectName: "postSharpenThresholdSlider"
+                        visible: root.gradeDetail
+                        model: sharpenThresholdModel
                         flickable: postScroll
                     }
                 }
@@ -298,7 +384,8 @@ Item {
                     anchors.top: parent.top
                     anchors.margins: appTheme.spaceXs
                     spacing: appTheme.spaceSm
-                    AdjustmentSlider {
+                    PostSlider {
+                        id: filmGrainSlider
                         objectName: "postFilmGrainSlider"
                         Layout.fillWidth: true
                         model: filmGrainModel
@@ -327,10 +414,14 @@ Item {
                         trackBorderColor: root.colCardBorder
                         textColor: root.colText
                         hoverColor: root.colHover
-                        onSelected: function(index, value) { filmFormatModel.selectIndex(index) }
+                        onSelected: function(index, value) {
+                            root.settleControls(null)
+                            filmFormatModel.selectIndex(index)
+                        }
                     }
 
-                    AdjustmentSlider {
+                    PostSlider {
+                        id: halationSlider
                         objectName: "postHalationSlider"
                         Layout.fillWidth: true
                         model: halationModel

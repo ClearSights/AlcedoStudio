@@ -2175,6 +2175,24 @@ bool EditorSessionController::submitWrite(QString fieldKey, alcedo::EditorParame
   return accepted;
 }
 
+auto EditorSessionController::captureWriteTarget(const QString& field_key) const
+    -> std::optional<EditorAdjustmentWriteTarget> {
+  if (!can_edit() || !UserStateChangeRefusalText().isEmpty()) return std::nullopt;
+  const auto document = pipeline_document();
+  if (!document) return std::nullopt;
+  auto target = alcedo::CompleteSelectedNodeParameterTarget(*document, selected_node_id(),
+                                                            field_key.toStdString(), nullptr);
+  if (!target) return std::nullopt;
+  return EditorAdjustmentWriteTarget{std::move(*target), SessionEpoch()};
+}
+
+auto EditorSessionController::submitCapturedWrite(const EditorAdjustmentWriteTarget& target,
+                                                  alcedo::EditorParameterWrite write, bool settled)
+    -> bool {
+  if (target.session_generation != SessionEpoch()) return false;
+  return SubmitTargetedWrite(target.parameter, std::move(write), settled);
+}
+
 auto EditorSessionController::EnqueueFieldWrite(
     QString fieldKey, alcedo::EditorParameterWrite write, bool settled,
     std::optional<alcedo::EditCommitAttribution> attribution) -> alcedo::EditorSessionResult {

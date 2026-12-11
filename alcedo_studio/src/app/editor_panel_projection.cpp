@@ -4,6 +4,7 @@
 #include "app/editor_panel_projection.hpp"
 
 #include <algorithm>
+#include <functional>
 #include <utility>
 
 #include "app/editor_aldrt_fields.hpp"
@@ -310,10 +311,10 @@ auto ReadGradeWhiteBalance(const PipelineDocument& document, const EditorParamet
                      out);
 }
 
-/// Read a Color Grade Detail amount directly from its model, or project the neutral amount.
-template <class Model, class ReadValue>
-auto ReadGradeDetailAmount(const PipelineDocument& document, const EditorParameterTarget& target,
-                           ReadValue read, std::string* error) -> std::optional<float> {
+/// Read a Color Grade Detail value directly from its model, or project its neutral settings.
+template <class Model, class Value, class ReadValue>
+auto ReadGradeDetail(const PipelineDocument& document, const EditorParameterTarget& target,
+                     Value neutral, ReadValue read, std::string* error) -> std::optional<Value> {
   const auto* grade =
       dynamic_cast<const ColorGradeNodeModel*>(document.Graph().FindNode(target.node_id));
   if (grade == nullptr ||
@@ -322,20 +323,20 @@ auto ReadGradeDetailAmount(const PipelineDocument& document, const EditorParamet
     return std::nullopt;
   }
   const auto* model = grade->FindAdjustment(target.adjustment_instance_id);
-  if (model == nullptr) return 0.0f;
+  if (model == nullptr) return neutral;
   const auto* typed = dynamic_cast<const Model*>(model);
   if (typed == nullptr) {
     SetError(error, "Adjustment Model type does not match field " + target.field_key);
     return std::nullopt;
   }
-  return (typed->*read)();
+  return std::invoke(read, *typed);
 }
 
 auto ReadTexture(const PipelineDocument& document, const EditorParameterTarget& target,
                  EditorPanelFieldPresentation* out, std::string* error) -> bool {
   if (target.owner_kind == EditorParameterOwnerKind::ColorGrade) {
     const auto amount =
-        ReadGradeDetailAmount<TextureModel>(document, target, &TextureModel::Value, error);
+        ReadGradeDetail<TextureModel>(document, target, 0.0f, &TextureModel::Value, error);
     return amount && FinishField(target, EditorPanelScalarValue{"texture", *amount}, out);
   }
   const auto* drt = document.Drt();
@@ -350,7 +351,7 @@ auto ReadClarity(const PipelineDocument& document, const EditorParameterTarget& 
                  EditorPanelFieldPresentation* out, std::string* error) -> bool {
   if (target.owner_kind == EditorParameterOwnerKind::ColorGrade) {
     const auto amount =
-        ReadGradeDetailAmount<ClarityModel>(document, target, &ClarityModel::Value, error);
+        ReadGradeDetail<ClarityModel>(document, target, 0.0f, &ClarityModel::Value, error);
     return amount && FinishField(target, EditorPanelScalarValue{"clarity", *amount}, out);
   }
   return ReadDrtFlatScalar<ClarityModel>(document, target, "clarity", out, error);
@@ -365,7 +366,7 @@ auto ReadDrtFilterStrength(const PipelineDocument& document, const EditorParamet
                            EditorPanelFieldPresentation* out, std::string* error) -> bool {
   if (target.owner_kind == EditorParameterOwnerKind::ColorGrade && target.field_key == "dehaze") {
     const auto amount =
-        ReadGradeDetailAmount<DehazeModel>(document, target, &DehazeModel::Value, error);
+        ReadGradeDetail<DehazeModel>(document, target, 0.0f, &DehazeModel::Value, error);
     return amount &&
            FinishField(target, EditorPanelNestedScalarValue{"dehaze", "strength", *amount}, out);
   }
@@ -423,11 +424,13 @@ auto ReadFilmGrain(const PipelineDocument& document, const EditorParameterTarget
 
 auto ReadSharpen(const PipelineDocument& document, const EditorParameterTarget& target,
                  EditorPanelFieldPresentation* out, std::string* error) -> bool {
+  const auto read = [](const SharpenModel& model) {
+    return model.Read([](const SharpenPayload& payload) { return payload; });
+  };
   if (target.owner_kind == EditorParameterOwnerKind::ColorGrade) {
-    const auto amount =
-        ReadGradeDetailAmount<SharpenModel>(document, target, &SharpenModel::Amount, error);
-    return amount &&
-           FinishField(target, EditorPanelNestedScalarValue{"sharpen", "offset", *amount}, out);
+    const auto settings =
+        ReadGradeDetail<SharpenModel>(document, target, SharpenPayload{}, read, error);
+    return settings && FinishField(target, *settings, out);
   }
   const auto* model = DrtAdjustment(document, target, error);
   if (model == nullptr) {
@@ -437,11 +440,7 @@ auto ReadSharpen(const PipelineDocument& document, const EditorParameterTarget& 
   if (typed == nullptr) {
     return SetError(error, "Adjustment Model type does not match field sharpen");
   }
-  EditorPanelNestedScalarValue nested;
-  nested.object_key = "sharpen";
-  nested.value_key  = "offset";
-  nested.value      = typed->Amount();
-  return FinishField(target, std::move(nested), out);
+  return FinishField(target, read(*typed), out);
 }
 
 auto ReadOdt(const PipelineDocument& document, const EditorParameterTarget& target,

@@ -4,10 +4,19 @@
 #pragma once
 
 #include <QString>
+#include <cstdint>
+#include <optional>
 
+#include "app/editor_adjustment_types.hpp"
 #include "app/editor_parameter_write.hpp"
 
 namespace alcedo::ui {
+
+/// Owner selected when input began, valid only for that open document.
+struct EditorAdjustmentWriteTarget {
+  alcedo::EditorParameterTarget parameter;
+  std::uint64_t                 session_generation = 0;
+};
 
 /// Narrow QML-facing seam used by typed adjustment models to enqueue one
 /// adjustment field write at a time. `EditorSessionController` implements
@@ -26,6 +35,16 @@ class IEditorAdjustmentSubmitter {
   /// when the session cannot accept input (no image, or not Interactive).
   virtual auto submitWrite(QString fieldKey, alcedo::EditorParameterWrite write, bool settled)
       -> bool = 0;
+
+  virtual auto captureWriteTarget(const QString& /*field_key*/) const
+      -> std::optional<EditorAdjustmentWriteTarget> {
+    return std::nullopt;
+  }
+  virtual auto submitCapturedWrite(const EditorAdjustmentWriteTarget& /*target*/,
+                                   alcedo::EditorParameterWrite /*write*/, bool /*settled*/)
+      -> bool {
+    return false;
+  }
 
   /// QML collection boundary: parse one field JSON object into a typed write
   /// and enqueue it. C++ models that already own typed values call

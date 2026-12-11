@@ -358,6 +358,10 @@ Item {
                         theme: root.theme
                         editorSession: root.editorSession
                         controlsEnabled: root.controlsEnabled
+                        selectedNodeId: root.nodeController
+                                        ? String(root.nodeController.selectedNodeId || "") : ""
+                        selectedNodeKind: root.nodeController
+                                          ? String(root.nodeController.selectedNodeKind || "") : ""
                     }
 
                     EditorGeometryPanel {

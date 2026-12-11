@@ -1069,27 +1069,46 @@ TEST(EditorNodeController, SubmitWriteStampsSelectedColorGradeInstance) {
             alcedo::AdjustmentInstanceId{"grade.primary.exposure"});
 }
 
-TEST(EditorNodeController, LookPanelClarityWriteQueuesDrtTargetWhileColorGradeSelected) {
+TEST(EditorNodeController, PostDetailWriteQueuesSelectedGradeTarget) {
   DocumentSessionBackend  backend;
   EditorSessionController session(&backend);
   EditorNodeController    nodes;
   nodes.set_editor_session(&session);
   nodes.selectNode(QStringLiteral("grade.primary"));
-  session.set_active_adjustment_panel(QStringLiteral("look"));
-  EXPECT_EQ(nodes.selected_node_id(), NodeId{"grade.primary"});
-
+  session.set_active_adjustment_panel(QStringLiteral("post"));
   ASSERT_TRUE(session.submitWrite(QStringLiteral("clarity"), EditorScalarWrite{18.0f}, false));
   const auto pending = session.PeekPendingInput();
-  ASSERT_EQ(pending.sequences.size(), 1u);
-  EXPECT_EQ(pending.sequences.front().captured_target.owner_kind,
-            EditorParameterOwnerKind::DrtPost);
-  EXPECT_EQ(pending.sequences.front().captured_target.node_id, NodeId{"drt"});
-  const auto* drt = backend.Document().Drt();
-  ASSERT_NE(drt, nullptr);
-  const auto* instance = drt->FindAdjustmentIdByType(alcedo::type_ids::Clarity());
-  ASSERT_NE(instance, nullptr);
-  EXPECT_EQ(pending.sequences.front().captured_target.adjustment_instance_id, *instance);
+  const auto* clarity = alcedo::FindPendingField(pending, "clarity");
+  ASSERT_NE(clarity, nullptr);
+  EXPECT_EQ(clarity->target.owner_kind, EditorParameterOwnerKind::ColorGrade);
+  EXPECT_EQ(clarity->target.node_id, NodeId{"grade.primary"});
+  EXPECT_EQ(clarity->target.adjustment_instance_id,
+            alcedo::AdjustmentInstanceId{"grade.primary.clarity"});
   EXPECT_EQ(backend.enqueue_count(), 1);
+}
+
+TEST(EditorNodeController, CapturedDetailTracksOriginalNodeAndExpiresOnPhotoSwitch) {
+  DocumentSessionBackend backend;
+  ASSERT_TRUE(AddCleanColorGrade(backend.Document(), NodeId{"drt"}, NodeId{"grade.b"}).empty());
+  EditorSessionController session(&backend);
+  EditorNodeController    nodes;
+  nodes.set_editor_session(&session);
+  ASSERT_EQ(nodes.selected_node_id(), NodeId{"grade.primary"});
+  const auto target = session.captureWriteTarget(QStringLiteral("sharpen"));
+  ASSERT_TRUE(target);
+  nodes.selectNode(QStringLiteral("grade.b"));
+  ASSERT_TRUE(session.submitCapturedWrite(*target, alcedo::SharpenUpdate{.radius = 6.0f}, false));
+  ASSERT_TRUE(session.submitCapturedWrite(*target, alcedo::SharpenUpdate{.radius = 6.0f}, true));
+  const auto  pending = session.PeekPendingInput();
+  const auto* sharpen = alcedo::FindPendingField(pending, "sharpen");
+  ASSERT_NE(sharpen, nullptr);
+  EXPECT_EQ(sharpen->target, target->parameter);
+  EXPECT_EQ(sharpen->target.node_id, NodeId{"grade.primary"});
+  ASSERT_TRUE(session.captureWriteTarget(QStringLiteral("sharpen")));
+  const int queued = backend.enqueue_count();
+  (void)backend.Switch(12, 13);
+  EXPECT_FALSE(session.submitCapturedWrite(*target, alcedo::SharpenUpdate{.radius = 7.0f}, true));
+  EXPECT_EQ(backend.enqueue_count(), queued);
 }
 
 TEST(EditorNodeController, GeometryWriteTargetsTheDocumentWhenColorGradeIsSelected) {

@@ -173,6 +173,32 @@ TEST(EditorParameterCatalogTest, ScalarRangesMatchPreviousPanelSliders) {
 // #922: Exposure, Highlights, and Shadows have a rail narrower than the accepted range (typing
 // reaches +-10 EV, Highlights -150, Shadows +150). Every other field has its rail on the full
 // range.
+TEST(EditorParameterCatalogTest, SharpenComponentsUseReferencePixelsAndPercent) {
+  const auto* amount    = EditorParameterCatalog::Find("sharpen");
+  const auto* radius    = EditorParameterCatalog::FindScalarComponent("sharpen", "radius");
+  const auto* threshold = EditorParameterCatalog::FindScalarComponent("sharpen", "threshold");
+  ASSERT_NE(radius, nullptr);
+  ASSERT_NE(threshold, nullptr);
+  EXPECT_EQ(EditorParameterCatalog::FindScalarComponent("sharpen", ""), amount);
+  EXPECT_EQ(EditorParameterCatalog::FindScalarComponent("texture", "radius"), nullptr);
+  EXPECT_EQ(EditorParameterCatalog::FindScalarComponent("sharpen", "missing"), nullptr);
+  EXPECT_DOUBLE_EQ(radius->range.minimum, 0.1);
+  EXPECT_DOUBLE_EQ(radius->range.maximum, 64.0);
+  EXPECT_DOUBLE_EQ(radius->range.default_value, 3.0);
+  EXPECT_DOUBLE_EQ(radius->range.step, 0.1);
+  EXPECT_DOUBLE_EQ(threshold->range.minimum, 0.0);
+  EXPECT_DOUBLE_EQ(threshold->range.maximum, 100.0);
+  EXPECT_DOUBLE_EQ(threshold->range.default_value, 0.0);
+  EXPECT_DOUBLE_EQ(threshold->range.step, 1.0);
+  const nlohmann::json projected = {
+      {"sharpen", {{"offset", 40.0}, {"radius", 9.5}, {"threshold", 0.25}}}};
+  EXPECT_EQ(EditorParameterCatalog::ToUiScalar(*radius, projected), 9.5);
+  EXPECT_EQ(EditorParameterCatalog::ToUiScalar(*threshold, projected), 25.0);
+  EXPECT_DOUBLE_EQ(EditorParameterCatalog::ScalarUiToModel(*radius, 9.5), 9.5);
+  EXPECT_DOUBLE_EQ(EditorParameterCatalog::ScalarUiToModel(*threshold, 25.0), 0.25);
+  EXPECT_FALSE(EditorParameterCatalog::ToUiScalar(*threshold, {{"sharpen", {{"offset", 40.0}}}}));
+}
+
 TEST(EditorParameterCatalogTest, ExposureHighlightsAndShadowsHaveANarrowerRail) {
   struct Case {
     const char* field;

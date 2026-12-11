@@ -70,14 +70,6 @@ auto ToNlohmannJson(const QJsonValue& value) -> nlohmann::json {
   return nullptr;
 }
 
-auto CatalogScalarEntry(const QString& field_key) -> const alcedo::EditorParameterCatalogEntry* {
-  const auto* entry = alcedo::EditorParameterCatalog::Find(field_key.toStdString());
-  if (entry == nullptr || entry->kind != alcedo::EditorParameterValueKind::Scalar) {
-    return nullptr;
-  }
-  return entry;
-}
-
 }  // namespace
 
 // ── EditorAdjustmentModelBase ───────────────────────────────────────────────
@@ -152,12 +144,14 @@ auto EditorAdjustmentModelBase::resolveParams(const QJSValue& arg, const QString
   return defaultJson;
 }
 
-auto EditorAdjustmentModelBase::submitNow(alcedo::EditorParameterWrite write, bool settled)
-    -> bool {
+auto EditorAdjustmentModelBase::submitNow(alcedo::EditorParameterWrite write, bool settled,
+                                          const EditorAdjustmentWriteTarget* target) -> bool {
   if (submitter_ == nullptr || !submitter_->canEdit()) {
     return false;
   }
-  if (!submitter_->submitWrite(fieldKey_, std::move(write), settled)) return false;
+  const bool accepted = target ? submitter_->submitCapturedWrite(*target, std::move(write), settled)
+                               : submitter_->submitWrite(fieldKey_, std::move(write), settled);
+  if (!accepted) return false;
   if (settled) {
     onSettledWriteAccepted();
     emit settledWriteAccepted();
@@ -165,7 +159,8 @@ auto EditorAdjustmentModelBase::submitNow(alcedo::EditorParameterWrite write, bo
   return true;
 }
 
-auto EditorAdjustmentModelBase::submitJsonBoundary(const QString& paramsJson, bool settled)
+auto EditorAdjustmentModelBase::submitJsonBoundary(const QString& paramsJson, bool settled,
+                                                   const EditorAdjustmentWriteTarget* target)
     -> bool {
   nlohmann::json parsed;
   try {
@@ -179,7 +174,7 @@ auto EditorAdjustmentModelBase::submitJsonBoundary(const QString& paramsJson, bo
   if (!write.has_value()) {
     return false;
   }
-  return submitNow(std::move(*write), settled);
+  return submitNow(std::move(*write), settled, target);
 }
 
 // ── EditorAdjustmentValueModel ───────────────────────────────────────────────
@@ -192,6 +187,60 @@ EditorAdjustmentValueModel::EditorAdjustmentValueModel(QObject* parent)
   connect(debounceTimer_, &QTimer::timeout, this, &EditorAdjustmentValueModel::onDebounceTimeout);
   connect(this, &EditorAdjustmentModelBase::fieldKeyChanged, this,
           &EditorAdjustmentValueModel::applyCatalogEntry);
+  connect(this, &EditorAdjustmentModelBase::submitterChanged, this, [this] {
+    if (lockTarget_) discardPendingInput();
+  });
+}
+
+void EditorAdjustmentValueModel::setComponent(const QString& component) {
+  if (component_ == component) return;
+  component_ = component;
+  applyCatalogEntry();
+  emit componentChanged();
+}
+
+void EditorAdjustmentValueModel::setLockTarget(bool lock) {
+  if (lockTarget_ == lock) return;
+  lockTarget_ = lock;
+  emit lockTargetChanged();
+}
+
+auto EditorAdjustmentValueModel::captureTarget() const
+    -> std::optional<EditorAdjustmentWriteTarget> {
+  const auto* submitter = submitterHandle();
+  return enabled() && submitter != nullptr ? submitter->captureWriteTarget(fieldKey())
+                                           : std::nullopt;
+}
+
+void EditorAdjustmentValueModel::beginTextEdit() {
+  if (!lockTarget_) return;
+  commitImmediately();
+  textEditActive_ = true;
+  textTarget_     = captureTarget();
+}
+
+void EditorAdjustmentValueModel::endTextEdit() {
+  textEditActive_ = false;
+  textTarget_.reset();
+}
+
+void EditorAdjustmentValueModel::discardPendingInput() {
+  const bool had_pending = hasPendingSettled();
+  debounceTimer_->stop();
+  textTarget_.reset();
+  writeTarget_.reset();
+  if (dragActive_) {
+    dragActive_ = false;
+    dragMoved_  = false;
+    emit dragActiveChanged();
+  }
+  if (had_pending) emit pendingSettledChanged();
+}
+
+auto EditorAdjustmentValueModel::startWriteSequence(bool use_text_target) -> bool {
+  if (!lockTarget_) return true;
+  writeTarget_ = use_text_target && textEditActive_ ? textTarget_ : captureTarget();
+  return writeTarget_.has_value();
 }
 
 void EditorAdjustmentValueModel::setValue(double v) { applyValue(v); }
@@ -282,6 +331,8 @@ void EditorAdjustmentValueModel::beginDrag() {
   if (dragActive_) {
     return;
   }
+  if (lockTarget_) commitImmediately();
+  if (!startWriteSequence(false)) return;
   // A drag supersedes any pending keyboard/wheel settled commit.
   const bool had_pending = hasPendingSettled();
   debounceTimer_->stop();
@@ -301,7 +352,7 @@ void EditorAdjustmentValueModel::updateDrag(double v) {
     return;
   }
   dragMoved_ = true;
-  submitInteractive(value_);
+  submitValue(value_, false);
 }
 
 void EditorAdjustmentValueModel::finishDrag() {
@@ -311,20 +362,22 @@ void EditorAdjustmentValueModel::finishDrag() {
   dragActive_ = false;
   emit dragActiveChanged();
   // Click without movement: no settled commit (double-click reset uses reset()).
-  if (!dragMoved_) {
-    return;
+  if (dragMoved_) {
+    dragMoved_ = false;
+    submitValue(value_, true);
+    emit settledCommitted();
   }
-  dragMoved_ = false;
-  submitSettled(value_);
-  emit settledCommitted();
+  writeTarget_.reset();
 }
 
 void EditorAdjustmentValueModel::editValue(double v) {
+  const bool had_pending = hasPendingSettled();
+  if (!had_pending && !startWriteSequence(true)) return;
   if (!applyValue(v)) {
+    if (!had_pending) writeTarget_.reset();
     return;
   }
-  submitInteractive(value_);
-  const bool had_pending = hasPendingSettled();
+  submitValue(value_, false);
   debounceTimer_->start();
   if (!had_pending) {
     emit pendingSettledChanged();
@@ -336,13 +389,15 @@ void EditorAdjustmentValueModel::commitImmediately() {
     return;
   }
   debounceTimer_->stop();
-  submitSettled(value_);
+  submitValue(value_, true);
+  writeTarget_.reset();
   emit settledCommitted();
   emit pendingSettledChanged();
 }
 
 void EditorAdjustmentValueModel::reset() {
   const bool had_pending = hasPendingSettled();
+  if (!had_pending && !dragActive_ && !startWriteSequence(false)) return;
   debounceTimer_->stop();
   if (dragActive_) {
     dragActive_ = false;
@@ -351,9 +406,10 @@ void EditorAdjustmentValueModel::reset() {
   }
   const bool changed = applyValue(defaultValue_);
   if (changed) {
-    submitSettled(value_);
+    submitValue(value_, true);
     emit settledCommitted();
   }
+  writeTarget_.reset();
   if (had_pending) {
     emit pendingSettledChanged();
   }
@@ -378,27 +434,29 @@ void EditorAdjustmentValueModel::setDebounceIntervalMs(int ms) {
 }
 
 void EditorAdjustmentValueModel::loadFromSnapshot(const QVariantMap& snapshot) {
-  if (dragActive_) {
+  if (dragActive_ || (lockTarget_ && hasPendingSettled())) {
     return;
   }
-  const auto* entry = CatalogScalarEntry(fieldKey());
+  const auto* entry = alcedo::EditorParameterCatalog::FindScalarComponent(fieldKey().toStdString(),
+                                                                          component_.toStdString());
   const auto  found = snapshot.constFind(fieldKey());
   if (entry == nullptr || found == snapshot.constEnd()) {
     return;
   }
-  const auto ui_value = alcedo::EditorParameterCatalog::ToUiValue(
-      entry->field, ToNlohmannJson(QJsonValue::fromVariant(found.value())), nullptr);
+  const auto ui_value = alcedo::EditorParameterCatalog::ToUiScalar(
+      *entry, ToNlohmannJson(QJsonValue::fromVariant(found.value())));
   if (!ui_value.has_value()) {
     return;
   }
-  const double value = ui_value->get<double>();
+  const double value = *ui_value;
   if (std::abs(value_ - value) > step_ * 0.1) {
     setValue(value);
   }
 }
 
 void EditorAdjustmentValueModel::applyCatalogEntry() {
-  const auto* entry = CatalogScalarEntry(fieldKey());
+  const auto* entry = alcedo::EditorParameterCatalog::FindScalarComponent(fieldKey().toStdString(),
+                                                                          component_.toStdString());
   if (entry == nullptr) {
     return;
   }
@@ -452,33 +510,33 @@ auto EditorAdjustmentValueModel::storeValue(double v) -> bool {
 }
 
 auto EditorAdjustmentValueModel::valueWrite(double v) const -> alcedo::EditorParameterWrite {
-  const auto*  entry = CatalogScalarEntry(fieldKey());
+  const auto* entry = alcedo::EditorParameterCatalog::FindScalarComponent(fieldKey().toStdString(),
+                                                                          component_.toStdString());
   const double model = entry != nullptr ? alcedo::EditorParameterCatalog::ScalarUiToModel(*entry, v)
                                         : v;
   if (fieldKey() == QLatin1String("sharpen")) {
-    return alcedo::SharpenUpdate{static_cast<float>(model), std::nullopt, std::nullopt};
+    alcedo::SharpenUpdate update;
+    if (component_.isEmpty()) update.amount = static_cast<float>(model);
+    if (component_ == QLatin1String("radius")) update.radius = static_cast<float>(model);
+    if (component_ == QLatin1String("threshold")) update.threshold = static_cast<float>(model);
+    return update;
   }
   return alcedo::EditorScalarWrite{static_cast<float>(model)};
 }
 
-void EditorAdjustmentValueModel::submitInteractive(double v) {
+void EditorAdjustmentValueModel::submitValue(double v, bool settled) {
+  if (lockTarget_ && !writeTarget_) return;
+  const auto* target = writeTarget_ ? &*writeTarget_ : nullptr;
   if (paramsBuilder().isCallable()) {
-    submitJsonBoundary(resolveParams(QJSValue(v), numericParamsJson(v)), false);
+    submitJsonBoundary(resolveParams(QJSValue(v), numericParamsJson(v)), settled, target);
     return;
   }
-  submitNow(valueWrite(v), false);
-}
-
-void EditorAdjustmentValueModel::submitSettled(double v) {
-  if (paramsBuilder().isCallable()) {
-    submitJsonBoundary(resolveParams(QJSValue(v), numericParamsJson(v)), true);
-    return;
-  }
-  submitNow(valueWrite(v), true);
+  submitNow(valueWrite(v), settled, target);
 }
 
 void EditorAdjustmentValueModel::onDebounceTimeout() {
-  submitSettled(value_);
+  submitValue(value_, true);
+  writeTarget_.reset();
   emit settledCommitted();
   emit pendingSettledChanged();
 }

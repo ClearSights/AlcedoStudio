@@ -78,10 +78,19 @@ Item {
     readonly property bool dragging: railInput.dragging || valueInputArea.scrubbing
     readonly property bool editing: valueInput.activeFocus
 
+    function cancelTextEdit() {
+        if (!root.editing)
+            return
+        root._cancelEdit = true
+        valueInput.focus = false
+    }
+
     signal dragStarted()
     signal valueEdited(real value)
     signal dragFinished()
     signal valueEntered(real value)
+    signal textEditStarted()
+    signal textEditFinished()
     signal textRejected(string text)
     signal resetRequested()
 
@@ -511,8 +520,11 @@ Item {
                     root._cancelEdit = false
                     text = root.editText(root.value)
                     selectAll()
-                } else if (!root._cancelEdit) {
-                    root.commitTyped()
+                    root.textEditStarted()
+                } else {
+                    if (!root._cancelEdit)
+                        root.commitTyped()
+                    root.textEditFinished()
                 }
             }
             onAccepted: rail.forceActiveFocus(Qt.OtherFocusReason)

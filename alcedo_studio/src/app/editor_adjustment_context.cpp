@@ -238,7 +238,7 @@ auto AdjustmentFieldIsSupported(EditorNodeKind kind, std::string_view field_key)
     case EditorNodeKind::Develop:
       return IsDevelopField(field_key);
     case EditorNodeKind::ColorGrade:
-      // A Grade selection also shows the Post Processing page, which writes the DRT node.
+      // Post Processing shares DRT effects and shows the selected grade's Detail controls.
       return IsColorGradeField(field_key) || IsDrtPostField(field_key) ||
              field_key == "diffusion" || field_key == "dehaze" || field_key == "film_format";
     case EditorNodeKind::Drt:
@@ -263,7 +263,12 @@ auto FieldOwnerParameterTarget(const PipelineDocument& document, const NodeId& s
                                std::string field_key, std::string* error)
     -> std::optional<EditorParameterTarget> {
   if (!selected_node_id.Empty()) {
-    if (const auto* node = document.Graph().FindNode(selected_node_id); node != nullptr) {
+    const auto* node = document.Graph().FindNode(selected_node_id);
+    if (node == nullptr && ColorGradeDetailType(field_key) != nullptr) {
+      SetError(error, "Selected Detail owner is missing: " + std::string(selected_node_id.Value()));
+      return std::nullopt;
+    }
+    if (node != nullptr) {
       const auto kind = KindOf(*node);
       if (kind.has_value() && AdjustmentFieldIsSupported(*kind, field_key)) {
         return CompleteSelectedNodeParameterTarget(document, selected_node_id, std::move(field_key),
@@ -311,6 +316,9 @@ auto CompleteSelectedNodeParameterTarget(const PipelineDocument& document,
   if (!AdjustmentFieldIsSupported(*kind, field_key)) {
     SetError(error, "Field " + field_key + " is not owned by the selected node");
     return std::nullopt;
+  }
+  if (*kind == EditorNodeKind::ColorGrade && ColorGradeDetailType(field_key) != nullptr) {
+    return CompleteColorGradeDetailTarget(document, selected_node_id, std::move(field_key), error);
   }
 
   EditorParameterTarget target;
@@ -413,6 +421,15 @@ auto SelectedNodeProjectionTargets(const PipelineDocument& document, const NodeI
   const auto                         table = EditorPanelAdapterTable::Production();
   targets.reserve(table.Adapters().size());
   for (const auto& adapter : table.Adapters()) {
+    if (*kind == EditorNodeKind::ColorGrade && adapter.field_key == "odt") {
+      // Post Processing needs the display method to show Grain and Halation.
+      if (const auto* drt = document.Drt()) {
+        targets.push_back({.owner_kind = EditorParameterOwnerKind::DrtPost,
+                           .node_id    = drt->Id(),
+                           .field_key  = "odt"});
+      }
+      continue;
+    }
     if (!AdjustmentFieldIsSupported(*kind, adapter.field_key)) {
       continue;
     }

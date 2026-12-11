@@ -1890,6 +1890,23 @@ auto EditorParameterCatalog::Find(std::string_view field_key)
   return nullptr;
 }
 
+auto EditorParameterCatalog::FindScalarComponent(std::string_view field_key,
+                                                 std::string_view component)
+    -> const EditorParameterCatalogEntry* {
+  if (component.empty()) {
+    const auto* entry = Find(field_key);
+    return entry != nullptr && entry->kind == EditorParameterValueKind::Scalar ? entry : nullptr;
+  }
+  if (field_key != "sharpen") return nullptr;
+  static const auto radius = Scalar("sharpen", {}, EditorAdjustmentField::Sharpen, "post", "radius",
+                                    Conversion::Identity, {0.1, 64.0, 3.0, 0.1, 1});
+  static const auto threshold = Scalar("sharpen", {}, EditorAdjustmentField::Sharpen, "post",
+                                       "threshold", Conversion::Percent, kPercentRange);
+  if (component == radius.model_key) return &radius;
+  if (component == threshold.model_key) return &threshold;
+  return nullptr;
+}
+
 auto EditorParameterCatalog::ScalarUiToModel(const EditorParameterCatalogEntry& entry,
                                              double ui_value) -> double {
   switch (entry.conversion) {
@@ -2062,13 +2079,20 @@ auto EditorParameterCatalog::ToUiValue(std::string_view field_key, const json& m
     }
     return CompleteObject(*entry, *ui);
   }
-  const auto* value = FindScalarModelValue(*entry, model_json);
+  const auto scalar = ToUiScalar(*entry, model_json, error);
+  return scalar ? std::optional<json>{*scalar} : std::nullopt;
+}
+
+auto EditorParameterCatalog::ToUiScalar(const EditorParameterCatalogEntry& entry,
+                                        const json& model_json, std::string* error)
+    -> std::optional<double> {
+  const auto* value = FindScalarModelValue(entry, model_json);
   if (value == nullptr || !value->is_number() || !std::isfinite(value->get<double>())) {
-    SetError(error, std::string{entry->field} + " Model JSON has no finite " +
-                        std::string{entry->model_key} + " value");
+    SetError(error, std::string{entry.field} + " Model JSON has no finite " +
+                        std::string{entry.model_key} + " value");
     return std::nullopt;
   }
-  return json(ScalarModelToUi(*entry, value->get<double>()));
+  return ScalarModelToUi(entry, value->get<double>());
 }
 
 auto EditorParameterCatalog::UiDefault(const EditorParameterCatalogEntry& entry) -> json {

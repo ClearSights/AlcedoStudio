@@ -27,6 +27,111 @@
 namespace alcedo::ui::test {
 namespace {
 
+class DetailSubmitter : public RecordingSubmitter {
+ public:
+  alcedo::NodeId              selected{"grade.a"};
+  std::uint64_t               generation = 1;
+  std::vector<alcedo::NodeId> owners;
+
+  auto                        captureWriteTarget(const QString& field_key) const
+      -> std::optional<EditorAdjustmentWriteTarget> override {
+    if (selected.Empty()) return std::nullopt;
+    return EditorAdjustmentWriteTarget{{.owner_kind = alcedo::EditorParameterOwnerKind::ColorGrade,
+                                        .node_id    = selected,
+                                        .field_key  = field_key.toStdString()},
+                                       generation};
+  }
+
+  auto submitCapturedWrite(const EditorAdjustmentWriteTarget& target,
+                           alcedo::EditorParameterWrite write, bool settled) -> bool override {
+    if (target.session_generation != generation) return false;
+    owners.push_back(target.parameter.node_id);
+    return submitWrite(QString::fromStdString(target.parameter.field_key), std::move(write),
+                       settled);
+  }
+};
+
+TEST(EditorAdjustmentModelTest, DetailDragAndTextRetainTheirOriginalOwnerBeforeFirstInput) {
+  DetailSubmitter            sub;
+  EditorAdjustmentValueModel model;
+  model.setFieldKey("clarity");
+  model.setSubmitter(&sub);
+  model.setLockTarget(true);
+  model.beginDrag();
+  sub.selected = alcedo::NodeId{"grade.b"};
+  model.updateDrag(24.0);
+  model.finishDrag();
+  EXPECT_EQ(sub.owners,
+            (std::vector<alcedo::NodeId>{alcedo::NodeId{"grade.a"}, alcedo::NodeId{"grade.a"}}));
+  EXPECT_EQ(sub.interactiveCount(), 1);
+  EXPECT_EQ(sub.settledCount(), 1);
+
+  model.beginTextEdit();
+  sub.selected = alcedo::NodeId{"grade.c"};
+  model.editValue(-30.0);
+  model.commitImmediately();
+  model.endTextEdit();
+  ASSERT_EQ(sub.owners.size(), 4u);
+  EXPECT_EQ(sub.owners[2], alcedo::NodeId{"grade.b"});
+  EXPECT_EQ(sub.owners[3], alcedo::NodeId{"grade.b"});
+  EXPECT_EQ(sub.settledCount(), 2);
+}
+
+TEST(EditorAdjustmentModelTest, ExpiredDetailInteractionDoesNotWriteToTheNextPhoto) {
+  DetailSubmitter            sub;
+  EditorAdjustmentValueModel model;
+  model.setFieldKey("texture");
+  model.setSubmitter(&sub);
+  model.setLockTarget(true);
+  model.beginDrag();
+  ++sub.generation;
+  model.updateDrag(10.0);
+  model.finishDrag();
+  EXPECT_TRUE(sub.calls.empty());
+  model.editValue(20.0);
+  model.commitImmediately();
+  EXPECT_EQ(sub.settledCount(), 1);
+  sub.selected = {};
+  model.beginDrag();
+  model.updateDrag(30.0);
+  model.finishDrag();
+  EXPECT_EQ(sub.settledCount(), 1);
+  EXPECT_EQ(sub.interactiveCount(), 1);
+}
+
+TEST(EditorAdjustmentModelTest, SharpenComponentsLoadSilentlyAndSubmitOnlyTheirOwnField) {
+  RecordingSubmitter         sub;
+  EditorAdjustmentValueModel model;
+  model.setSubmitter(&sub);
+  model.setFieldKey("sharpen");
+  const QVariantMap settings{{"offset", 42.0}, {"radius", 6.5}, {"threshold", 0.25}};
+  const QVariantMap snapshot{{"sharpen", QVariantMap{{"sharpen", settings}}}};
+  model.setComponent("radius");
+  model.loadFromSnapshot(snapshot);
+  EXPECT_DOUBLE_EQ(model.value(), 6.5);
+  model.setComponent("threshold");
+  model.loadFromSnapshot(snapshot);
+  EXPECT_DOUBLE_EQ(model.value(), 25.0);
+  EXPECT_TRUE(sub.calls.empty());
+
+  model.editValue(50.0);
+  model.commitImmediately();
+  ASSERT_NE(sub.lastSettledWrite(), nullptr);
+  const auto threshold = std::get<alcedo::SharpenUpdate>(*sub.lastSettledWrite());
+  EXPECT_FALSE(threshold.amount);
+  EXPECT_FALSE(threshold.radius);
+  EXPECT_EQ(threshold.threshold, 0.5f);
+
+  model.setComponent("radius");
+  model.loadFromSnapshot(snapshot);
+  model.reset();
+  const auto radius = std::get<alcedo::SharpenUpdate>(*sub.lastSettledWrite());
+  EXPECT_FALSE(radius.amount);
+  EXPECT_EQ(radius.radius, 3.0f);
+  EXPECT_FALSE(radius.threshold);
+  EXPECT_EQ(sub.settledCount(), 2);
+}
+
 auto makeValueModel(RecordingSubmitter& sub) -> std::unique_ptr<EditorAdjustmentValueModel> {
   auto m = std::make_unique<EditorAdjustmentValueModel>();
   m->setSubmitter(&sub);

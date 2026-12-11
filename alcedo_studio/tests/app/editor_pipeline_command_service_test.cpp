@@ -79,6 +79,10 @@ TEST(EditorPipelineCommandServiceTest, InvalidSharpenPatchPreservesAllThreeField
   nlohmann::json current;
   ASSERT_TRUE(ReadEditorParameterJson(document, target, &current, &error)) << error;
   EXPECT_EQ(current, (nlohmann::json{{"amount", 0.0}, {"radius", 5.0}, {"threshold", 0.25}}));
+  const auto     reopened = PipelineDocument::FromJson(document.ToJson());
+  nlohmann::json restored;
+  ASSERT_TRUE(ReadEditorParameterJson(reopened, target, &restored, &error)) << error;
+  EXPECT_EQ(restored, current);
 }
 
 TEST(EditorPipelineCommandServiceTest, GradeDetailWritesDoNotChangeDisplayValuesAndRejectWrongIds) {

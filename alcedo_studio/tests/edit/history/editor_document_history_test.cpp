@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "app/editor_history_types.hpp"
+#include "app/editor_panel_projection.hpp"
 #include "app/editor_pipeline_command_service.hpp"
 #include "app/pipeline_document_history.hpp"
 #include "app/pipeline_service.hpp"
@@ -212,6 +213,65 @@ TEST_F(EditorDocumentHistoryTest, UnknownFieldRejectedLeavesDocumentHashAndHisto
   EXPECT_EQ(error, "Unknown editor adjustment field: not_a_supported_adjustment");
   EXPECT_EQ(alcedo::CanonicalPipelineDocumentJson(Working()->Document()), before_hash);
   EXPECT_FALSE(Head().has_value());
+}
+
+TEST_F(EditorDocumentHistoryTest, SharpenAmountResetKeepsRadiusAndThreshold) {
+  std::string error;
+  const auto  handle = history_.Acquire(42, &error);
+  ASSERT_TRUE(handle.valid) << error;
+  const auto commit = [&](const char* params) {
+    auto edit = WithColorGradeTarget({"sharpen", params, true});
+    ASSERT_TRUE(history_.CaptureAdjustmentBeforePreview(handle, edit, &error)) << error;
+    ASSERT_TRUE(history_.CommitAdjustment(handle, edit, &error)) << error;
+  };
+  const auto expect_sharpen = [&](float amount) {
+    nlohmann::json value;
+    ASSERT_TRUE(ReadEditorParameterJson(Working()->Document(), ColorGradeFieldTarget("sharpen"),
+                                        &value, &error))
+        << error;
+    EXPECT_EQ(value, (nlohmann::json{{"amount", amount}, {"radius", 5.5}, {"threshold", 0.25}}));
+  };
+  commit(R"({"amount":40.0})");
+  commit(R"({"radius":5.5})");
+  commit(R"({"threshold":0.25})");
+  expect_sharpen(40.0f);
+  const auto count = Graph()->CommitCount();
+  commit(R"({"amount":0.0})");
+  EXPECT_EQ(Graph()->CommitCount(), count + 1);
+  expect_sharpen(0.0f);
+  ASSERT_TRUE(history_.Undo(handle, &error)) << error;
+  expect_sharpen(40.0f);
+  ASSERT_TRUE(history_.Redo(handle, &error)) << error;
+  expect_sharpen(0.0f);
+  ReleaseIntoLease(handle);
+  const auto reopened = history_.Acquire(42, &error);
+  ASSERT_TRUE(reopened.valid) << error;
+  expect_sharpen(0.0f);
+}
+
+TEST_F(EditorDocumentHistoryTest, DetailRejectsDifferentOwnerAndKeepsSelectedProjection) {
+  const NodeId other{"grade.other"};
+  AddColorGradeToRoot(other);
+  std::string error;
+  const auto  handle = history_.Acquire(42, &error);
+  ASSERT_TRUE(handle.valid) << error;
+  auto global = WithDrtPostTarget({"clarity", R"({"clarity":20.0})", false});
+  ASSERT_TRUE(history_.CaptureAdjustmentBeforePreview(handle, global, &error)) << error;
+  ASSERT_TRUE(history_.SetPanelProjectionNode(handle, other, 1, &error)) << error;
+  auto wrong = WithColorGradeTarget({"clarity", R"({"clarity":-40.0})", true}, "grade.other");
+  EXPECT_FALSE(history_.CaptureAdjustmentBeforePreview(handle, wrong, &error));
+  EXPECT_FALSE(history_.CommitAdjustment(handle, wrong, &error));
+  global.settled = true;
+  ASSERT_TRUE(history_.CaptureAdjustmentBeforePreview(handle, global, &error)) << error;
+  ASSERT_TRUE(history_.CommitAdjustment(handle, global, &error)) << error;
+  EXPECT_FLOAT_EQ(DocumentClarity(Working()->Document()), 20.0f);
+  EditorPanelProjection projection;
+  ASSERT_TRUE(history_.ReadPanelProjection(handle, &projection, &error)) << error;
+  const auto clarity =
+      std::ranges::find(projection.fields, "clarity", &EditorPanelFieldPresentation::field_key);
+  ASSERT_NE(clarity, projection.fields.end());
+  EXPECT_EQ(clarity->source.node_id, other);
+  EXPECT_FLOAT_EQ(std::get<EditorPanelScalarValue>(clarity->value).value, 0.0f);
 }
 
 TEST_F(EditorDocumentHistoryTest, UndoSettledExposureRestoresDocumentValue) {

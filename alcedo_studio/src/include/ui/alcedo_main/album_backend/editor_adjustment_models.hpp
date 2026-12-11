@@ -86,9 +86,11 @@ class EditorAdjustmentModelBase : public QObject {
   /// (`canEdit()` false). `settled=false` continues the sequence;
   /// `settled=true` seals it with Release. True means accepted for processing,
   /// not live-applied or history-committed.
-  auto submitNow(alcedo::EditorParameterWrite write, bool settled) -> bool;
+  auto         submitNow(alcedo::EditorParameterWrite write, bool settled,
+                         const EditorAdjustmentWriteTarget* target = nullptr) -> bool;
   /// Parse QML-collected field JSON once, then enqueue the typed write.
-  auto submitJsonBoundary(const QString& paramsJson, bool settled) -> bool;
+  auto         submitJsonBoundary(const QString& paramsJson, bool settled,
+                                  const EditorAdjustmentWriteTarget* target = nullptr) -> bool;
   /// Called once after the submitter accepted a settled write of a user edit (submitNow never
   /// runs for programmatic loads). The default does nothing. A model whose user edit also
   /// changes state outside the pipeline document (for example, a library preference) overrides
@@ -119,6 +121,8 @@ class EditorAdjustmentModelBase : public QObject {
 class EditorAdjustmentValueModel : public EditorAdjustmentModelBase {
   Q_OBJECT
   Q_PROPERTY(double value READ value WRITE setValue NOTIFY valueChanged)
+  Q_PROPERTY(QString component READ component WRITE setComponent NOTIFY componentChanged)
+  Q_PROPERTY(bool lockTarget READ lockTarget WRITE setLockTarget NOTIFY lockTargetChanged)
   Q_PROPERTY(double defaultValue READ defaultValue WRITE setDefaultValue NOTIFY
                  defaultValueChanged)
   Q_PROPERTY(double minimum READ minimum WRITE setMinimum NOTIFY minimumChanged)
@@ -140,6 +144,14 @@ class EditorAdjustmentValueModel : public EditorAdjustmentModelBase {
   explicit EditorAdjustmentValueModel(QObject* parent = nullptr);
 
   [[nodiscard]] double value() const { return value_; }
+  [[nodiscard]] auto             component() const -> QString { return component_; }
+  void                           setComponent(const QString& component);
+  [[nodiscard]] auto             lockTarget() const -> bool { return lockTarget_; }
+  void                           setLockTarget(bool lock);
+  Q_INVOKABLE void               beginTextEdit();
+  Q_INVOKABLE void               endTextEdit();
+  /// The owning session has changed and any buffered input belongs to the previous photo.
+  Q_INVOKABLE void               discardPendingInput();
   /// Plain setter (programmatic load): clamps to [minimum, maximum], sets the
   /// value, and clears any invalid state. Does NOT submit a patch.
   void setValue(double v);
@@ -199,6 +211,8 @@ class EditorAdjustmentValueModel : public EditorAdjustmentModelBase {
   void minimumChanged();
   void maximumChanged();
   void railRangeChanged();
+  void componentChanged();
+  void lockTargetChanged();
   void stepChanged();
   void precisionChanged();
   void suffixChanged();
@@ -224,11 +238,17 @@ class EditorAdjustmentValueModel : public EditorAdjustmentModelBase {
   auto applyValue(double v) -> bool;
   auto storeValue(double v) -> bool;
   // Re-clamp the value after a bound change, once minimum <= maximum.
-  void applyCompleteRange();
-  void submitInteractive(double v);
-  void submitSettled(double v);
+  void               applyCompleteRange();
   void onDebounceTimeout();
+  void               submitValue(double value, bool settled);
+  [[nodiscard]] auto captureTarget() const -> std::optional<EditorAdjustmentWriteTarget>;
+  auto               startWriteSequence(bool use_text_target) -> bool;
 
+  QString            component_;
+  bool               lockTarget_     = false;
+  bool               textEditActive_ = false;
+  std::optional<EditorAdjustmentWriteTarget> textTarget_;
+  std::optional<EditorAdjustmentWriteTarget> writeTarget_;
   QTimer* debounceTimer_ = nullptr;
   int debounceIntervalMs_ = 180;
   double value_ = 0.0;
