@@ -24,6 +24,7 @@
 #include "edit/runtime/frame_scene_binding.hpp"
 #include "edit/runtime/neighbor_executor.hpp"
 #include "edit/runtime/parameter_binding.hpp"
+#include "gpu/transient_allocation_policy.hpp"
 
 namespace alcedo {
 
@@ -101,12 +102,16 @@ class DrtPostExecutor {
     const auto width  = Ops::BindingWidth(device, scene);
     const auto height = Ops::BindingHeight(device, scene);
 
-    std::vector<GradeNeighborParams>   compiled_order;
-    std::vector<NeighborWork>          works;
-    compiled_order.reserve(plan.drt.post_adjustments.size());
-    works.reserve(plan.drt.post_adjustments.size());
+    struct PostWork {
+      NeighborWork                    command;
+      const BoundGradePostAdjustment* local = nullptr;
+    };
+    std::vector<PostWork> works;
+    const auto post_count = plan.drt.post_adjustments.size() + plan.grade_post_adjustments.size();
+    works.reserve(post_count);
     std::vector<std::uint32_t> command_offsets;
-    command_offsets.reserve(plan.drt.post_adjustments.size());
+    command_offsets.reserve(post_count);
+    auto                         next_local = plan.grade_post_adjustments.begin();
     // The grain plan of the Film Grain write (Ops::DispatchFilmGrain).
     std::optional<FilmGrainPlan> film_grain;
     // The Film Grain strength of the negative of the film print; 0 with no enabled Film Grain.
@@ -128,30 +133,33 @@ class DrtPostExecutor {
       }
       const ParameterSlotKey key{drt->Id(), compiled.instance_id};
       Ops::RefreshNeighborhoodAdjustment(device, *model, key, *behavior);
-      auto neighbor = MakeGradeNeighborParams(*model, *behavior, plan.geometry);
-      compiled_order.push_back(neighbor);
-      if (!DrtPostNeighborhoodRuns(method, neighbor)) {
-        // Decision U4: the film print reads the stored value of Film Grain for its negative.
-        if (method == DrtMethod::FilmPrint && neighbor.enabled != 0U &&
-            *behavior == AdjustmentBehavior::FilmGrain) {
-          film_print_grain = DrtFilmGrainStrength(*model);
+      const auto neighbor = MakeGradeNeighborParams(*model, *behavior, plan.geometry);
+      if (DrtPostNeighborhoodRuns(method, neighbor)) {
+        if (*behavior == AdjustmentBehavior::FilmGrain) {
+          film_grain = MakeDrtPostFilmGrainPlan(*drt, *model, plan.geometry);
         }
-        continue;
+        const auto offset =
+            workspace.Parameters().Contains(key) ? workspace.Parameters().Binding(key).offset : 0;
+        command_offsets.push_back(offset);
+        works.push_back({{neighbor, drt->Id(), offset, static_cast<std::uint32_t>(works.size())}});
+      } else if (method == DrtMethod::FilmPrint && neighbor.enabled != 0U &&
+                 *behavior == AdjustmentBehavior::FilmGrain) {
+        film_print_grain = DrtFilmGrainStrength(*model);
       }
-      if (*behavior == AdjustmentBehavior::FilmGrain) {
-        film_grain = MakeDrtPostFilmGrainPlan(*drt, *model, plan.geometry);
+      // A neutral whole-image value still marks the insertion position for grade edits.
+      while (next_local != plan.grade_post_adjustments.end() &&
+             next_local->params.behavior == neighbor.behavior) {
+        command_offsets.push_back(0);
+        works.push_back(
+            {{next_local->params, next_local->owner, 0, static_cast<std::uint32_t>(works.size())},
+             &*next_local});
+        ++next_local;
       }
-      NeighborWork work;
-      work.params        = neighbor;
-      work.owner         = drt->Id();
-      work.fused_offset  = workspace.Parameters().Contains(key)
-                                ? workspace.Parameters().Binding(key).offset
-                                : 0;
-      work.command_index = static_cast<std::uint32_t>(works.size());
-      command_offsets.push_back(work.fused_offset);
-      works.push_back(std::move(work));
     }
 
+    if (next_local != plan.grade_post_adjustments.end()) {
+      throw std::runtime_error(std::string{Ops::kErrorPrefix} + ": invalid grade post order");
+    }
     const bool film_print = method == DrtMethod::FilmPrint;
     if (!film_print) {
       Ops::BindDisplayParams(device, plan, *drt);
@@ -159,12 +167,13 @@ class DrtPostExecutor {
     workspace.Parameters().UploadDirty(device.CommandContext());
     Ops::PrepareNeighborCommands(device, drt->Id(), command_offsets);
 
-    const auto             schedule = MakeDrtPostSchedule(compiled_order, method);
     DrtPostExecutionResult result;
     result.output                  = display_output;
     result.display_post            = display_output;
-    result.post_neighborhood_count = static_cast<std::uint32_t>(schedule.enabled.size());
-    result.trace                   = MakeDrtPostDecisionTrace(schedule);
+    result.post_neighborhood_count = static_cast<std::uint32_t>(works.size());
+    result.trace                   = {works.empty(), works.size(), true};
+    const bool exact_release =
+        workspace.TransientBuffers().allocation_policy() == TransientAllocationPolicy::ExactRelease;
 
     const auto free_member =
         scene.IsWorkImage() ? PeerOf(scene.member) : SceneWorkMember::Member0;
@@ -192,7 +201,8 @@ class DrtPostExecutor {
           Ops::DispatchDisplayTransform(device, current, dest, drt->Id(), width, height);
         }
       } else {
-        const auto& work = works[index - 1];
+        const auto& post     = works[index - 1];
+        const auto& work     = post.command;
         const auto  behavior = static_cast<AdjustmentBehavior>(work.params.behavior);
         if (behavior == AdjustmentBehavior::Texture) {
           Ops::DispatchTexture(device, current, dest, work.params.amount, plan, *drt);
@@ -202,8 +212,13 @@ class DrtPostExecutor {
                                  plan.geometry, width, height);
         } else {
           const auto lut = Ops::NeighborLut(device);
-          NeighborExecutor<Ops>::Execute(device, current, dest, current, lut, work, 1.0f, nullptr,
+          const auto* mask = post.local && post.local->mask ? &*post.local->mask : nullptr;
+          const float mix  = post.local ? post.local->mix : 1.0f;
+          NeighborExecutor<Ops>::Execute(device, current, dest, current, lut, work, mix, mask,
                                          width, height);
+          if (exact_release && mask && post.local->last_mask_reader) {
+            workspace.ReleaseConsumedImage(*mask);
+          }
         }
       }
       current = dest;

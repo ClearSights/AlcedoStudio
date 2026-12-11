@@ -221,9 +221,9 @@ TEST_F(VulkanMaskHarnessTest, OnlyRangedMasksReadTheGradeInput) {
   mask_range_test::CheckOnlyRangedMasksReadTheGradeInput(h);
 }
 
-TEST_F(VulkanMaskHarnessTest, DefaultSaturationThresholdKeepsTheFixedChromaGate) {
+TEST_F(VulkanMaskHarnessTest, DefaultSaturationThresholdPreservesChromaRamp) {
   auto h = MaskRangeHarness();
-  mask_range_test::CheckDefaultMinChromaKeepsTheFixedChromaGate(h);
+  mask_range_test::CheckDefaultThresholdPreservesChromaRamp(h);
 }
 
 TEST_F(VulkanMaskHarnessTest, RaisedSaturationThresholdDropsLowChromaPixels) {

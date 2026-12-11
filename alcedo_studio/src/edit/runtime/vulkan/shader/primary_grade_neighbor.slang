@@ -253,7 +253,13 @@ void primary_grade_neighbor_apply_v_scene_rgba32f(uint3 id: SV_DispatchThreadID,
       mix *= mask_image[id.xy];
     }
     mix      = clamp(mix, 0.0f, 1.0f);
-    adjusted = float4(original.xyz + (adjusted.xyz - original.xyz) * mix, original.w);
+    if (mix == 0.0f) {
+      adjusted = original;
+    } else if (mix < 1.0f) {
+      adjusted = float4(original.xyz + (adjusted.xyz - original.xyz) * mix, original.w);
+    } else {
+      adjusted.w = original.w;
+    }
   }
   if (push.destination != 0u) {
     Float4At(push.destination)[id.y * push.width + id.x] = adjusted;

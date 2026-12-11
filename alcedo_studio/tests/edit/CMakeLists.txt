@@ -346,6 +346,7 @@ if(ALCEDO_VULKAN_ENABLED)
   add_executable(VulkanDrtTest
     ${ALCEDO_TEST_ROOT}/edit/runtime/vulkan_diffusion_filter_test.cpp
     ${ALCEDO_TEST_ROOT}/edit/runtime/vulkan_drt_test.cpp
+    ${ALCEDO_TEST_ROOT}/edit/runtime/vulkan_grade_post_test.cpp
     ${ALCEDO_TEST_ROOT}/edit/runtime/vulkan_texture_test.cpp)
   target_include_directories(VulkanDrtTest PUBLIC ${ALCEDO_INCLUDE_DIR} ${ALCEDO_TEST_DIR})
   target_link_libraries(VulkanDrtTest PRIVATE

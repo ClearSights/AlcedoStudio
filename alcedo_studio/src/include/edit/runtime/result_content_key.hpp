@@ -166,6 +166,9 @@ struct FrameResultContentKeys {
                                            const std::map<NodeId, std::uint64_t>& lut_identities)
     -> ContentKey;
 
+/// Content of the frame's active grade post commands. An empty sequence has no display key.
+[[nodiscard]] auto HashGradePostAdjustments(const ExecutionPlan& plan) -> ContentKey;
+
 /**
  * @brief Build layer keys for the current document, prepared source, and bound geometry.
  *

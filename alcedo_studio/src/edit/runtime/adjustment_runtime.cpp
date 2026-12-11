@@ -349,13 +349,26 @@ auto MakeGradeNeighborParams(const IOperatorModel& model, AdjustmentBehavior beh
   return result;
 }
 
-auto NeighborhoodVerticalRadius(const GradeNeighborParams& params) -> std::uint32_t {
-  const auto behavior = static_cast<AdjustmentBehavior>(params.behavior);
-  if (behavior == AdjustmentBehavior::Halation) {
-    return std::clamp(static_cast<std::uint32_t>(std::ceil(params.sigma_y * 3.0f)), 1U,
-                      kGradeNeighborMaxTapCount - 1U);
+namespace {
+
+/// Keep the host tap distance equal to the Vulkan halation kernel's capped support.
+auto NeighborhoodRadius(const GradeNeighborParams& params, float sigma) -> std::uint32_t {
+  if (static_cast<AdjustmentBehavior>(params.behavior) != AdjustmentBehavior::Halation) {
+    return params.radius;
   }
-  return params.radius;
+  return sigma > 0.0f ? std::clamp(static_cast<std::uint32_t>(std::ceil(sigma * 3.0f)), 1U,
+                                   kGradeNeighborMaxTapCount - 1U)
+                      : 0U;
+}
+
+}  // namespace
+
+auto NeighborhoodHorizontalRadius(const GradeNeighborParams& params) -> std::uint32_t {
+  return NeighborhoodRadius(params, params.sigma_x);
+}
+
+auto NeighborhoodVerticalRadius(const GradeNeighborParams& params) -> std::uint32_t {
+  return NeighborhoodRadius(params, params.sigma_y);
 }
 
 }  // namespace alcedo

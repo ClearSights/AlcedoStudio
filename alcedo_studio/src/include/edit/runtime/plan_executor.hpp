@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <exception>
 #include <span>
@@ -237,6 +238,13 @@ class PlanExecutor {
         if (display_valid) {
           drt_pass.SetState(diag::PreviewExecutionState::Skipped);
           ++stats.drt_skip;
+          if (exact_release) {
+            for (const auto& post : plan.grade_post_adjustments) {
+              if (post.last_mask_reader && post.mask) {
+                workspace.ReleaseConsumedImage(*post.mask);
+              }
+            }
+          }
         } else {
           GpuWorkSample<Device> gpu(device);
           PassEncoder<Backend, GpuPassKind::Drt>::Encode(device, plan, input, document,
@@ -442,7 +450,13 @@ class PlanExecutor {
               workspace.ReleaseConsumedImage(source.effective_output);
             }
           }
-          workspace.ReleaseConsumedImage(compiled_grade.mask_output);
+          const bool has_post_reader = std::ranges::any_of(
+              plan.grade_post_adjustments, [&](const BoundGradePostAdjustment& post) {
+                return post.mask == compiled_grade.mask_output;
+              });
+          if (!has_post_reader) {
+            workspace.ReleaseConsumedImage(compiled_grade.mask_output);
+          }
         }
         if (scene.IsWorkImage() && !released_key_stage) {
           workspace.ReleaseConsumedImage(plan.develop_output);

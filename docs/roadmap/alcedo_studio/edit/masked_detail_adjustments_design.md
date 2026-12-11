@@ -1,7 +1,7 @@
 # Masked Detail adjustments
 
 - Date 2026-12-10
-- Status MD1 complete. MD2–MD6 planned.
+- Status MD1 and MD2 complete. MD3–MD6 planned.
 - Source audit `dev` at `01c109d361c43272fbeb92a46f934b6b3e81d4c8`
 
 ## Product decisions
@@ -220,7 +220,7 @@ editor users until all four effects render and replay.
 | Phase | Result | Main modules | Dependency | Expected diff | Status |
 | --- | --- | --- | --- | ---: | --- |
 | MD1 | Grade ownership, parameter edits, history, and transfer | Graph, history, app | Audited source | 750–1,500 lines | Complete |
-| MD2 | Mask lifetime, post scheduling, geometry, masked Clarity and Sharpen | Compiler, workspace, geometry, Vulkan | MD1 | 950–1,750 lines | Planned |
+| MD2 | Mask lifetime, post scheduling, geometry, masked Clarity and Sharpen | Compiler, workspace, geometry, Vulkan | MD1 | 950–1,750 lines | Complete |
 | MD3 | Masked Texture and encoding checks | Vulkan Texture, DRT executor | MD2 | 400–850 lines | Planned |
 | MD4 | Masked Dehaze with shared analysis | Scene executor, Dehaze, result keys | MD2 | 650–1,250 lines | Planned |
 | MD5 | Downstream canvas and export qualification | Diffusion, Film Print, export, cache | MD3, MD4 | 500–1,300 lines | Planned |
@@ -313,6 +313,52 @@ missing mask for an active pass. Verify that recording fails before publication.
 
 **Completion.** Record zero, fractional, and full coverage checks. Record last-reader
 release and viewport comparison evidence.
+
+#### MD2 completion record (2026-12-11)
+
+**Status.** Complete on `design/masked-detail-adjustments` after `6a15234f7`.
+The bound frame plan holds GPU parameters, grade IDs, and optional union inputs.
+The DRT inserts grade Clarity and Sharpen after their whole-image operation slots.
+The slots retain the stored DRT order, and their grade edits follow backbone order.
+An inactive grade Detail sequence keeps the existing cache identity and viewport behavior.
+
+**Success.** `GraphCompiler::BindFrameGeometry` → bound Clarity and Sharpen commands →
+padded scene grid and grade mask unions → `DrtPostExecutor` → `NeighborExecutor` →
+Vulkan vertical apply with grade Mix and R8 coverage → visible output. The exact path
+releases each retained union after its last apply records. A display cache hit releases
+its unused exact-render union leases. The normal preview cache still owns its published
+mask results. Detail parameter changes invalidate only the display result.
+
+**Failure.** A missing mask in an enabled command fails during vertical apply.
+`PlanExecutor` cancels the recording and leaves the display result unpublished.
+
+**Verification.** Windows Debug with Vulkan on an RTX 3080 passed all 200 available cases in
+72.88 seconds, including all seven new `VulkanGradePostTest` cases. The cases check R8
+coverage endpoints and feathering, per-grade Sharpen settings, both overlap orders,
+exact-render mask release, missing-mask failure, viewport edge parity, and display-only
+invalidation. The installed Vulkan runtime did not have the Khronos validation layer.
+The build repaired a stale call to the renamed chroma-ramp test helper in `VulkanMaskTest`.
+GitHub showed read access to the upstream repository. Its contribution rules reserve
+test issue filings for maintainers. The focused rerun also corrected the cache fixture
+to compare disabled Detail against the same disabled scene-grade mask.
+The initial broad selection passed 200 of 201 cases. The full-resolution export submission
+budget case stopped before rendering because its local `DSC_2230.NEF` fixture was unavailable.
+The rerun excluded that case alone.
+
+```powershell
+$env:VCToolsVersion = '14.44.35207'
+$vcpkgDebugBin = 'C:/Users/Haidong/Data/Photography/AlcedoStudio/vcpkg/installed/x64-windows/debug/bin'
+$env:PATH = "$vcpkgDebugBin;$env:CUDA_PATH\bin;$env:PATH"
+cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target VulkanDrtTest VulkanNeighborhoodTest VulkanMaskTest VulkanExportTest GpuDagGeometryTest GpuDagRawInputTest
+$md2Tests = '^(VulkanDrtTest|VulkanNeighborhoodTest|VulkanMaskTest|GpuDagGeometryTest)\.|^GpuDagRawInputTest\.(GpuDagResultContentKey|DrtPost|GpuDagGraphCompiler)|^VulkanExportTest\.VulkanExportTest\.(DehazeMatchesIndependent|TextureChangesNative|FullResolutionExportStaysInTheSubmissionBudget)'
+$missingRaw = '\.FullResolutionExportStaysInTheSubmissionBudget$'
+ctest --test-dir build/debug -N -R $md2Tests -E $missingRaw
+ctest --test-dir build/debug -j 1 --output-on-failure --no-tests=error -R '^VulkanDrtTest\.VulkanGradePostTest\.'
+ctest --test-dir build/debug -j 1 --output-on-failure --no-tests=error -R $md2Tests -E $missingRaw
+```
+
+**Scope.** The new GPU tests live in a dedicated source file under `VulkanDrtTest` and
+use the existing Vulkan fixture and readback helpers. Live UI tests were skipped.
 
 ### MD3 — Masked Texture
 

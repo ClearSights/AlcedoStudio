@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -21,8 +23,10 @@
 #include "edit/mask/mask_model.hpp"
 #include "edit/operators/models/builtin_type_ids.hpp"
 #include "edit/operators/models/operator_type_id.hpp"
+#include "edit/runtime/adjustment_runtime.hpp"
 #include "edit/runtime/dehaze_analysis_plan.hpp"
 #include "edit/runtime/develop_demosaic.hpp"
+#include "edit/runtime/drt_post_schedule.hpp"
 #include "edit/runtime/local_tone_mapping.hpp"
 
 namespace alcedo {
@@ -538,6 +542,82 @@ auto GraphCompiler::CompileStatic(const PipelineDocument&     document,
   return plan;
 }
 
+namespace {
+
+/// Bind the GPU arguments and mask-union inputs of the active grade post operations.
+void BindGradePostAdjustments(ExecutionPlan& plan, const PipelineDocument& document) {
+  plan.grade_post_adjustments.clear();
+  for (const auto& post : plan.drt.post_adjustments) {
+    if (post.type != type_ids::Clarity() && post.type != type_ids::Sharpen()) {
+      continue;
+    }
+    const auto behavior = ResolveAdjustmentBehavior(post.type);
+    for (const auto& compiled : plan.grade_nodes) {
+      const auto* grade =
+          dynamic_cast<const ColorGradeNodeModel*>(document.Graph().FindNode(compiled.node_id));
+      if (grade == nullptr) {
+        throw std::runtime_error("GraphCompiler: missing grade for post adjustment");
+      }
+      const auto* model = grade->FindAdjustmentByType(post.type);
+      if (model == nullptr || grade->Mix() == 0.0f) {
+        continue;
+      }
+      if (compiled.mask_stack && std::none_of(grade->Masks().begin(), grade->Masks().end(),
+                                              [](const MaskModel& mask) { return mask.enabled; })) {
+        continue;
+      }
+      auto params = MakeGradeNeighborParams(*model, behavior, plan.geometry);
+      if (params.enabled != 0U) {
+        plan.grade_post_adjustments.push_back(
+            {.owner  = grade->Id(),
+             .params = params,
+             .mask   = compiled.mask_stack ? std::optional{compiled.mask_output} : std::nullopt,
+             .mix    = grade->Mix()});
+      }
+    }
+  }
+  std::set<GraphValueId> masks;
+  for (auto it = plan.grade_post_adjustments.rbegin(); it != plan.grade_post_adjustments.rend();
+       ++it) {
+    it->last_mask_reader = it->mask && masks.insert(*it->mask).second;
+  }
+}
+
+/// Sum the actual support along the sequential post path. Texture has its own geometry support.
+auto GradePostViewportPadding(const ExecutionPlan& plan, const DrtNodeModel& drt) -> Extent2D {
+  std::uint64_t x   = 0;
+  std::uint64_t y   = 0;
+  const auto    add = [&](const GradeNeighborParams& params) {
+    x += NeighborhoodHorizontalRadius(params);
+    y += NeighborhoodVerticalRadius(params);
+  };
+  for (const auto& local : plan.grade_post_adjustments) {
+    add(local.params);
+  }
+  const auto method = drt.Params().Method();
+  for (const auto& post : plan.drt.post_adjustments) {
+    const auto behavior = ResolveAdjustmentBehavior(post.type);
+    if (behavior == AdjustmentBehavior::FilmGrain || behavior == AdjustmentBehavior::Texture) {
+      continue;
+    }
+    const auto* model = drt.FindAdjustment(post.instance_id);
+    if (model == nullptr) {
+      throw std::runtime_error("GraphCompiler: missing global post adjustment");
+    }
+    const auto params = MakeGradeNeighborParams(*model, behavior, plan.geometry);
+    if (DrtPostNeighborhoodRuns(method, params)) {
+      add(params);
+    }
+  }
+  constexpr auto limit = std::numeric_limits<std::uint32_t>::max();
+  if (x > limit || y > limit) {
+    throw std::runtime_error("GraphCompiler: post viewport support is out of range");
+  }
+  return {static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y)};
+}
+
+}  // namespace
+
 void GraphCompiler::BindFrameGeometry(ExecutionPlan& plan, const PipelineDocument& document,
                                       const RenderRequest& request) {
   const auto geom_source =
@@ -553,13 +633,22 @@ void GraphCompiler::BindFrameGeometry(ExecutionPlan& plan, const PipelineDocumen
   const auto params = request.final_frame_geometry
                           ? *request.final_frame_geometry
                           : ImageParamsForRequest(document, request.document_geometry);
-  const bool pad_for_texture = document.Drt()->TextureAmount() != 0.0f;
-  plan.geometry = request.document_geometry == DocumentGeometryUse::GeometryEditingSource
-                      ? ResolveGeometryEditingView(geom_source, params, request.view,
-                                                   request.resolution, request.footprint,
-                                                   pad_for_texture)
-                      : ResolveRenderGeometry(geom_source, params, request.view, request.resolution,
-                                              request.footprint, pad_for_texture);
+  const auto& drt             = *document.Drt();
+  const bool  pad_for_texture = drt.TextureAmount() != 0.0f;
+  const auto  resolve         = [&](Extent2D post_padding) {
+    if (request.document_geometry == DocumentGeometryUse::GeometryEditingSource) {
+      return ResolveGeometryEditingView(geom_source, params, request.view, request.resolution,
+                                        request.footprint, pad_for_texture, post_padding);
+    }
+    return ResolveRenderGeometry(geom_source, params, request.view, request.resolution,
+                                 request.footprint, pad_for_texture, post_padding);
+  };
+  plan.geometry = resolve({});
+  BindGradePostAdjustments(plan, document);
+  if (!plan.grade_post_adjustments.empty() &&
+      !request.view.visible_rect_in_edit_space.IsFullFrame()) {
+    plan.geometry = resolve(GradePostViewportPadding(plan, drt));
+  }
   plan.encode_geometry_resample = !IsIdentityResample(plan.geometry);
   BindDehaze(plan, document, document.Drt()->Params().DehazeStrength());
 }

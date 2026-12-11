@@ -379,6 +379,13 @@ void RuntimeInvalidationState::CollectAndPropagate(const ExecutionPlan&       pl
   CollectDevelopChanges(plan, document, origins);
   CollectGradeChanges(plan, document, lut_resources, seen_adjustments, origins);
   CollectDrtChanges(plan, document, seen_adjustments, origins);
+  // Mask changes already reach display through the owning grade's scene dependencies.
+  // Grade Detail amount changes affect only the display output.
+  const auto grade_post = HashGradePostAdjustments(plan);
+  if (last_grade_post_ != grade_post) {
+    origins.push_back(plan.display_output);
+    last_grade_post_ = grade_post;
+  }
   const float dehaze_strength = plan.dehaze ? plan.dehaze->strength : 0.0F;
   if (dehaze_strength != last_dehaze_strength_) {
     origins.push_back(DiffusionScatterId(plan.drt.node_id));
@@ -434,6 +441,7 @@ void RuntimeInvalidationState::ClearLastSeenRevisions() {
   last_diffusion_revision_     = kNoParameterRevision;
   last_film_exposure_revision_ = kNoParameterRevision;
   last_film_halation_revision_ = kNoParameterRevision;
+  last_grade_post_             = {};
   last_dehaze_strength_        = 0.0F;
   dehaze_analysis_identity_    = 0;
 }

@@ -712,6 +712,25 @@ auto HashDehazeAnalysisInput(const ExecutionPlan& plan, const PreparedRawInput& 
   return hash.Key();
 }
 
+auto HashGradePostAdjustments(const ExecutionPlan& plan) -> ContentKey {
+  if (plan.grade_post_adjustments.empty()) {
+    return {};
+  }
+  ContentHash hash;
+  hash.MixText("grade-post-adjustments");
+  for (const auto& post : plan.grade_post_adjustments) {
+    hash.MixText(post.owner.Value());
+    hash.MixU32(post.params.behavior);
+    hash.MixF32(post.params.amount);
+    hash.MixF32(post.params.threshold);
+    hash.MixF32(post.params.sigma_x);
+    hash.MixU32(post.params.radius);
+    hash.MixF32(post.mix);
+    hash.MixBool(post.mask.has_value());
+  }
+  return hash.Key();
+}
+
 auto BuildFrameResultContentKeys(const ExecutionPlan& plan, const PreparedRawInput& input,
                                  const PipelineDocument& document) -> FrameResultContentKeys {
   FrameResultContentKeys keys;
@@ -745,6 +764,10 @@ auto BuildFrameResultContentKeys(const ExecutionPlan& plan, const PreparedRawInp
   }
   if (plan.geometry.visible_render_rect.has_value()) {
     MixRect(drt, *plan.geometry.visible_render_rect);
+  }
+  // The scene key already covers each union and the grade input used by its range masks.
+  if (const auto post = HashGradePostAdjustments(plan); !post.Empty()) {
+    drt.MixKey(post);
   }
   drt.MixU32(kDrtImplementationVersion);
   keys.drt_display = drt.Key();

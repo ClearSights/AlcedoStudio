@@ -22,6 +22,8 @@ namespace alcedo {
  * @param resolution Render scale, max edge, and filter quality.
  * @param footprint Source-pixel neighborhood. @p requires_full_reference forces full decoded
  *        and reference required rects (LLF).
+ * @param post_padding Additional render pixels on each side of a partial view. The renderer
+ *        derives this support from its ordered neighborhood operations.
  * @param pad_for_texture Include the Texture filter's support outside a zoomed viewport.
  *
  * @throws std::runtime_error for invalid inputs, an impossible constrained frame, or a singular
@@ -32,17 +34,15 @@ namespace alcedo {
                                          const ImageGeometryParams& image, const ViewRequest& view,
                                          const ResolutionRequest& resolution,
                                          const SamplingFootprint& footprint,
-                                         bool pad_for_texture = false) -> ResolvedRenderGeometry;
+                                         bool pad_for_texture = false, Extent2D post_padding = {})
+    -> ResolvedRenderGeometry;
 
 /// Resolves the full editing image without final crop or straightening. Also validates the
 /// final crop and its placement against the editing image before returning a frame to render.
-[[nodiscard]] auto ResolveGeometryEditingView(const SourceGeometry&      source,
-                                              const ImageGeometryParams& image,
-                                              const ViewRequest&         view,
-                                              const ResolutionRequest&   resolution,
-                                              const SamplingFootprint&   footprint,
-                                              bool pad_for_texture = false)
-    -> ResolvedRenderGeometry;
+[[nodiscard]] auto ResolveGeometryEditingView(
+    const SourceGeometry& source, const ImageGeometryParams& image, const ViewRequest& view,
+    const ResolutionRequest& resolution, const SamplingFootprint& footprint,
+    bool pad_for_texture = false, Extent2D post_padding = {}) -> ResolvedRenderGeometry;
 
 /// Placement of the final crop in the editing image, and the frame coordinates used by drags.
 struct EditingCropPlacement {

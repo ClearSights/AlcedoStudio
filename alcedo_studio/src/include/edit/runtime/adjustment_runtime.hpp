@@ -158,6 +158,9 @@ static_assert(sizeof(CurveGradeRuntimeParams) == kCurveGradeRecordCount * kGrade
  *
  * Halation uses a 3-sigma window of @p params.sigma_y. Other operators use @p params.radius.
  */
+/// Maximum horizontal tap distance of the packed kernel, in render pixels.
+[[nodiscard]] auto NeighborhoodHorizontalRadius(const GradeNeighborParams& params) -> std::uint32_t;
+
 [[nodiscard]] auto NeighborhoodVerticalRadius(const GradeNeighborParams& params) -> std::uint32_t;
 
 }  // namespace alcedo

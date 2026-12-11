@@ -13,6 +13,7 @@
 #include "edit/graph/graph_ids.hpp"
 #include "edit/mask/mask_id.hpp"
 #include "edit/operators/models/operator_type_id.hpp"
+#include "edit/runtime/adjustment_runtime.hpp"
 #include "edit/runtime/compiled_mask_stack.hpp"
 #include "edit/runtime/develop_compile_source.hpp"
 #include "edit/runtime/parameter_binding.hpp"
@@ -170,6 +171,21 @@ struct CompiledDrtStep {
 };
 
 /**
+ * @brief One enabled grade operation in the bound display sequence.
+ *
+ * The parameters are packed for the frame's GPU dispatch from the owning grade. The optional
+ * mask refers to the union produced by that grade. The last reader may release its exact-render
+ * lease after it records the apply kernel.
+ */
+struct BoundGradePostAdjustment {
+  NodeId                      owner;
+  GradeNeighborParams         params;
+  std::optional<GraphValueId> mask;
+  float                       mix              = 1.0f;
+  bool                        last_mask_reader = false;
+};
+
+/**
  * @brief Compiled DRT/Post node: diffusion filter, display transform, then neighborhood steps.
  *
  * @ref scene_input is the ACEScc AP1 Develop output when the backbone has no Color Grade.
@@ -314,6 +330,8 @@ struct ExecutionPlan {
   std::vector<CompiledGradeNode> grade_nodes;
   CompiledDrtNode                drt;
   GraphValueId                   display_output{NodeId{"drt"}, PortId{"display"}};
+  /// Frame-bound operations in DRT stage order, then grade backbone order within a stage.
+  std::vector<BoundGradePostAdjustment>   grade_post_adjustments;
   std::optional<ExportColorProfileConfig> output_color_override;
   /// Explicit per-frame Dehaze settings. The canonical geometry is independent of this view.
   struct Dehaze {

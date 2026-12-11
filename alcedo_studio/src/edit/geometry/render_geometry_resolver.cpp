@@ -236,19 +236,28 @@ auto AvailablePadding(float distance, std::int32_t limit) -> std::int32_t {
 }
 
 /// Adds available neighbors while keeping the visible pixels on the original sampling grid.
-void PadTextureViewport(ResolvedRenderGeometry& geometry, float left, float right,
-                        float top, float bottom) {
-  const auto pad_x = TextureFilterPad(RenderAxisScale(geometry, true));
-  const auto pad_y = TextureFilterPad(RenderAxisScale(geometry, false));
+void PadViewport(ResolvedRenderGeometry& geometry, float left, float right, float top, float bottom,
+                 bool pad_for_texture, Extent2D post_padding) {
+  const auto texture_x = pad_for_texture ? TextureFilterPad(RenderAxisScale(geometry, true)) : 0;
+  const auto texture_y = pad_for_texture ? TextureFilterPad(RenderAxisScale(geometry, false)) : 0;
+  constexpr auto limit = std::numeric_limits<std::int32_t>::max();
+  if (post_padding.width > static_cast<std::uint32_t>(limit - texture_x) ||
+      post_padding.height > static_cast<std::uint32_t>(limit - texture_y)) {
+    throw std::runtime_error("ResolveRenderGeometry: viewport support is out of range");
+  }
+  const auto pad_x      = texture_x + static_cast<std::int32_t>(post_padding.width);
+  const auto pad_y      = texture_y + static_cast<std::int32_t>(post_padding.height);
   const auto left_pad = AvailablePadding(left, pad_x);
   const auto right_pad = AvailablePadding(right, pad_x);
   const auto top_pad = AvailablePadding(top, pad_y);
   const auto bottom_pad = AvailablePadding(bottom, pad_y);
-  if (left_pad + right_pad + top_pad + bottom_pad == 0) {
+  if (left_pad == 0 && right_pad == 0 && top_pad == 0 && bottom_pad == 0) {
     return;
   }
-  const auto width = geometry.render_extent.width + static_cast<std::uint32_t>(left_pad + right_pad);
-  const auto height = geometry.render_extent.height + static_cast<std::uint32_t>(top_pad + bottom_pad);
+  const auto width =
+      static_cast<std::uint64_t>(geometry.render_extent.width) + left_pad + right_pad;
+  const auto height =
+      static_cast<std::uint64_t>(geometry.render_extent.height) + top_pad + bottom_pad;
   constexpr auto kMax = static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max());
   if (width > kMax || height > kMax) {
     throw std::runtime_error("ResolveRenderGeometry: padded viewport extent is out of range");
@@ -256,7 +265,7 @@ void PadTextureViewport(ResolvedRenderGeometry& geometry, float left, float righ
   geometry.visible_render_rect =
       RectI{left_pad, top_pad, static_cast<std::int32_t>(geometry.render_extent.width),
             static_cast<std::int32_t>(geometry.render_extent.height)};
-  geometry.render_extent = {width, height};
+  geometry.render_extent = {static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height)};
   const auto pad = Matrix3x3::Translate(static_cast<float>(left_pad), static_cast<float>(top_pad));
   geometry.edit_to_render = pad * geometry.edit_to_render;
   if (geometry.projective) {
@@ -275,8 +284,8 @@ void PadTextureViewport(ResolvedRenderGeometry& geometry, float left, float righ
 /// Converts normalized projective geometry into the pixel spaces required by a render request.
 auto ResolveProjectiveRenderGeometry(const SourceGeometry& source, const ImageGeometryParams& image,
                                      const ViewRequest& view, const ResolutionRequest& resolution,
-                                     const SamplingFootprint& footprint, bool pad_for_texture)
-    -> ResolvedRenderGeometry {
+                                     const SamplingFootprint& footprint, bool pad_for_texture,
+                                     Extent2D post_padding) -> ResolvedRenderGeometry {
   const auto     decoded   = source.decoded_extent;
   const auto     reference = source.full_reference_extent;
   constexpr auto kMax      = static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max());
@@ -349,11 +358,13 @@ auto ResolveProjectiveRenderGeometry(const SourceGeometry& source, const ImageGe
       render_to_decoded,
       {frame.x * q + center_x, frame.y * q + center_y, frame.width * q, frame.height * q}};
 
-  if (pad_for_texture && !visible.IsFullFrame()) {
-    PadTextureViewport(result, static_cast<float>(visible_pixels.x * sx),
-                       static_cast<float>((edit_w - visible_pixels.x - visible_pixels.width) * sx),
-                       static_cast<float>(visible_pixels.y * sy),
-                       static_cast<float>((edit_h - visible_pixels.y - visible_pixels.height) * sy));
+  if ((pad_for_texture || post_padding.width != 0 || post_padding.height != 0) &&
+      !visible.IsFullFrame()) {
+    PadViewport(result, static_cast<float>(visible_pixels.x * sx),
+                static_cast<float>((edit_w - visible_pixels.x - visible_pixels.width) * sx),
+                static_cast<float>(visible_pixels.y * sy),
+                static_cast<float>((edit_h - visible_pixels.y - visible_pixels.height) * sy),
+                pad_for_texture, post_padding);
   }
   result.filter = resolution.quality == RenderQuality::Export ? TextureFilter::Bicubic
                                                               : TextureFilter::Bilinear;
@@ -404,8 +415,8 @@ auto ResolvedRenderGeometry::PresentationGeometry() const -> ResolvedRenderGeome
 
 auto ResolveRenderGeometry(const SourceGeometry& source, const ImageGeometryParams& image,
                            const ViewRequest& view, const ResolutionRequest& resolution,
-                           const SamplingFootprint& footprint, bool pad_for_texture)
-    -> ResolvedRenderGeometry {
+                           const SamplingFootprint& footprint, bool pad_for_texture,
+                           Extent2D post_padding) -> ResolvedRenderGeometry {
   ThrowIfInvalidExtent(source.decoded_extent, "decoded_extent");
   ThrowIfInvalidExtent(source.full_reference_extent, "full_reference_extent");
   if (!std::isfinite(image.rotation_degrees)) {
@@ -423,7 +434,7 @@ auto ResolveRenderGeometry(const SourceGeometry& source, const ImageGeometryPara
       image.output_frame == GeometryOutputFrame::TransformedSourceBounds ||
       (image.output_frame == GeometryOutputFrame::CropFrame && !image.constrain_crop)) {
     return ResolveProjectiveRenderGeometry(source, image, view, resolution, footprint,
-                                           pad_for_texture);
+                                           pad_for_texture, post_padding);
   }
 
   // The preview frame reads the whole source; only the product crop frame is constrained to
@@ -526,9 +537,10 @@ auto ResolveRenderGeometry(const SourceGeometry& source, const ImageGeometryPara
 
   geometry.reference_to_render = geometry.edit_to_render * geometry.reference_to_edit;
   geometry.render_to_reference = InvertAffine(geometry.reference_to_render);
-  if (pad_for_texture && !visible.IsFullFrame()) {
-    PadTextureViewport(geometry, v_left * rsx, (edit_w - v_right) * rsx, v_top * rsy,
-                       (edit_h - v_bottom) * rsy);
+  if ((pad_for_texture || post_padding.width != 0 || post_padding.height != 0) &&
+      !visible.IsFullFrame()) {
+    PadViewport(geometry, v_left * rsx, (edit_w - v_right) * rsx, v_top * rsy,
+                (edit_h - v_bottom) * rsy, pad_for_texture, post_padding);
   }
   geometry.render_to_decoded =
       InvertAffine(geometry.decoded_to_reference) * geometry.render_to_reference;
@@ -636,8 +648,8 @@ auto ResolveEditingCropRect(const ResolvedRenderGeometry& editing, NormalizedRec
 
 auto ResolveGeometryEditingView(const SourceGeometry& source, const ImageGeometryParams& image,
                                 const ViewRequest& view, const ResolutionRequest& resolution,
-                                const SamplingFootprint& footprint, bool pad_for_texture)
-    -> ResolvedRenderGeometry {
+                                const SamplingFootprint& footprint, bool pad_for_texture,
+                                Extent2D post_padding) -> ResolvedRenderGeometry {
   const ImageGeometryParams editing{
       .output_frame = HasIdentityManualTransform(image)
                           ? GeometryOutputFrame::CropFrame
@@ -650,8 +662,8 @@ auto ResolveGeometryEditingView(const SourceGeometry& source, const ImageGeometr
       .offset_x     = image.offset_x,
       .offset_y     = image.offset_y,
   };
-  auto geometry = ResolveRenderGeometry(source, editing, view, resolution, footprint,
-                                        pad_for_texture);
+  auto geometry               = ResolveRenderGeometry(source, editing, view, resolution, footprint,
+                                                      pad_for_texture, post_padding);
   geometry.editing_crop_plane = ResolveCropPlaneTransform(image);
   (void)ResolveEditingCropPlacement(geometry, image.crop_rect, image.rotation_degrees);
   return geometry;
