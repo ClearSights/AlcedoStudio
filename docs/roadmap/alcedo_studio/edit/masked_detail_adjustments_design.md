@@ -1,7 +1,7 @@
 # Masked Detail adjustments
 
 - Date 2026-12-10
-- Status MD1 and MD2 complete. MD3–MD6 planned.
+- Status MD1–MD3 complete. MD4–MD6 planned.
 - Source audit `dev` at `01c109d361c43272fbeb92a46f934b6b3e81d4c8`
 
 ## Product decisions
@@ -221,7 +221,7 @@ editor users until all four effects render and replay.
 | --- | --- | --- | --- | ---: | --- |
 | MD1 | Grade ownership, parameter edits, history, and transfer | Graph, history, app | Audited source | 750–1,500 lines | Complete |
 | MD2 | Mask lifetime, post scheduling, geometry, masked Clarity and Sharpen | Compiler, workspace, geometry, Vulkan | MD1 | 950–1,750 lines | Complete |
-| MD3 | Masked Texture and encoding checks | Vulkan Texture, DRT executor | MD2 | 400–850 lines | Planned |
+| MD3 | Masked Texture and encoding checks | Vulkan Texture, DRT executor | MD2 | 400–850 lines | Complete |
 | MD4 | Masked Dehaze with shared analysis | Scene executor, Dehaze, result keys | MD2 | 650–1,250 lines | Planned |
 | MD5 | Downstream canvas and export qualification | Diffusion, Film Print, export, cache | MD3, MD4 | 500–1,300 lines | Planned |
 | MD6 | Selection-aware Detail section and end-to-end qualification | Editor service, QML, UI tests | MD1–MD5 | 600–1,250 lines | Planned |
@@ -374,6 +374,59 @@ use the existing Vulkan fixture and readback helpers. Live UI tests were skipped
 An invalid extent or encoding uses the native render error.
 
 **Completion.** Record shader validation, encoding results, and padded working extent.
+
+#### MD3 completion record (2026-12-11)
+
+**Status.** Complete on `design/masked-detail-adjustments` after `87d7c6ced`.
+The frame binder adds the optional Texture position before Clarity for documents
+without a whole-image Texture entry. Enabled whole-image Texture runs before the grade edits.
+Grade Texture follows backbone order and uses the display encoding and signed filter
+shared with whole-image Texture. The Film Print linear Negative Scan skips both.
+
+**Success.** Bound Texture command → `DrtPostExecutor` → `RecordVulkanTexture` →
+Vulkan dispatch with separate source and destination, display encoding, Mix, and R8
+mask → encoded RGB blend with original alpha → visible crop. The filter reads its
+ordinary neighborhood. Coverage only affects each output pixel. Exact rendering
+releases the grade union when the last display adjustment has recorded its read.
+
+**Failure.** An invalid extent or transfer function raises the native error before
+dispatch. A missing required mask raises the Texture error before the result is
+published. The executor cancels the failed recording, and a valid request can render
+next.
+
+**Verification.** Slang compiled `texture_adjust_rgba32f` and `spirv-val` accepted the
+published module for Vulkan 1.3 with scalar block layout. Disassembly showed the
+R8 mask at binding 2 and the Mix and mask flag at offsets 56 and 60. The existing
+kernel entry point and registration serve the added binding.
+
+On Windows Debug with an RTX 3080, all seven focused cases passed. Positive and
+negative amounts matched the encoded blend at zero, feathered, and full coverage
+in SDR sRGB, HDR PQ, and HDR HLG. Fractional Mix used neutral and whole-image
+references at the same Mix because Mix also changes the ordinary Color Grade.
+Both panned 64 × 64 views matched the corresponding crops at all four edges
+within 4e−5. Each worked on a 92 × 92 image for local Texture alone or 120 × 120
+with whole-image Texture, preserving the visible grid. A rotated and cropped RAW
+export matched the same-grid preview in SDR and PQ within 1e−4. Film Print
+display Texture changed its output, and its linear scan stayed identical.
+
+The broader regression run passed all 188 available cases in
+145.63 seconds. Seven existing export cases require the unavailable
+local RAW files `_DSC0155.NEF` and `DSC_2230.NEF`. The Khronos validation layer was
+unavailable on this host. UI tests requiring computer use were skipped.
+
+```powershell
+$env:VCToolsVersion = '14.44.35207'
+$vcpkgDebugBin = 'C:/Users/Haidong/Data/Photography/AlcedoStudio/vcpkg/installed/x64-windows/debug/bin'
+$env:PATH = "$vcpkgDebugBin;$env:CUDA_PATH\bin;$env:PATH"
+cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target VulkanDrtTest VulkanExportTest VulkanFilmPrintTest GpuDagGeometryTest GpuDagRawInputTest
+$spirvTools = 'C:/Users/Haidong/Data/Photography/AlcedoStudio/vcpkg/installed/x64-windows/tools/spirv-tools'
+& "$spirvTools/spirv-val.exe" --target-env vulkan1.3 --scalar-block-layout build/debug/shaders/vulkan/texture.spv
+$focused = 'FeatheredTextureBlendsItsSignedResult|LocalOnlyTexturePrecedesClarity|MaskedTexturePanMatches|MissingTextureMaskCancels|InvalidExtentAndTransfer|MaskedTextureMatchesTheSameGrid|WholeImageAndGradeTextureChangeDisplay'
+$md3Tests = '^(VulkanDrtTest|VulkanFilmPrintTest|VulkanExportTest|GpuDagGeometryTest)\.|^GpuDagRawInputTest\.(GpuDagResultContentKey|DrtPost|GpuDagGraphCompiler)'
+$missingRaw = '\.(BayerExportWithoutASavedMethodUsesLmmse|FullResolutionExportStaysInTheSubmissionBudget|ThumbnailRenderIsNotSplit|ExportKeepsItsMemoryForTheNextExportUntilTheBindingIsReleased|RenderWithASinkWithoutAVulkanFrameImageFails|PreviewThatReusesTheDevelopCreatesNoBuffer|DevelopRewriteGivesBackTheOldDevelopResultFirst)$'
+ctest --test-dir build/debug -j 1 --output-on-failure --no-tests=error -R $focused
+ctest --test-dir build/debug -j 1 --output-on-failure --no-tests=error -R $md3Tests -E $missingRaw
+```
 
 ### MD4 — Masked Dehaze
 

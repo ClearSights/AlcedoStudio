@@ -14,6 +14,7 @@
 #include "edit/graph/drt_node_model.hpp"
 #include "edit/graph/graph_ids.hpp"
 #include "edit/graph/pipeline_document.hpp"
+#include "edit/operators/models/builtin_type_ids.hpp"
 #include "edit/runtime/adjustment_runtime.hpp"
 #include "edit/runtime/drt/drt_output_resolver.hpp"
 #include "edit/runtime/drt_post_film_grain.hpp"
@@ -112,6 +113,21 @@ class DrtPostExecutor {
     std::vector<std::uint32_t> command_offsets;
     command_offsets.reserve(post_count);
     auto                         next_local = plan.grade_post_adjustments.begin();
+    const bool                   film_print   = method == DrtMethod::FilmPrint;
+    const bool                   linear_scan  = film_print && plan.film_scan_linear_output;
+    const auto                   append_local = [&](AdjustmentBehavior behavior) {
+      while (next_local != plan.grade_post_adjustments.end() &&
+             next_local->params.behavior == static_cast<std::uint32_t>(behavior)) {
+        if (behavior != AdjustmentBehavior::Texture || !linear_scan) {
+          command_offsets.push_back(0);
+          works.push_back(
+              {{next_local->params, next_local->owner, 0, static_cast<std::uint32_t>(works.size())},
+               &*next_local});
+        }
+        ++next_local;
+      }
+    };
+    const bool has_global_texture = drt->FindAdjustmentByType(type_ids::Texture()) != nullptr;
     // The grain plan of the Film Grain write (Ops::DispatchFilmGrain).
     std::optional<FilmGrainPlan> film_grain;
     // The Film Grain strength of the negative of the film print; 0 with no enabled Film Grain.
@@ -127,8 +143,11 @@ class DrtPostExecutor {
         throw std::runtime_error(std::string{Ops::kErrorPrefix} +
                                  ": DRT/Post adjustment is not a neighborhood operation");
       }
-      if (*behavior == AdjustmentBehavior::Texture && plan.film_scan_linear_output &&
-          method == DrtMethod::FilmPrint) {
+      if (*behavior == AdjustmentBehavior::Clarity && !has_global_texture) {
+        append_local(AdjustmentBehavior::Texture);
+      }
+      if (*behavior == AdjustmentBehavior::Texture && linear_scan) {
+        append_local(*behavior);
         continue;
       }
       const ParameterSlotKey key{drt->Id(), compiled.instance_id};
@@ -147,20 +166,12 @@ class DrtPostExecutor {
         film_print_grain = DrtFilmGrainStrength(*model);
       }
       // A neutral whole-image value still marks the insertion position for grade edits.
-      while (next_local != plan.grade_post_adjustments.end() &&
-             next_local->params.behavior == neighbor.behavior) {
-        command_offsets.push_back(0);
-        works.push_back(
-            {{next_local->params, next_local->owner, 0, static_cast<std::uint32_t>(works.size())},
-             &*next_local});
-        ++next_local;
-      }
+      append_local(*behavior);
     }
 
     if (next_local != plan.grade_post_adjustments.end()) {
       throw std::runtime_error(std::string{Ops::kErrorPrefix} + ": invalid grade post order");
     }
-    const bool film_print = method == DrtMethod::FilmPrint;
     if (!film_print) {
       Ops::BindDisplayParams(device, plan, *drt);
     }
@@ -204,24 +215,32 @@ class DrtPostExecutor {
         const auto& post     = works[index - 1];
         const auto& work     = post.command;
         const auto  behavior = static_cast<AdjustmentBehavior>(work.params.behavior);
+        const auto* mask     = post.local && post.local->mask ? &*post.local->mask : nullptr;
+        const float mix      = post.local ? post.local->mix : 1.0f;
         if (behavior == AdjustmentBehavior::Texture) {
-          Ops::DispatchTexture(device, current, dest, work.params.amount, plan, *drt);
+          Ops::DispatchTexture(device, current, dest, work.params.amount, plan, *drt, mix, mask);
         } else if (behavior == AdjustmentBehavior::FilmGrain) {
           Ops::DispatchFilmGrain(device, current, dest, *film_grain,
                                  MakeDrtPostFilmGrainEncoding(*drt, plan, Ops::kErrorPrefix),
                                  plan.geometry, width, height);
         } else {
           const auto lut = Ops::NeighborLut(device);
-          const auto* mask = post.local && post.local->mask ? &*post.local->mask : nullptr;
-          const float mix  = post.local ? post.local->mix : 1.0f;
           NeighborExecutor<Ops>::Execute(device, current, dest, current, lut, work, mix, mask,
                                          width, height);
-          if (exact_release && mask && post.local->last_mask_reader) {
-            workspace.ReleaseConsumedImage(*mask);
-          }
+        }
+        if (exact_release && mask && post.local->last_mask_reader) {
+          workspace.ReleaseConsumedImage(*mask);
         }
       }
       current = dest;
+    }
+    if (exact_release && linear_scan) {
+      for (const auto& local : plan.grade_post_adjustments) {
+        if (local.params.behavior == static_cast<std::uint32_t>(AdjustmentBehavior::Texture) &&
+            local.last_mask_reader && local.mask) {
+          workspace.ReleaseConsumedImage(*local.mask);
+        }
+      }
     }
     Ops::CheckAfterEncode(device);
     return result;

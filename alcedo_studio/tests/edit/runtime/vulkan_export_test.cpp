@@ -30,7 +30,9 @@
 #include <vector>
 
 #include "../../ai_denoise/ai_denoise_test_support.hpp"
+#include "../graph/grade_owned_mask_support.hpp"
 #include "../graph/test_camera_profile.hpp"
+#include "edit/graph/color_grade_node_model.hpp"
 #include "edit/graph/develop_color_transform.hpp"
 #include "edit/graph/drt_node_model.hpp"
 #include "edit/graph/image_geometry_model.hpp"
@@ -250,6 +252,51 @@ TEST_F(VulkanExportTest, TextureChangesNativeAndResizedExportWithoutChangingExte
       }
     }
     EXPECT_GT(largest, 0.001f);
+  }
+}
+
+TEST_F(VulkanExportTest, MaskedTextureMatchesTheSameGridPreviewInSdrAndPq) {
+  auto  input = LoadExportInput("ci_rawfiles/credit @ryanbreitkreutz _DSC0027.ARW");
+  auto& grade = *input.document->PrimaryGrade();
+  LinearGradientMaskSource gradient;
+  gradient.origin_x            = 0.5f;
+  gradient.normal_x            = 1.0f;
+  gradient.normal_y            = 0.0f;
+  gradient.transition_distance = 0.30f;
+  grade.AddMask(grade_mask_test::MakeLinearGradientMask(MaskId{"export-texture"}, gradient), 0);
+  input.document->Geometry().SetRotationDegrees(11.0f);
+  input.document->Geometry().SetCropRect({0.14f, 0.18f, 0.67f, 0.58f});
+  PipelineExecutor preview(ExecutorRole::Interactive);
+  preview.SetAcceleratorBackendPreference(AcceleratorBackendPreference::Vulkan);
+  PipelineExecutor batch(ExecutorRole::Batch);
+  batch.SetAcceleratorBackendPreference(AcceleratorBackendPreference::Vulkan);
+  auto export_request                         = MakeExportRequest();
+  export_request.geometry.resolution.max_edge = 640;
+  for (const auto color : {
+           ExportColorProfileConfig{ColorUtils::ColorSpace::REC709, ColorUtils::EOTF::GAMMA_2_2,
+                                    100.0f},
+           ExportColorProfileConfig{ColorUtils::ColorSpace::REC2020, ColorUtils::EOTF::ST2084,
+                                    600.0f},
+       }) {
+    SCOPED_TRACE(static_cast<int>(color.encoding_eotf));
+    export_request.output_color = color;
+    auto preview_request        = export_request;
+    preview_request.role        = ExecutorRole::Interactive;
+    grade.RestoreDetailAdjustment(type_ids::Texture(), {{"texture", 0.0f}});
+    const auto neutral = Render(preview, input, preview_request);
+    grade.RestoreDetailAdjustment(type_ids::Texture(), {{"texture", -85.0f}});
+    const auto expected = Render(preview, input, preview_request);
+    const auto exported = Render(batch, input, export_request);
+    ASSERT_EQ(neutral.size(), exported.size());
+    ASSERT_EQ(expected.size(), exported.size());
+    EXPECT_EQ(std::max(exported.cols, exported.rows), 640);
+    EXPECT_GT(LargestDifference(neutral, exported), 0.001);
+    EXPECT_LE(LargestDifference(expected, exported), 1e-4);
+    for (int y = 0; y < exported.rows; y += 11) {
+      for (int x = 0; x < exported.cols; x += 11) {
+        EXPECT_EQ(neutral.at<cv::Vec4f>(y, x)[3], exported.at<cv::Vec4f>(y, x)[3]);
+      }
+    }
   }
 }
 

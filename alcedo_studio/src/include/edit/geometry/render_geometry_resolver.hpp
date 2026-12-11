@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <cstdint>
+
 #include "edit/geometry/render_request.hpp"
 #include "edit/geometry/resolved_render_geometry.hpp"
 #include "edit/geometry/source_geometry.hpp"
@@ -24,7 +26,7 @@ namespace alcedo {
  *        and reference required rects (LLF).
  * @param post_padding Additional render pixels on each side of a partial view. The renderer
  *        derives this support from its ordered neighborhood operations.
- * @param pad_for_texture Include the Texture filter's support outside a zoomed viewport.
+ * @param texture_pass_count Sequential Texture passes whose scale-dependent support is added.
  *
  * @throws std::runtime_error for invalid inputs, an impossible constrained frame, or a singular
  *         mapping or horizon crossing. The function has no shared state and publishes no result
@@ -34,15 +36,15 @@ namespace alcedo {
                                          const ImageGeometryParams& image, const ViewRequest& view,
                                          const ResolutionRequest& resolution,
                                          const SamplingFootprint& footprint,
-                                         bool pad_for_texture = false, Extent2D post_padding = {})
-    -> ResolvedRenderGeometry;
+                                         std::uint32_t            texture_pass_count = 0,
+                                         Extent2D post_padding = {}) -> ResolvedRenderGeometry;
 
 /// Resolves the full editing image without final crop or straightening. Also validates the
 /// final crop and its placement against the editing image before returning a frame to render.
 [[nodiscard]] auto ResolveGeometryEditingView(
     const SourceGeometry& source, const ImageGeometryParams& image, const ViewRequest& view,
     const ResolutionRequest& resolution, const SamplingFootprint& footprint,
-    bool pad_for_texture = false, Extent2D post_padding = {}) -> ResolvedRenderGeometry;
+    std::uint32_t texture_pass_count = 0, Extent2D post_padding = {}) -> ResolvedRenderGeometry;
 
 /// Placement of the final crop in the editing image, and the frame coordinates used by drags.
 struct EditingCropPlacement {

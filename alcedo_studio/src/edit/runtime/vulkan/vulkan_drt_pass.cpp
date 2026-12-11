@@ -94,13 +94,13 @@ struct VulkanDrtOps : VulkanNeighborOps {
   /// Adjusts medium detail in the encoded output of the display transform.
   static void DispatchTexture(VulkanRenderDevice& device, const FrameSceneBinding& src,
                               const FrameSceneBinding& dst, float amount, const ExecutionPlan& plan,
-                              const DrtNodeModel& drt) {
+                              const DrtNodeModel& drt, float mix, const GraphValueId* mask) {
     const auto space =
         DrtOutputResolver::ResolveNodeEncodingSpace(drt, plan.output_color_override, kErrorPrefix);
     const auto eotf =
         DrtOutputResolver::ResolveNodeEotf(drt, plan.output_color_override, kErrorPrefix);
     RecordVulkanTexture(device, src, dst, amount, plan.geometry,
-                        {ColorUtils::ColorSpaceToGamutId(space), eotf});
+                        {ColorUtils::ColorSpaceToGamutId(space), eotf}, mix, mask);
   }
 
   /// The DRT/Post Film Grain of ACES 2.0 and ALDRT (phase VK14).

@@ -9,6 +9,7 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "edit/runtime/texture_format.hpp"
 #include "edit/runtime/vulkan/vulkan_kernel_dispatch.hpp"
 #include "edit/runtime/vulkan/vulkan_scene_view.hpp"
 #include "vulkan/vulkan_context.hpp"
@@ -18,11 +19,14 @@ namespace alcedo {
 
 auto RecordVulkanTexture(VulkanRenderDevice& device, const FrameSceneBinding& source,
                          const FrameSceneBinding& destination, float amount,
-                         const ResolvedRenderGeometry& geometry, TextureDisplayEncoding encoding)
-    -> bool {
+                         const ResolvedRenderGeometry& geometry, TextureDisplayEncoding encoding,
+                         float mix, const GraphValueId* mask) -> bool {
   namespace kernels = vulkan::texture_kernels;
   if (!std::isfinite(amount) || std::abs(amount) > 1.0f) {
     throw std::invalid_argument("Texture: amount must be finite and within [-1, 1]");
+  }
+  if (!std::isfinite(mix) || mix < 0.0f || mix > 1.0f) {
+    throw std::invalid_argument("Texture: Mix must be finite and within [0, 1]");
   }
   if (amount == 0.0f) {
     return false;
@@ -59,7 +63,10 @@ auto RecordVulkanTexture(VulkanRenderDevice& device, const FrameSceneBinding& so
     white_scale = ColorUtils::kHlgReferenceDisplayPeakNits / ColorUtils::ref_lum;
   }
 
-  auto&                               backend = device.Workspace().Device();
+  auto&       backend  = device.Workspace().Device();
+  const auto& coverage = mask != nullptr ? VulkanRequireSceneMask(device, *mask, extent.width,
+                                                                  extent.height, "Texture")
+                                         : backend.DummyStorageImage(TextureFormat::R8);
   const kernels::TexturePushConstants push{src.buffer,
                                            dst.buffer,
                                            extent.width,
@@ -71,11 +78,14 @@ auto RecordVulkanTexture(VulkanRenderDevice& device, const FrameSceneBinding& so
                                            static_cast<float>(light[3]),
                                            static_cast<float>(light[4]),
                                            static_cast<float>(light[5]),
-                                           white_scale};
+                                           white_scale,
+                                           mix,
+                                           mask != nullptr ? 1U : 0U};
   static const auto                   kernel = kernels::AdjustDescriptor();
   const std::array                    images{
       VulkanImageBinding{kernels::kSourceBinding, VulkanSceneImageBinding(backend, src)},
       VulkanImageBinding{kernels::kDestinationBinding, VulkanSceneImageBinding(backend, dst)},
+      VulkanImageBinding{kernels::kMaskBinding, &coverage},
   };
   RecordKernelDispatch(
       backend, device.CommandContext(), kernel, images, PushConstantBytes(push),

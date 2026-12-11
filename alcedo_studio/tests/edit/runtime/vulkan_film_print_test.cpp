@@ -27,6 +27,8 @@
 
 #include "color/color_encoding_math.h"
 #include "edit/graph/aldrt_params.hpp"
+#include "edit/graph/color_grade_node_model.hpp"
+#include "edit/runtime/adjustment_runtime.hpp"
 #include "edit/runtime/drt/aldrt_runtime.hpp"
 #include "edit/runtime/drt/drt_output_resolver.hpp"
 #include "vulkan_film_print_test_support.hpp"
@@ -71,7 +73,7 @@ TEST_F(VulkanFilmPrintTest, PointStagesStayInTheDisplayRange) {
   }
 }
 
-TEST_F(VulkanFilmPrintTest, TextureChangesDisplayOutputButLeavesLinearNegativeScanUntouched) {
+TEST_F(VulkanFilmPrintTest, WholeImageAndGradeTextureChangeDisplayButLeaveLinearScanUntouched) {
   constexpr Extent2D extent{128, 32};
   ExecutionPlan      plan;
   SetView(plan, extent, extent);
@@ -98,13 +100,28 @@ TEST_F(VulkanFilmPrintTest, TextureChangesDisplayOutputButLeavesLinearNegativeSc
   ExpectInRange("Film Print Texture", textured, 0.0f, 1.0f);
   EXPECT_NE(textured, neutral);
 
-  auto scan                      = ScanDocument("kodak_5207", "off");
-  plan.film_scan_linear_output   = true;
-  active.film_scan_linear_output = true;
+  auto  with_grade = active;
+  auto& grade      = *print.PrimaryGrade();
+  grade.RestoreDetailAdjustment(type_ids::Texture(), {{"texture", -90.0f}});
+  with_grade.grade_post_adjustments.push_back(
+      {.owner  = grade.Id(),
+       .params = MakeGradeNeighborParams(*grade.FindAdjustmentByType(type_ids::Texture()),
+                                         AdjustmentBehavior::Texture, plan.geometry),
+       .mask   = std::nullopt,
+       .mix    = 0.7f});
+  const auto grade_textured = RenderFilm(display_device, with_grade, print, linear);
+  ExpectFiniteImage("Film Print grade Texture", grade_textured, extent.width, extent.height);
+  EXPECT_NE(grade_textured, textured);
+
+  auto scan                          = ScanDocument("kodak_5207", "off");
+  plan.film_scan_linear_output       = true;
+  active.film_scan_linear_output     = true;
+  with_grade.film_scan_linear_output = true;
   VulkanRenderDevice scan_device;
   const auto         linear_scan = RenderFilm(scan_device, plan, scan, linear);
   scan.Drt()->SetTextureAmount(90.0f);
   EXPECT_EQ(RenderFilm(scan_device, active, scan, linear), linear_scan);
+  EXPECT_EQ(RenderFilm(scan_device, with_grade, scan, linear), linear_scan);
 }
 
 TEST_F(VulkanFilmPrintTest, ImagePlaneStaysInTheDisplayRange) {

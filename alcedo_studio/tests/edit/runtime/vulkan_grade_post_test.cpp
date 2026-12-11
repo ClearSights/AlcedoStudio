@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <numbers>
 #include <span>
 #include <stdexcept>
 #include <string_view>
@@ -30,6 +31,7 @@
 #include "edit/runtime/texture_pool.hpp"
 #include "edit/runtime/vulkan/vulkan_neighbor_dispatch.hpp"
 #include "edit/runtime/vulkan/vulkan_pass_encoder.hpp"
+#include "io/image/export_color_profile_config.hpp"
 #include "vulkan_mask_test_support.hpp"
 #include "vulkan_pass_test_support.hpp"
 #include "vulkan_workspace_test_support.hpp"
@@ -65,6 +67,34 @@ auto               EdgeInput() -> PreparedRawInput {
   plane.bytes        = {rgba, reinterpret_cast<const std::byte*>(rgba->data())};
   return RawInputLoader::FromDirectRgb(std::move(plane),
                                        gpu_dag_test::FullSensor(kFrame.width, kFrame.height));
+}
+
+/// Medium-scale detail in both axes and varying alpha, on a known full-frame grid.
+auto TextureInput() -> PreparedRawInput {
+  auto rgba = std::make_shared<std::vector<float>>(kFrame.width * kFrame.height * 4);
+  for (std::uint32_t y = 0; y < kFrame.height; ++y) {
+    for (std::uint32_t x = 0; x < kFrame.width; ++x) {
+      const float a     = static_cast<float>(x) * std::numbers::pi_v<float> / 4.0f;
+      const float b     = static_cast<float>(y) * std::numbers::pi_v<float> / 5.0f;
+      const float level = 0.28f * std::exp2(0.15f * std::cos(a) + 0.09f * std::sin(b));
+      const auto  i     = (y * kFrame.width + x) * 4;
+      (*rgba)[i]        = level;
+      (*rgba)[i + 1]    = 0.80f * level;
+      (*rgba)[i + 2]    = 0.65f * level;
+      (*rgba)[i + 3]    = 0.2f + 0.8f * static_cast<float>(y) / kFrame.height;
+    }
+  }
+  HostImagePlane plane;
+  plane.extent       = kFrame;
+  plane.stride_bytes = kFrame.width * 4 * sizeof(float);
+  plane.format       = HostPixelFormat::F32Rgba;
+  plane.bytes        = {rgba, reinterpret_cast<const std::byte*>(rgba->data())};
+  return RawInputLoader::FromDirectRgb(std::move(plane),
+                                       gpu_dag_test::FullSensor(kFrame.width, kFrame.height));
+}
+
+void SetGradeTexture(ColorGradeNodeModel& grade, float amount) {
+  grade.RestoreDetailAdjustment(type_ids::Texture(), {{"texture", amount}});
 }
 
 void AddGradient(ColorGradeNodeModel& grade, const char* id, float start = 0.0f, float end = 1.0f) {
@@ -184,6 +214,168 @@ TEST_F(VulkanGradePostTest, ClarityBlendsZeroFractionalAndFullUnionCoverage) {
   EXPECT_GT(zeros, 0U);
   EXPECT_GT(ones, 0U);
   EXPECT_GT(fractional, 0U);
+}
+
+TEST_F(VulkanGradePostTest, FeatheredTextureBlendsItsSignedResult) {
+  const auto input = TextureInput();
+  for (const auto encoding : {
+           ExportColorProfileConfig{ColorUtils::ColorSpace::REC709,
+                                    ColorUtils::EOTF::SRGB_PIECEWISE, 100.0f},
+           ExportColorProfileConfig{ColorUtils::ColorSpace::REC2020, ColorUtils::EOTF::ST2084,
+                                    600.0f},
+           ExportColorProfileConfig{ColorUtils::ColorSpace::REC2020, ColorUtils::EOTF::HLG,
+                                    1000.0f},
+       }) {
+    SCOPED_TRACE(static_cast<int>(encoding.encoding_eotf));
+    auto  document = MakeDocument();
+    auto& grade    = *document.PrimaryGrade();
+    AddGradient(grade, "texture-feather");
+    VulkanRenderDevice device;
+    const auto         compile = [&] {
+      auto plan                  = Compile(document, input);
+      plan.output_color_override = encoding;
+      return plan;
+    };
+
+    for (const auto amount : {-85.0f, 85.0f}) {
+      SCOPED_TRACE(amount);
+      for (const float mix : {1.0f, 0.45f}) {
+        SCOPED_TRACE(mix);
+        // Grade Mix also changes the ordinary grade's output. Keep it fixed in all three renders.
+        grade.SetMix(mix);
+        SetGradeTexture(grade, 0.0f);
+        const auto neutral = Render(device, compile(), input, document);
+        document.Drt()->SetTextureAmount(amount);
+        const auto full = Render(device, compile(), input, document);
+        document.Drt()->RemoveTexture();
+        ASSERT_GT(PeakChange(neutral, full, 80), 1e-4f);
+
+        SetGradeTexture(grade, amount);
+        const auto plan = compile();
+        ASSERT_EQ(plan.grade_post_adjustments.size(), 1U);
+        const auto masked = Render(device, plan, input, document);
+        const auto codes  = DownloadR8(device, plan.FirstGrade()->mask_output);
+        vulkan_pass_test::ExpectFiniteImage("masked Texture", masked, kFrame.width, kFrame.height);
+        vulkan_pass_test::ExpectInRange("masked Texture", masked, 0.0f, 1.0f);
+        ASSERT_EQ(neutral.size(), masked.size());
+        ASSERT_EQ(full.size(), masked.size());
+        ASSERT_EQ(codes.size() * 4, masked.size());
+        std::size_t zero            = 0;
+        std::size_t one             = 0;
+        std::size_t visible_feather = 0;
+        for (std::size_t p = 0; p < codes.size(); ++p) {
+          const float coverage = mix * (static_cast<float>(codes[p]) / 255.0f);
+          zero += codes[p] == 0;
+          one += codes[p] == 255;
+          for (std::size_t c = 0; c < 3; ++c) {
+            const std::size_t i = 4 * p + c;
+            if (coverage == 0.0f) {
+              ASSERT_EQ(masked[i], neutral[i]) << i;
+            } else if (coverage == 1.0f) {
+              ASSERT_EQ(masked[i], full[i]) << i;
+            } else {
+              ASSERT_NEAR(masked[i], std::lerp(neutral[i], full[i], coverage), kTolerance) << i;
+              visible_feather += codes[p] != 255 && std::abs(masked[i] - neutral[i]) > 1e-4f;
+            }
+          }
+          ASSERT_EQ(masked[4 * p + 3], neutral[4 * p + 3]) << p;
+        }
+        EXPECT_GT(zero, 0U);
+        EXPECT_GT(one, 0U);
+        EXPECT_GT(visible_feather, 0U);
+      }
+    }
+  }
+}
+
+TEST_F(VulkanGradePostTest, LocalOnlyTexturePrecedesClarityLikeWholeImageTexture) {
+  const auto input    = TextureInput();
+  auto       document = MakeDocument();
+  auto&      clarity =
+      dynamic_cast<ClarityModel&>(*document.Drt()->FindAdjustmentByType(type_ids::Clarity()));
+  clarity.SetValue(90.0f);
+  VulkanRenderDevice device;
+  const auto         no_texture = Render(device, Compile(document, input), input, document);
+  document.Drt()->SetTextureAmount(80.0f);
+  const auto global = Render(device, Compile(document, input), input, document);
+  ASSERT_GT(PeakChange(no_texture, global, 80), 1e-4f);
+  document.Drt()->RemoveTexture();
+  SetGradeTexture(*document.PrimaryGrade(), 80.0f);
+  const auto plan = Compile(document, input);
+  ASSERT_EQ(plan.grade_post_adjustments.size(), 1U);
+  EXPECT_FALSE(plan.grade_post_adjustments.front().mask);
+  EXPECT_EQ(Render(device, plan, input, document), global);
+}
+
+TEST_F(VulkanGradePostTest, MaskedTexturePanMatchesCroppedFullFrame) {
+  auto  document = MakeDocument();
+  auto& grade    = *document.PrimaryGrade();
+  AddGradient(grade, "texture-crosses-viewport");
+  SetGradeTexture(grade, 95.0f);
+  constexpr unsigned width               = 64;
+  constexpr unsigned height              = 64;
+  constexpr int      one_texture_support = 14;
+  const auto         input               = TextureInput();
+  VulkanRenderDevice device;
+
+  for (const float global_amount : {0.0f, 75.0f}) {
+    SCOPED_TRACE(global_amount);
+    document.Drt()->SetTextureAmount(global_amount);
+    const int  pad  = global_amount == 0.0f ? one_texture_support : 2 * one_texture_support;
+    const auto full = Render(device, Compile(document, input), input, document);
+    ASSERT_EQ(full.size(), kFrame.width * kFrame.height * 4);
+
+    for (const unsigned left : {64u, 104u}) {
+      constexpr unsigned top = 48;
+      SCOPED_TRACE(left);
+      RenderRequest request;
+      request.view.visible_rect_in_edit_space = {
+          float(left) / kFrame.width, float(top) / kFrame.height, float(width) / kFrame.width,
+          float(height) / kFrame.height};
+      request.view.viewport_extent = {width, height};
+      const auto plan              = Compile(document, input, request);
+      ASSERT_TRUE(plan.geometry.visible_render_rect);
+      EXPECT_EQ(*plan.geometry.visible_render_rect, (RectI{pad, pad, width, height}));
+      const auto total_pad = 2 * static_cast<unsigned>(pad);
+      EXPECT_EQ(plan.geometry.render_extent, (Extent2D{width + total_pad, height + total_pad}));
+      const auto visible = Render(device, plan, input, document);
+      ASSERT_EQ(visible.size(), width * height * 4);
+      for (unsigned y = 0; y < height; ++y) {
+        for (unsigned x = 0; x < width; ++x) {
+          for (unsigned c = 0; c < 4; ++c) {
+            const auto a = full[4 * ((y + top) * kFrame.width + x + left) + c];
+            const auto b = visible[4 * (y * width + x) + c];
+            ASSERT_NEAR(a, b, 4e-5f) << x << ',' << y << ',' << c;
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST_F(VulkanGradePostTest, MissingTextureMaskCancelsTheDisplayAndKeepsTheNextRenderUsable) {
+  auto  document = MakeDocument();
+  auto& grade    = *document.PrimaryGrade();
+  AddGradient(grade, "texture-union");
+  SetGradeTexture(grade, 80.0f);
+  const auto input = TextureInput();
+  const auto plan  = Compile(document, input);
+  ASSERT_EQ(plan.grade_post_adjustments.size(), 1U);
+  auto broken                                = plan;
+  broken.grade_post_adjustments.front().mask = GraphValueId{NodeId{"missing"}, PortId{"coverage"}};
+  VulkanRenderDevice device;
+  try {
+    (void)Render(device, broken, input, document);
+    FAIL() << "missing Texture mask did not fail";
+  } catch (const std::runtime_error& ex) {
+    EXPECT_NE(std::string_view{ex.what()}.find("Texture: compiled mask output is missing"),
+              std::string_view::npos);
+  }
+  EXPECT_EQ(device.Workspace().Images().PublishedLastWriter(plan.display_output), 0U);
+  EXPECT_FALSE(device.Workspace().IsRendering());
+  ASSERT_FALSE(
+      Render(device, plan, input, document, TransientAllocationPolicy::ExactRelease).empty());
+  EXPECT_EQ(device.Workspace().Images().Find(plan.FirstGrade()->mask_output), nullptr);
 }
 
 TEST_F(VulkanGradePostTest, OverlappingGradeDetailFollowsBackboneOrder) {

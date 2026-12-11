@@ -168,6 +168,34 @@ TEST_F(VulkanTextureTest, EncodedSaturatedColorsRetainChromaticityAndHdrHeadroom
   }
 }
 
+TEST_F(VulkanTextureTest, InvalidExtentAndTransferFailBeforeDispatch) {
+  VulkanRenderDevice device;
+  device.BeginRender();
+  try {
+    const TextureRequest extent{12, 8, TextureFormat::Rgba32f};
+    (void)device.Workspace().AcquireImageForWrite(kDisplayInput, extent);
+    (void)device.Workspace().AcquireImageForWrite(kDisplayOutput, extent);
+    const auto             input  = FrameSceneBinding::CachedImage(kDisplayInput);
+    const auto             output = FrameSceneBinding::DisplayImage(kDisplayOutput);
+    ResolvedRenderGeometry geometry;
+    geometry.render_extent = {12, 9};
+    const auto before      = vulkan::ReadVulkanApiCounters();
+    EXPECT_THROW(RecordVulkanTexture(device, input, output, 0.7f, geometry, kLinear709),
+                 std::invalid_argument);
+    geometry.render_extent = {12, 8};
+    EXPECT_THROW(
+        RecordVulkanTexture(device, input, output, 0.7f, geometry,
+                            {color::ColorGamutId::Rec709, static_cast<ColorUtils::EOTF>(-1)}),
+        std::invalid_argument);
+    const auto delta = vulkan::VulkanApiCounterDelta(before, vulkan::ReadVulkanApiCounters());
+    EXPECT_EQ(delta.dispatches, 0U);
+    device.CancelRender();
+  } catch (...) {
+    device.CancelRender();
+    throw;
+  }
+}
+
 TEST_F(VulkanTextureTest, InvalidAmountFailsBeforeRecording) {
   VulkanRenderDevice     device;
   ResolvedRenderGeometry geometry;

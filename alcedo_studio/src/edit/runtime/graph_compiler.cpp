@@ -547,18 +547,15 @@ namespace {
 /// Bind the GPU arguments and mask-union inputs of the active grade post operations.
 void BindGradePostAdjustments(ExecutionPlan& plan, const PipelineDocument& document) {
   plan.grade_post_adjustments.clear();
-  for (const auto& post : plan.drt.post_adjustments) {
-    if (post.type != type_ids::Clarity() && post.type != type_ids::Sharpen()) {
-      continue;
-    }
-    const auto behavior = ResolveAdjustmentBehavior(post.type);
+  const auto bind = [&](const OperatorTypeId& type) {
+    const auto behavior = ResolveAdjustmentBehavior(type);
     for (const auto& compiled : plan.grade_nodes) {
       const auto* grade =
           dynamic_cast<const ColorGradeNodeModel*>(document.Graph().FindNode(compiled.node_id));
       if (grade == nullptr) {
         throw std::runtime_error("GraphCompiler: missing grade for post adjustment");
       }
-      const auto* model = grade->FindAdjustmentByType(post.type);
+      const auto* model = grade->FindAdjustmentByType(type);
       if (model == nullptr || grade->Mix() == 0.0f) {
         continue;
       }
@@ -574,6 +571,18 @@ void BindGradePostAdjustments(ExecutionPlan& plan, const PipelineDocument& docum
              .mask   = compiled.mask_stack ? std::optional{compiled.mask_output} : std::nullopt,
              .mix    = grade->Mix()});
       }
+    }
+  };
+
+  const bool has_global_texture =
+      document.Drt()->FindAdjustmentByType(type_ids::Texture()) != nullptr;
+  for (const auto& post : plan.drt.post_adjustments) {
+    if (post.type == type_ids::Clarity() && !has_global_texture) {
+      bind(type_ids::Texture());
+    }
+    if (post.type == type_ids::Texture() || post.type == type_ids::Clarity() ||
+        post.type == type_ids::Sharpen()) {
+      bind(post.type);
     }
   }
   std::set<GraphValueId> masks;
@@ -633,21 +642,30 @@ void GraphCompiler::BindFrameGeometry(ExecutionPlan& plan, const PipelineDocumen
   const auto params = request.final_frame_geometry
                           ? *request.final_frame_geometry
                           : ImageParamsForRequest(document, request.document_geometry);
-  const auto& drt             = *document.Drt();
-  const bool  pad_for_texture = drt.TextureAmount() != 0.0f;
-  const auto  resolve         = [&](Extent2D post_padding) {
+  const auto&         drt                   = *document.Drt();
+  const std::uint32_t global_texture_passes = drt.TextureAmount() != 0.0f ? 1U : 0U;
+  const auto          resolve = [&](std::uint32_t texture_pass_count, Extent2D post_padding) {
     if (request.document_geometry == DocumentGeometryUse::GeometryEditingSource) {
       return ResolveGeometryEditingView(geom_source, params, request.view, request.resolution,
-                                        request.footprint, pad_for_texture, post_padding);
+                                        request.footprint, texture_pass_count, post_padding);
     }
     return ResolveRenderGeometry(geom_source, params, request.view, request.resolution,
-                                 request.footprint, pad_for_texture, post_padding);
+                                 request.footprint, texture_pass_count, post_padding);
   };
-  plan.geometry = resolve({});
+  plan.geometry = resolve(global_texture_passes, {});
   BindGradePostAdjustments(plan, document);
   if (!plan.grade_post_adjustments.empty() &&
       !request.view.visible_rect_in_edit_space.IsFullFrame()) {
-    plan.geometry = resolve(GradePostViewportPadding(plan, drt));
+    const auto local_texture_passes = std::ranges::count_if(
+        plan.grade_post_adjustments, [](const BoundGradePostAdjustment& post) {
+          return post.params.behavior == static_cast<std::uint32_t>(AdjustmentBehavior::Texture);
+        });
+    if (local_texture_passes > std::numeric_limits<std::uint32_t>::max() - global_texture_passes) {
+      throw std::runtime_error("GraphCompiler: Texture pass count is out of range");
+    }
+    plan.geometry =
+        resolve(global_texture_passes + static_cast<std::uint32_t>(local_texture_passes),
+                GradePostViewportPadding(plan, drt));
   }
   plan.encode_geometry_resample = !IsIdentityResample(plan.geometry);
   BindDehaze(plan, document, document.Drt()->Params().DehazeStrength());

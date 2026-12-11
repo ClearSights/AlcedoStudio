@@ -357,7 +357,7 @@ TEST(GpuDagGeometry, TexturePaddingPreservesTheVisibleGridAndStaysInsideTheRotat
   view.visible_rect_in_edit_space = NormalizedRect{0.0f, 0.125f, 0.5f, 0.5f};
   view.viewport_extent            = Extent2D{72, 42};
   const auto original             = ResolveRenderGeometry(source, image, view, {}, {});
-  const auto padded               = ResolveRenderGeometry(source, image, view, {}, {}, true);
+  const auto padded               = ResolveRenderGeometry(source, image, view, {}, {}, 1);
   ASSERT_TRUE(padded.visible_render_rect.has_value());
   EXPECT_EQ(padded.visible_render_rect->x, 0);
   EXPECT_GT(padded.visible_render_rect->y, 0);
@@ -384,7 +384,7 @@ TEST(GpuDagGeometry, TexturePaddingPreservesProjectiveViewportCoordinates) {
   const ViewRequest view{.visible_rect_in_edit_space = {0.1f, 0.125f, 0.5f, 0.5f},
                          .viewport_extent = {72, 42}};
   const auto original = ResolveRenderGeometry(source, image, view, {}, {});
-  const auto padded = ResolveRenderGeometry(source, image, view, {}, {}, true);
+  const auto                padded   = ResolveRenderGeometry(source, image, view, {}, {}, 1);
   ASSERT_TRUE(original.projective);
   ASSERT_TRUE(padded.projective);
   ASSERT_TRUE(padded.visible_render_rect);

@@ -5,6 +5,7 @@
 
 [[vk::binding(0, 0)]] [vk::image_format("rgba32f")] RWTexture2D<float4> source_image;
 [[vk::binding(1, 0)]] [vk::image_format("rgba32f")] RWTexture2D<float4> destination_image;
+[[vk::binding(2, 0)]] [vk::image_format("r8")] RWTexture2D<float> mask_image;
 
 struct TexturePush {
   uint64_t source;
@@ -19,6 +20,8 @@ struct TexturePush {
   float luma_g;
   float luma_b;
   float reference_white_scale;
+  float grade_mix;
+  uint has_mask;
 };
 
 static const int kGroupEdge = 8;
@@ -169,7 +172,8 @@ void texture_adjust_rgba32f(uint3 group: SV_GroupID, uint3 thread: SV_GroupThrea
   const float gain = push.amount > 0.0f ? 0.80f : 0.75f;
   const float delta = clamp(gain * push.amount * detail, -0.25f, 0.25f);
   float4 result = ReadSource(pixel, push);
-  if (abs(delta) > 1e-6f) {
+  const float coverage = push.grade_mix * (push.has_mask != 0u ? mask_image[pixel] : 1.0f);
+  if (coverage > 0.0f && abs(delta) > 1e-6f) {
     const float3 light = DecodeLight(result.rgb, push.transfer);
     float factor = exp2(delta);
     if (delta > 0.0f && push.transfer != CE_TF_LINEAR) {
@@ -182,7 +186,8 @@ void texture_adjust_rgba32f(uint3 group: SV_GroupID, uint3 thread: SV_GroupThrea
         factor = min(factor, max(1.0f, ceiling));
       }
     }
-    result.rgb = EncodeLight(light * factor, push.transfer);
+    const float3 filtered = EncodeLight(light * factor, push.transfer);
+    result.rgb = coverage < 1.0f ? lerp(result.rgb, filtered, coverage) : filtered;
   }
   if (push.destination == 0) {
     destination_image[pixel] = result;
