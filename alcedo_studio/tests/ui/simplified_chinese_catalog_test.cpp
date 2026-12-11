@@ -40,11 +40,11 @@ using Catalog         = QMap<QString, CatalogMessages>;
 // to preserve translations outside the changed contexts.
 const QMap<QString, int>& ExpectedContextMessageCounts() {
   static const QMap<QString, int> counts = {
-      {QStringLiteral("AdjustmentTransferDialog"), 7},
+      {QStringLiteral("AdjustmentTransferDialog"), 8},
       {QStringLiteral("AdjustmentTransferItemPane"), 14},
       {QStringLiteral("AdjustmentTransferNodePane"), 4},
       {QStringLiteral("AdjustmentTransferVersionPane"), 4},
-      {QStringLiteral("CollectionsPanel"), 36},
+      {QStringLiteral("CollectionsPanel"), 39},
       {QStringLiteral("EditorAdjustmentHeader"), 4},
       {QStringLiteral("EditorAdjustmentStack"), 11},
       {QStringLiteral("EditorAiMaskPanel"), 40},
@@ -59,7 +59,7 @@ const QMap<QString, int>& ExpectedContextMessageCounts() {
       {QStringLiteral("EditorNodeMaskTypeRow"), 3},
       {QStringLiteral("EditorNodePortDelegate"), 2},
       {QStringLiteral("EditorNodesPanel"), 14},
-      {QStringLiteral("EditorPostProcessPanel"), 10},
+      {QStringLiteral("EditorPostProcessPanel"), 11},
       {QStringLiteral("EditorWhiteBalanceSection"), 6},
       {QStringLiteral("EditorWorkspaceRail"), 21},
       {QStringLiteral("InspectorToggleButton"), 4},
@@ -70,7 +70,7 @@ const QMap<QString, int>& ExpectedContextMessageCounts() {
   return counts;
 }
 
-constexpr int kExpectedTargetMessageTotal = 332;
+constexpr int kExpectedTargetMessageTotal = 337;
 
 /// Parses a Qt TS catalog into context -> messages. Numerus translations keep
 /// their combined <numerusform> text so placeholder checks stay meaningful.
@@ -320,6 +320,11 @@ TEST(SimplifiedChineseCatalogTest, CompiledCatalogTranslatesQmlAndCppContexts) {
   EXPECT_EQ(QCoreApplication::translate("alcedo::ui::EditorNodeController",
                                         "Only a Color Grade Mask Group can be removed"),
             QStringLiteral("只能移除色彩分级图层（蒙版组）"));
+
+  EXPECT_EQ(QCoreApplication::translate("EditorPostProcessPanel", "Texture"),
+            QStringLiteral("纹理"));
+  EXPECT_EQ(QCoreApplication::translate("EditorPostProcessPanel", "Grain and Halation"),
+            QStringLiteral("颗粒与光晕"));
 
   ASSERT_TRUE(QCoreApplication::removeTranslator(&translator));
 

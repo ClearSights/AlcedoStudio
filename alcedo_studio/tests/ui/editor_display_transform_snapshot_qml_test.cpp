@@ -8,6 +8,9 @@
 
 #include <gtest/gtest.h>
 
+#include <QAccessible>
+#include <QAccessibleActionInterface>
+#include <QAccessibleValueInterface>
 #include <QApplication>
 #include <QCoreApplication>
 #include <QEventLoop>
@@ -1585,10 +1588,10 @@ TEST(EditorDisplayTransformSnapshotQmlTest, NegativeScanSettingsFollowTheProject
 
 // The film print takes its halation from the film layers and its grain in the negative, with the
 // Film Grain slider and the Format selector of the Display Transform page. So the Post Processing
-// page has no Texture section with the film print, and it returns with its values with another
+// page hides Grain and Halation with Film Print, and restores the section with another
 // method.
 TEST(EditorDisplayTransformSnapshotQmlTest,
-     PostTextureSectionHidesForFilmPrintAndReturnsWithItsValues) {
+     PostGrainAndHalationHideForFilmPrintAndReturnWithTheirValues) {
   auto aldrt = MakeAldrtSnapshot();
   InsertPostStrength(aldrt, QStringLiteral("halation"), 0.25);
   InsertPostStrength(aldrt, QStringLiteral("film_grain"), 0.4);
@@ -1637,6 +1640,144 @@ TEST(EditorDisplayTransformSnapshotQmlTest,
   EXPECT_DOUBLE_EQ(model->property("value").toDouble(), stored);
   EXPECT_DOUBLE_EQ(grain_model->property("value").toDouble(), stored_grain);
   EXPECT_EQ(session.submitCount(), 0);
+}
+
+TEST(EditorDisplayTransformSnapshotQmlTest,
+     PostTextureAppearsAboveClarityAndKeepsItsValueInFilmPrint) {
+  auto document = alcedo::CreateDefaultPipelineDocument();
+  document.Drt()->SetTextureAmount(35.0f);
+  DisplayTransformSession session(ProjectedSnapshot(document), 0);
+  session.setActiveAdjustmentPanel(QStringLiteral("post"));
+  AdjustmentStackHarness harness(&session);
+  ASSERT_NE(harness.root(), nullptr) << harness.errors().toStdString();
+
+  auto* texture = harness.findModel<QQuickItem>(QStringLiteral("postTextureSlider"));
+  auto* clarity = harness.findModel<QQuickItem>(QStringLiteral("postClaritySlider"));
+  auto* grain   = harness.findModel<QQuickItem>(QStringLiteral("postFilmGrainSlider"));
+  auto* model   = harness.findModel<EditorAdjustmentValueModel>(QStringLiteral("postTextureModel"));
+  ASSERT_NE(texture, nullptr);
+  ASSERT_NE(clarity, nullptr);
+  ASSERT_NE(grain, nullptr);
+  ASSERT_NE(model, nullptr);
+  ASSERT_TRUE(WaitFor([&] { return texture->isVisible() && clarity->height() > 0; }));
+  EXPECT_LT(texture->mapToScene(QPointF{}).y(), clarity->mapToScene(QPointF{}).y());
+  EXPECT_TRUE(texture->isEnabled());
+  EXPECT_TRUE(grain->isVisible());
+  EXPECT_DOUBLE_EQ(model->value(), 35.0);
+
+  alcedo::DrtParameterUpdate update;
+  update.method = alcedo::DrtMethod::FilmPrint;
+  document.Drt()->Params().ApplyUpdate(update);
+  session.setAdjustmentSnapshot(ProjectedSnapshot(document));
+  ASSERT_TRUE(WaitFor([&] { return !grain->isVisible(); }));
+  EXPECT_TRUE(texture->isVisible());
+  EXPECT_TRUE(texture->isEnabled());
+  EXPECT_DOUBLE_EQ(model->value(), 35.0);
+
+  harness.root()->setProperty("controlsEnabled", false);
+  ASSERT_TRUE(WaitFor([&] { return !texture->isEnabled(); }));
+  harness.root()->setProperty("controlsEnabled", true);
+  session.setAdjustmentSnapshot(ProjectedSnapshot(alcedo::CreateDefaultPipelineDocument()));
+  ASSERT_TRUE(WaitFor([&] { return texture->isEnabled() && model->value() == 0.0; }));
+  EXPECT_EQ(session.submitCount(), 0);
+}
+
+TEST(EditorDisplayTransformSnapshotQmlTest, PostTextureNumericEditorExposesTheTextureName) {
+  DisplayTransformSession session(ProjectedSnapshot(alcedo::CreateDefaultPipelineDocument()), 0);
+  session.setActiveAdjustmentPanel(QStringLiteral("post"));
+  AdjustmentStackHarness harness(&session);
+  ASSERT_NE(harness.root(), nullptr) << harness.errors().toStdString();
+
+  auto* texture = harness.findModel<QQuickItem>(QStringLiteral("postTextureSlider"));
+  ASSERT_NE(texture, nullptr);
+  auto* input = texture->findChild<QQuickItem*>(QStringLiteral("adjustmentSliderValueInput"));
+  ASSERT_NE(input, nullptr);
+  input->forceActiveFocus();
+  ASSERT_TRUE(WaitFor([&] { return input->isVisible() && input->hasActiveFocus(); }));
+
+  const auto* accessible = QAccessible::queryAccessibleInterface(input);
+  ASSERT_NE(accessible, nullptr);
+  EXPECT_EQ(accessible->text(QAccessible::Name), QStringLiteral("Texture"));
+}
+
+TEST(EditorDisplayTransformSnapshotQmlTest,
+     PostTextureRailExposesItsValueAndAcceptsAccessibleSteps) {
+  auto document = alcedo::CreateDefaultPipelineDocument();
+  document.Drt()->SetTextureAmount(-38.0f);
+  DisplayTransformSession session(ProjectedSnapshot(document), 0);
+  session.setActiveAdjustmentPanel(QStringLiteral("post"));
+  AdjustmentStackHarness harness(&session);
+  ASSERT_NE(harness.root(), nullptr) << harness.errors().toStdString();
+
+  auto* texture = harness.findModel<QQuickItem>(QStringLiteral("postTextureSlider"));
+  ASSERT_NE(texture, nullptr);
+  auto* rail = texture->findChild<QQuickItem*>(QStringLiteral("adjustmentSliderRail"));
+  ASSERT_NE(rail, nullptr);
+  auto* accessible = QAccessible::queryAccessibleInterface(rail);
+  ASSERT_NE(accessible, nullptr);
+  auto* values  = accessible->valueInterface();
+  auto* actions = accessible->actionInterface();
+  ASSERT_NE(values, nullptr);
+  ASSERT_NE(actions, nullptr);
+  EXPECT_DOUBLE_EQ(values->currentValue().toDouble(), -38.0);
+  EXPECT_DOUBLE_EQ(values->minimumValue().toDouble(), -100.0);
+  EXPECT_DOUBLE_EQ(values->maximumValue().toDouble(), 100.0);
+  EXPECT_DOUBLE_EQ(values->minimumStepSize().toDouble(), 1.0);
+
+  actions->doAction(QAccessibleActionInterface::increaseAction());
+  ASSERT_TRUE(WaitFor([&] { return !session.settled().empty() && session.settled().back(); }));
+  EXPECT_EQ(session.fieldKeys().back(), QStringLiteral("texture"));
+  const auto* write = std::get_if<alcedo::EditorScalarWrite>(&session.writes().back());
+  ASSERT_NE(write, nullptr);
+  EXPECT_FLOAT_EQ(write->value, -37.0f);
+  EXPECT_DOUBLE_EQ(values->currentValue().toDouble(), -37.0);
+
+  const auto before_decrease = session.submitCount();
+  actions->doAction(QAccessibleActionInterface::decreaseAction());
+  ASSERT_TRUE(
+      WaitFor([&] { return session.submitCount() > before_decrease && session.settled().back(); }));
+  EXPECT_DOUBLE_EQ(values->currentValue().toDouble(), -38.0);
+}
+
+TEST(EditorDisplayTransformSnapshotQmlTest, PostTextureCommitsSignedKeyboardEntryAndResetsToZero) {
+  auto document = alcedo::CreateDefaultPipelineDocument();
+  document.Drt()->SetTextureAmount(27.0f);
+  DisplayTransformSession session(ProjectedSnapshot(document), 0);
+  session.setActiveAdjustmentPanel(QStringLiteral("post"));
+  AdjustmentStackHarness harness(&session);
+  ASSERT_NE(harness.root(), nullptr) << harness.errors().toStdString();
+  harness.resizeHeight(1100);
+
+  auto* texture = harness.findModel<QQuickItem>(QStringLiteral("postTextureSlider"));
+  auto* model   = harness.findModel<EditorAdjustmentValueModel>(QStringLiteral("postTextureModel"));
+  ASSERT_NE(texture, nullptr);
+  ASSERT_NE(model, nullptr);
+  auto* input = texture->findChild<QQuickItem*>(QStringLiteral("adjustmentSliderValueInput"));
+  auto* rail  = texture->findChild<QQuickItem*>(QStringLiteral("adjustmentSliderRail"));
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(rail, nullptr);
+  input->forceActiveFocus();
+  ASSERT_TRUE(WaitFor([&] { return input->isVisible() && input->hasActiveFocus(); }));
+
+  QTest::keyClick(harness.window(), Qt::Key_Minus);
+  QTest::keyClick(harness.window(), Qt::Key_3);
+  QTest::keyClick(harness.window(), Qt::Key_8);
+  QTest::keyClick(harness.window(), Qt::Key_Return);
+  ASSERT_TRUE(WaitFor([&] { return !session.settled().empty() && session.settled().back(); }));
+  EXPECT_EQ(session.fieldKeys().back(), QStringLiteral("texture"));
+  const auto* write = std::get_if<alcedo::EditorScalarWrite>(&session.writes().back());
+  ASSERT_NE(write, nullptr);
+  EXPECT_FLOAT_EQ(write->value, -38.0f);
+  EXPECT_DOUBLE_EQ(model->value(), -38.0);
+
+  const auto pos = rail->mapToScene(QPointF(rail->width() / 2.0, rail->height() / 2.0)).toPoint();
+  QTest::mouseDClick(harness.window(), Qt::LeftButton, {}, pos);
+  ASSERT_TRUE(WaitFor([&] { return model->value() == 0.0; }));
+  EXPECT_EQ(session.fieldKeys().back(), QStringLiteral("texture"));
+  EXPECT_TRUE(session.settled().back());
+  const auto* reset = std::get_if<alcedo::EditorScalarWrite>(&session.writes().back());
+  ASSERT_NE(reset, nullptr);
+  EXPECT_FLOAT_EQ(reset->value, 0.0f);
 }
 
 /// The panel snapshot of a document with the format @p format: with @p film_print, a film print of
