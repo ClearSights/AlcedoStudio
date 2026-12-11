@@ -201,6 +201,21 @@ struct ClarityTraits {
   static constexpr float            kMax            = 100.0f;
 };
 
+struct DehazeTraits {
+  using Payload = ScalarFloatPayload;
+  enum class Dirty : std::uint32_t { None = 0, Value = 1U << 0, All = Value };
+  static constexpr bool             kRequiredJsonKey = true;
+  static constexpr float            kDefault         = 0.0f;
+  static constexpr float            kMin             = -100.0f;
+  static constexpr float            kMax             = 100.0f;
+  static auto                       TypeId() -> const OperatorTypeId& { return type_ids::Dehaze(); }
+  static constexpr std::string_view kJsonKey        = "strength";
+  static constexpr std::string_view kDisplayName    = "Dehaze";
+  static constexpr std::string_view kInstanceSuffix = "dehaze";
+};
+
+using DehazeModel = ScalarOperatorModel<DehazeTraits>;
+
 struct HalationTraits {
   using Payload = ScalarFloatPayload;
   enum class Dirty : std::uint32_t { None = 0, Value = 1U << 0, All = Value };

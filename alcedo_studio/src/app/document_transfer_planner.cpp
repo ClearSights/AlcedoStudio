@@ -184,6 +184,8 @@ auto RemapGradeEntry(const TransferColorGradeValue& grade, TransferIdentitySourc
       const auto& base_adjustment = base->AdjustmentAt(index);
       if (auto* model = clean->FindAdjustmentByType(base_adjustment.Type())) {
         model->LoadJson(base_adjustment.ToJson());
+      } else if (IsColorGradeDetailAdjustment(base_adjustment.Type())) {
+        clean->RestoreDetailAdjustment(base_adjustment.Type(), base_adjustment.ToJson());
       }
     }
   }
@@ -200,13 +202,15 @@ auto RemapGradeEntry(const TransferColorGradeValue& grade, TransferIdentitySourc
   remapped.value.deletion_protected = clean->DeletionProtected();
   remapped.value.adjustments.clear();
   for (const auto& adjustment : grade.adjustments) {
-    auto* model = clean->FindAdjustmentByType(adjustment.type);
-    if (model == nullptr) {
-      Fail("clean Color Grade cannot place transfer adjustment type '" +
-           std::string{adjustment.type.Text()} + "'");
-    }
     try {
-      model->LoadJson(adjustment.params);
+      if (IsColorGradeDetailAdjustment(adjustment.type)) {
+        clean->RestoreDetailAdjustment(adjustment.type, adjustment.params);
+      } else if (auto* model = clean->FindAdjustmentByType(adjustment.type)) {
+        model->LoadJson(adjustment.params);
+      } else {
+        Fail("clean Color Grade cannot place transfer adjustment type '" +
+             std::string{adjustment.type.Text()} + "'");
+      }
     } catch (const std::exception& e) {
       Fail("transfer adjustment params failed to load for '" + std::string{adjustment.type.Text()} +
            "': " + e.what());

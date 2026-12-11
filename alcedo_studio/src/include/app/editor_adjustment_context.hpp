@@ -135,6 +135,13 @@ struct EditorAdjustmentContext {
 
 [[nodiscard]] auto FormatEditorImageExifLine(const EditorImageExifDisplay& display) -> std::string;
 
+/// Resolve an explicit Color Grade Detail target, including an absent optional entry.
+/// Reject an unknown field or missing grade without changing the document.
+[[nodiscard]] auto CompleteColorGradeDetailTarget(const PipelineDocument& document,
+                                                  const NodeId& grade_id, std::string field_key,
+                                                  std::string* error)
+    -> std::optional<EditorParameterTarget>;
+
 /// Panels the selected node kind may show. Geometry is Develop-only.
 [[nodiscard]] auto SupportedAdjustmentPanels(EditorNodeKind kind)
     -> std::span<const std::string_view>;

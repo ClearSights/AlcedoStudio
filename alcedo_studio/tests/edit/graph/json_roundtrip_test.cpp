@@ -125,6 +125,7 @@ TEST(GpuDagModelGraph, MultiGradeJsonRoundTripPreservesOwnersAndEdges) {
   ASSERT_NE(sharpen, nullptr);
   exposure->SetValue(0.75f);
   contrast->SetValue(40.0f);
+  grade_b->RestoreDetailAdjustment(type_ids::Clarity(), {{"clarity", -22.0}});
   clarity->SetValue(25.0f);
   sharpen->SetAmount(12.0f);
 
@@ -145,14 +146,21 @@ TEST(GpuDagModelGraph, MultiGradeJsonRoundTripPreservesOwnersAndEdges) {
                       ->Value(),
                   25.0f);
 
+  const auto* restored_grade_b =
+      dynamic_cast<const ColorGradeNodeModel*>(restored.Graph().FindNode(NodeId{"grade.b"}));
+  ASSERT_NE(restored_grade_b, nullptr);
+  const auto* grade_clarity = dynamic_cast<const ClarityModel*>(
+      restored_grade_b->FindAdjustmentByType(type_ids::Clarity()));
+  ASSERT_NE(grade_clarity, nullptr);
+  EXPECT_FLOAT_EQ(grade_clarity->Value(), -22.0f);
+
   auto malformed = json;
-  auto default_clarity =
-      BuiltinAdjustmentCatalog::Instance().CreateDefault(type_ids::Clarity());
+  auto default_halation = BuiltinAdjustmentCatalog::Instance().CreateDefault(type_ids::Halation());
   for (auto& node : malformed["nodes"]) {
     if (node.at("id") == "grade.primary") {
-      node["adjustments"].push_back({{"id", "grade.primary.clarity"},
-                                     {"type", std::string{type_ids::Clarity().Text()}},
-                                     {"params", default_clarity->ToJson()}});
+      node["adjustments"].push_back({{"id", "grade.primary.halation"},
+                                     {"type", std::string{type_ids::Halation().Text()}},
+                                     {"params", default_halation->ToJson()}});
     }
   }
   EXPECT_THROW((void)PipelineDocument::FromJson(malformed), std::runtime_error);

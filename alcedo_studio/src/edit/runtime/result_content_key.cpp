@@ -182,8 +182,9 @@ auto GradeCompileIndices(const ColorGradeNodeModel& grade) -> std::vector<std::s
 auto MixGrade(ContentHash& hash, const ColorGradeNodeModel& grade) -> void {
   hash.MixBool(grade.Enabled());
   hash.MixF32(grade.Mix());
-  hash.MixU64(grade.AdjustmentCount());
-  for (const auto index : GradeCompileIndices(grade)) {
+  const auto scene_order = GradeCompileIndices(grade);
+  hash.MixU64(scene_order.size());
+  for (const auto index : scene_order) {
     hash.MixText(grade.AdjustmentIdAt(index).Value());
     hash.MixText(grade.AdjustmentAt(index).Type().Text());
     hash.MixText(grade.AdjustmentAt(index).ToJson().dump());

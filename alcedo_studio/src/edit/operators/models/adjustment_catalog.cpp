@@ -45,6 +45,7 @@ BuiltinAdjustmentCatalog::BuiltinAdjustmentCatalog() {
   Register({type_ids::Lmt(), "LMT", MakeFactory<LmtModel>()});
   Register({type_ids::Texture(), "Texture", MakeFactory<TextureModel>()});
   Register({type_ids::Clarity(), "Clarity", MakeFactory<ClarityModel>()});
+  Register({type_ids::Dehaze(), "Dehaze", MakeFactory<DehazeModel>()});
   Register({type_ids::Sharpen(), "Sharpen", MakeFactory<SharpenModel>()});
   Register({type_ids::Halation(), "Halation", MakeFactory<HalationModel>()});
   Register({type_ids::FilmGrain(), "Film Grain", MakeFactory<FilmGrainModel>()});

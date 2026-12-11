@@ -54,6 +54,9 @@ auto AdjustmentDisplayName(const OperatorTypeId& type) -> std::string {
 }
 
 auto ColorGradeSectionFor(const OperatorTypeId& type) -> AdjustmentTransferItemSection {
+  if (IsColorGradeDetailAdjustment(type)) {
+    return AdjustmentTransferItemSection::Look;
+  }
   if (type == type_ids::Hls() || type == type_ids::Saturation() ||
       type == type_ids::Vibrance() || type == type_ids::ColorWheel()) {
     return AdjustmentTransferItemSection::Look;
@@ -301,7 +304,7 @@ auto BuildColorGradeItems(const ColorGradeNodeModel& grade, std::string* error)
 
   for (std::size_t index = 0; index < grade.AdjustmentCount(); ++index) {
     const auto& model = grade.AdjustmentAt(index);
-    if (OwnerOfAdjustment(model.Type()) != AdjustmentParameterOwner::ColorGrade) {
+    if (!CanOwnAdjustment(model.Type(), AdjustmentParameterOwner::ColorGrade)) {
       return Fail(error, "AdjustmentTransferCatalog: Color Grade adjustment " +
                              std::string{grade.AdjustmentIdAt(index).Value()} +
                              " is not Color Grade-owned");

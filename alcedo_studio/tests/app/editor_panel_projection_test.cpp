@@ -799,4 +799,32 @@ TEST(EditorPanelProjectionTest, LutWriteWithUnknownEncodingIsRejectedWithoutChan
   EXPECT_EQ(after, before);
 }
 
+TEST(EditorPanelProjectionTest, ExplicitGradeDetailProjectsNeutralAndEditedValuesIndependently) {
+  auto        document = CreateDefaultPipelineDocument();
+  std::string error;
+  const auto  grade =
+      CompleteColorGradeDetailTarget(document, document.PrimaryGrade()->Id(), "dehaze", &error);
+  const auto display = CompleteCurrentPanelParameterTarget(document, "dehaze", &error);
+  ASSERT_TRUE(grade.has_value()) << error;
+  ASSERT_TRUE(display.has_value()) << error;
+  ASSERT_TRUE(ApplyEditorParameterPatch(document, *display, {{"strength", 60.0}}, &error)) << error;
+  const auto            before = document.ToJson();
+  EditorPanelProjection projection;
+  ASSERT_TRUE(ProjectEditorPanelFields(document, std::span{&*grade, 1}, 5, &projection, &error))
+      << error;
+  ASSERT_NE(NestedOf(projection, "dehaze"), nullptr);
+  EXPECT_FLOAT_EQ(NestedOf(projection, "dehaze")->value, 0.0f);
+  EXPECT_EQ(document.ToJson(), before);
+  ASSERT_TRUE(ApplyEditorParameterPatch(document, *grade, {{"strength", -24.0}}, &error)) << error;
+  ASSERT_TRUE(ProjectEditorPanelFields(document, std::span{&*grade, 1}, 6, &projection, &error))
+      << error;
+  ASSERT_NE(NestedOf(projection, "dehaze"), nullptr);
+  EXPECT_FLOAT_EQ(NestedOf(projection, "dehaze")->value, -24.0f);
+  ASSERT_TRUE(ProjectEditorPanelFields(document, std::span{&*display, 1}, 7, &projection, &error))
+      << error;
+  ASSERT_NE(NestedOf(projection, "dehaze"), nullptr);
+  EXPECT_FLOAT_EQ(NestedOf(projection, "dehaze")->value, 60.0f);
+  EXPECT_FALSE(CompleteColorGradeDetailTarget(document, NodeId{"missing"}, "dehaze", &error));
+}
+
 }  // namespace alcedo

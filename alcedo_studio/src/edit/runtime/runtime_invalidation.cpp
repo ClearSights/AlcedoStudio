@@ -204,6 +204,9 @@ void RuntimeInvalidationState::CollectGradeChanges(
       origins.push_back(compiled.scene_output);
     }
     for (std::size_t index = 0; index < grade->AdjustmentCount(); ++index) {
+      if (IsColorGradeDetailAdjustment(grade->AdjustmentAt(index).Type())) {
+        continue;
+      }
       const AdjustmentKey key{compiled.node_id, grade->AdjustmentIdAt(index)};
       if (!ObserveRevision(last_adjustment_revision_, seen_adjustments, key,
                            grade->AdjustmentAt(index).Revision())) {

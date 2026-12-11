@@ -8,6 +8,7 @@
 
 #include "app/editor_aldrt_fields.hpp"
 #include "app/editor_pipeline_command_service.hpp"
+#include "edit/graph/adjustment_ownership.hpp"
 #include "edit/graph/aldrt_params.hpp"
 #include "edit/graph/color_grade_node_model.hpp"
 #include "edit/graph/develop_color_transform.hpp"
@@ -309,8 +310,34 @@ auto ReadGradeWhiteBalance(const PipelineDocument& document, const EditorParamet
                      out);
 }
 
+/// Read a Color Grade Detail amount directly from its model, or project the neutral amount.
+template <class Model, class ReadValue>
+auto ReadGradeDetailAmount(const PipelineDocument& document, const EditorParameterTarget& target,
+                           ReadValue read, std::string* error) -> std::optional<float> {
+  const auto* grade =
+      dynamic_cast<const ColorGradeNodeModel*>(document.Graph().FindNode(target.node_id));
+  if (grade == nullptr ||
+      target.adjustment_instance_id != MakeAdjustmentInstanceId(target.node_id, Model::TypeId())) {
+    SetError(error, "Invalid Color Grade Detail target: " + target.field_key);
+    return std::nullopt;
+  }
+  const auto* model = grade->FindAdjustment(target.adjustment_instance_id);
+  if (model == nullptr) return 0.0f;
+  const auto* typed = dynamic_cast<const Model*>(model);
+  if (typed == nullptr) {
+    SetError(error, "Adjustment Model type does not match field " + target.field_key);
+    return std::nullopt;
+  }
+  return (typed->*read)();
+}
+
 auto ReadTexture(const PipelineDocument& document, const EditorParameterTarget& target,
                  EditorPanelFieldPresentation* out, std::string* error) -> bool {
+  if (target.owner_kind == EditorParameterOwnerKind::ColorGrade) {
+    const auto amount =
+        ReadGradeDetailAmount<TextureModel>(document, target, &TextureModel::Value, error);
+    return amount && FinishField(target, EditorPanelScalarValue{"texture", *amount}, out);
+  }
   const auto* drt = document.Drt();
   if (target.owner_kind != EditorParameterOwnerKind::DrtPost || drt == nullptr ||
       drt->Id() != target.node_id || drt->TextureAdjustmentId() != target.adjustment_instance_id) {
@@ -321,6 +348,11 @@ auto ReadTexture(const PipelineDocument& document, const EditorParameterTarget& 
 
 auto ReadClarity(const PipelineDocument& document, const EditorParameterTarget& target,
                  EditorPanelFieldPresentation* out, std::string* error) -> bool {
+  if (target.owner_kind == EditorParameterOwnerKind::ColorGrade) {
+    const auto amount =
+        ReadGradeDetailAmount<ClarityModel>(document, target, &ClarityModel::Value, error);
+    return amount && FinishField(target, EditorPanelScalarValue{"clarity", *amount}, out);
+  }
   return ReadDrtFlatScalar<ClarityModel>(document, target, "clarity", out, error);
 }
 
@@ -331,6 +363,12 @@ auto ReadHalation(const PipelineDocument& document, const EditorParameterTarget&
 
 auto ReadDrtFilterStrength(const PipelineDocument& document, const EditorParameterTarget& target,
                            EditorPanelFieldPresentation* out, std::string* error) -> bool {
+  if (target.owner_kind == EditorParameterOwnerKind::ColorGrade && target.field_key == "dehaze") {
+    const auto amount =
+        ReadGradeDetailAmount<DehazeModel>(document, target, &DehazeModel::Value, error);
+    return amount &&
+           FinishField(target, EditorPanelNestedScalarValue{"dehaze", "strength", *amount}, out);
+  }
   if (target.owner_kind != EditorParameterOwnerKind::DrtPost) {
     return SetError(error, target.field_key + " panel field requires a DRT target");
   }
@@ -385,6 +423,12 @@ auto ReadFilmGrain(const PipelineDocument& document, const EditorParameterTarget
 
 auto ReadSharpen(const PipelineDocument& document, const EditorParameterTarget& target,
                  EditorPanelFieldPresentation* out, std::string* error) -> bool {
+  if (target.owner_kind == EditorParameterOwnerKind::ColorGrade) {
+    const auto amount =
+        ReadGradeDetailAmount<SharpenModel>(document, target, &SharpenModel::Amount, error);
+    return amount &&
+           FinishField(target, EditorPanelNestedScalarValue{"sharpen", "offset", *amount}, out);
+  }
   const auto* model = DrtAdjustment(document, target, error);
   if (model == nullptr) {
     return false;

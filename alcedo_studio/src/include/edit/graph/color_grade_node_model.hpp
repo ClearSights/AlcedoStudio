@@ -148,6 +148,10 @@ class ColorGradeNodeModel final : public INodeModel {
    */
   void InsertAdjustment(std::size_t index, AdjustmentInstanceId id,
                         std::unique_ptr<IOperatorModel> model);
+  /// Restore a complete Detail value, or remove its canonical entry for an empty JSON object.
+  /// Validates the type and all properties before changing the grade.
+  void RestoreDetailAdjustment(const OperatorTypeId& type, const nlohmann::json& params);
+
   void RemoveAdjustment(const AdjustmentInstanceId& id);
   void MoveAdjustment(const AdjustmentInstanceId& id, std::size_t index);
 

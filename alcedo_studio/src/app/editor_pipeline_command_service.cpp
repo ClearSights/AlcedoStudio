@@ -17,6 +17,7 @@
 #include "app/dcp_camera_profile_binding.hpp"
 #include "app/editor_aldrt_fields.hpp"
 #include "app/editor_parameter_write.hpp"
+#include "edit/graph/adjustment_ownership.hpp"
 #include "edit/graph/color_grade_node_model.hpp"
 #include "edit/graph/develop_node_model.hpp"
 #include "edit/graph/drt_node_model.hpp"
@@ -118,6 +119,23 @@ auto ApplyEditorParameterPatch(PipelineDocument& document, const EditorParameter
 
 auto ApplyEditorParameterValue(PipelineDocument& document, const EditorParameterTarget& target,
                                const nlohmann::json& value, std::string* error) -> bool {
+  if (target.owner_kind == EditorParameterOwnerKind::ColorGrade) {
+    if (const auto* type = ColorGradeDetailType(target.field_key); type != nullptr) {
+      const auto target_error = DescribeEditorParameterTargetError(target, target.field_key);
+      if (!target_error.empty()) return SetError(error, target_error);
+      auto* grade = dynamic_cast<ColorGradeNodeModel*>(document.Graph().FindNode(target.node_id));
+      if (grade == nullptr ||
+          target.adjustment_instance_id != MakeAdjustmentInstanceId(target.node_id, *type)) {
+        return SetError(error, "Invalid Color Grade Detail target: " + target.field_key);
+      }
+      try {
+        grade->RestoreDetailAdjustment(*type, value);
+        return true;
+      } catch (const std::exception& ex) {
+        return SetError(error, ex.what());
+      }
+    }
+  }
   if (target.field_key == "texture" && value.is_object() && value.empty()) {
     auto* drt = document.Drt();
     if (target.owner_kind != EditorParameterOwnerKind::DrtPost || drt == nullptr ||
@@ -164,6 +182,14 @@ auto ReadEditorParameterJson(const PipelineDocument& document, const EditorParam
           return false;
         }
         const auto* model = grade->FindAdjustment(target.adjustment_instance_id);
+        if (const auto* type = ColorGradeDetailType(target.field_key); type != nullptr) {
+          if (target.adjustment_instance_id != MakeAdjustmentInstanceId(grade->Id(), *type) ||
+              (model != nullptr && model->Type() != *type)) {
+            return SetError(error, "Invalid Color Grade Detail target: " + target.field_key);
+          }
+          *json = model == nullptr ? nlohmann::json::object() : model->ToJson();
+          return true;
+        }
         if (model == nullptr) {
           return SetError(error, "Adjustment instance is missing: " +
                                      std::string(target.adjustment_instance_id.Value()));

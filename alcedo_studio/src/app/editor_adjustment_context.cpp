@@ -11,6 +11,7 @@
 
 #include "app/editor_aldrt_fields.hpp"
 #include "app/editor_pipeline_command_service.hpp"
+#include "edit/graph/adjustment_ownership.hpp"
 #include "edit/graph/color_grade_node_model.hpp"
 #include "edit/graph/develop_node_model.hpp"
 #include "edit/graph/drt_node_model.hpp"
@@ -271,6 +272,26 @@ auto FieldOwnerParameterTarget(const PipelineDocument& document, const NodeId& s
     }
   }
   return CompleteCurrentPanelParameterTarget(document, std::move(field_key), error);
+}
+
+auto CompleteColorGradeDetailTarget(const PipelineDocument& document, const NodeId& grade_id,
+                                    std::string field_key, std::string* error)
+    -> std::optional<EditorParameterTarget> {
+  const auto* type  = ColorGradeDetailType(field_key);
+  const auto* grade = dynamic_cast<const ColorGradeNodeModel*>(document.Graph().FindNode(grade_id));
+  if (type == nullptr || grade == nullptr) {
+    SetError(error, "Color Grade Detail requires an existing grade and a Detail field");
+    return std::nullopt;
+  }
+  const auto id = MakeAdjustmentInstanceId(grade_id, *type);
+  if (const auto* model = grade->FindAdjustment(id); model != nullptr && model->Type() != *type) {
+    SetError(error, "Color Grade Detail ID conflicts with another adjustment");
+    return std::nullopt;
+  }
+  return EditorParameterTarget{.owner_kind             = EditorParameterOwnerKind::ColorGrade,
+                               .node_id                = grade_id,
+                               .adjustment_instance_id = id,
+                               .field_key              = std::move(field_key)};
 }
 
 auto CompleteSelectedNodeParameterTarget(const PipelineDocument& document,

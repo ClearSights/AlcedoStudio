@@ -47,6 +47,10 @@ inline auto Clarity() -> const OperatorTypeId& {
   static const OperatorTypeId id{"alcedo.adjustment.clarity"};
   return id;
 }
+inline auto Dehaze() -> const OperatorTypeId& {
+  static const OperatorTypeId id{"alcedo.adjustment.dehaze"};
+  return id;
+}
 inline auto Halation() -> const OperatorTypeId& {
   static const OperatorTypeId id{"alcedo.adjustment.halation"};
   return id;

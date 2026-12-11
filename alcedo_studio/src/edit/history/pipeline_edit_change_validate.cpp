@@ -9,6 +9,7 @@
 #include <string_view>
 #include <type_traits>
 
+#include "edit/graph/adjustment_ownership.hpp"
 #include "edit/graph/drt_node_model.hpp"
 #include "edit/graph/pipeline_document.hpp"
 #include "edit/history/pipeline_edit_change.hpp"
@@ -38,6 +39,20 @@ void ValidateDehazeValue(const nlohmann::json& value) {
 
 void ValidateSetParameter(const SetParameterChange& change) {
   ValidateParameterTarget(change.target);
+  if (change.target.owner_kind == PipelineParameterOwnerKind::ColorGrade) {
+    if (const auto* type = ColorGradeDetailType(change.target.field_key); type != nullptr) {
+      if (change.target.adjustment_instance_id !=
+          MakeAdjustmentInstanceId(change.target.node_id, *type)) {
+        Fail("SetParameter requires the canonical Color Grade Detail adjustment ID");
+      }
+      for (const auto* value : {&change.before_value, &change.after_value}) {
+        if (!value->is_object() || !value->empty()) {
+          ValidateColorGradeDetailParams(*type, *value);
+        }
+      }
+      return;
+    }
+  }
   if (change.target.field_key == "dehaze") {
     if (change.target.owner_kind != PipelineParameterOwnerKind::DrtPost ||
         !change.target.adjustment_instance_id.Empty()) {

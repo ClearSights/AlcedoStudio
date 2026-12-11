@@ -15,6 +15,7 @@
 #include "edit/graph/graph_ids.hpp"
 #include "edit/operators/models/i_operator_model.hpp"
 #include "edit/operators/models/operator_type_id.hpp"
+#include "json.hpp"
 
 namespace alcedo {
 
@@ -105,6 +106,23 @@ enum class ColorGradeCompileGroup : std::uint8_t {
 [[nodiscard]] auto ColorGradeCompileIndexOrder(std::span<const OperatorTypeId> types)
     -> std::vector<std::size_t>;
 
+/// Resolve a Detail field stored on a Color Grade, or return null for other fields.
+[[nodiscard]] auto ColorGradeDetailType(std::string_view field) -> const OperatorTypeId*;
+
+/// Detail adjustments are stored on the grade and excluded from the scene-grade order.
+[[nodiscard]] auto IsColorGradeDetailAdjustment(const OperatorTypeId& type) -> bool;
+
+/// Test whether the type is permitted on this owner, including shared Detail types.
+[[nodiscard]] auto CanOwnAdjustment(const OperatorTypeId& type, AdjustmentParameterOwner owner)
+    -> bool;
+
+/// Reject non-finite or out-of-range values for a stored Detail property.
+void ValidateColorGradeDetailNumber(std::string_view property, double value);
+
+/// Reject malformed, incomplete, or out-of-range parameters for a stored Detail instance.
+void ValidateColorGradeDetailParams(const OperatorTypeId& type, const nlohmann::json& params);
+
+/// Return the default owner for types shared by more than one node.
 [[nodiscard]] auto OwnerOfAdjustment(const OperatorTypeId& type) -> AdjustmentParameterOwner;
 
 /**

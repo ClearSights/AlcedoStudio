@@ -130,6 +130,46 @@ TEST(PipelineHistoryApplierTest, FirstTextureEditReplaysAndUndoRestoresAnAbsentM
   EXPECT_FLOAT_EQ(document.Drt()->TextureAmount(), -37.0f);
 }
 
+TEST(PipelineHistoryApplierTest, GradeDetailUndoRestoresAbsentEntry) {
+  auto       document  = CreateDefaultPipelineDocument();
+  const auto root      = CanonicalPipelineDocumentJson(document);
+  const auto root_id   = ComputeRootId(42, document, std::nullopt);
+  const auto test_edit = [&](const char* field, const nlohmann::json& value) {
+    SCOPED_TRACE(field);
+    const auto  target = test::ColorGradeFieldTarget(field);
+    const auto  absent = nlohmann::json::object();
+    const auto  batch  = MakeSetParameterBatch(target, absent, value, true, true, "Primary Grade");
+    const auto  replay = PipelineEditBatch::FromJSON(batch.CanonicalJSON());
+    std::string error;
+    ASSERT_TRUE(
+        ApplyPipelineEditBatch(document, replay, PipelineEditApplyDirection::Forward, &error))
+        << error;
+    const auto edited_id = ComputeRootId(42, document, std::nullopt);
+    const auto stored    = EncodePipelineRootState(42, document, std::nullopt);
+    const auto reopened  = DecodePipelineRootState(nlohmann::json::parse(stored.dump()), edited_id);
+    nlohmann::json read;
+    ASSERT_TRUE(ReadEditorParameterJson(reopened.document, target, &read, &error)) << error;
+    EXPECT_EQ(read, value);
+    const auto edited = CanonicalPipelineDocumentJson(document);
+    ASSERT_TRUE(
+        ApplyPipelineEditBatch(document, replay, PipelineEditApplyDirection::Inverse, &error))
+        << error;
+    EXPECT_EQ(CanonicalPipelineDocumentJson(document), root);
+    EXPECT_EQ(ComputeRootId(42, document, std::nullopt), root_id);
+    ASSERT_TRUE(
+        ApplyPipelineEditBatch(document, replay, PipelineEditApplyDirection::Forward, &error))
+        << error;
+    EXPECT_EQ(CanonicalPipelineDocumentJson(document), edited);
+    ASSERT_TRUE(
+        ApplyPipelineEditBatch(document, replay, PipelineEditApplyDirection::Inverse, &error))
+        << error;
+  };
+  test_edit("texture", {{"texture", -20.0}});
+  test_edit("clarity", {{"clarity", 0.0}});
+  test_edit("dehaze", {{"strength", 25.0}});
+  test_edit("sharpen", {{"amount", 0.0}, {"radius", 7.0}, {"threshold", 0.5}});
+}
+
 TEST(PipelineHistoryApplierTest, FirstChangeMismatchLeavesDocumentUnchanged) {
   auto        document = CreateDefaultPipelineDocument();
   const auto  start    = CanonicalPipelineDocumentJson(document);

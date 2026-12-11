@@ -29,7 +29,7 @@ auto DirectRgbSource() -> DevelopCompileSource {
 
 }  // namespace
 
-TEST(GpuDagModelGraph, PostAdjustmentsRejectGradeOwnership) {
+TEST(GpuDagModelGraph, HalationRemainsDisplayOwnedAndTheDisplayRequiresItsExistingAdjustments) {
   auto document = CreateDefaultPipelineDocument();
   auto* grade   = document.PrimaryGrade();
   auto* drt     = document.Drt();
@@ -39,13 +39,12 @@ TEST(GpuDagModelGraph, PostAdjustmentsRejectGradeOwnership) {
   EXPECT_NE(drt->FindAdjustmentByType(type_ids::Clarity()), nullptr);
 
   const auto before = document.ToJson();
-  auto       clarity =
-      BuiltinAdjustmentCatalog::Instance().CreateDefault(type_ids::Clarity());
-  ASSERT_NE(clarity, nullptr);
-  EXPECT_THROW(grade->InsertAdjustment(grade->AdjustmentCount(),
-                                       AdjustmentInstanceId{"grade.primary.clarity"},
-                                       std::move(clarity)),
-               std::runtime_error);
+  auto       halation = BuiltinAdjustmentCatalog::Instance().CreateDefault(type_ids::Halation());
+  ASSERT_NE(halation, nullptr);
+  EXPECT_THROW(
+      grade->InsertAdjustment(grade->AdjustmentCount(),
+                              AdjustmentInstanceId{"grade.primary.halation"}, std::move(halation)),
+      std::runtime_error);
   EXPECT_EQ(document.ToJson(), before);
 
   auto exposure =
@@ -57,12 +56,10 @@ TEST(GpuDagModelGraph, PostAdjustmentsRejectGradeOwnership) {
   EXPECT_EQ(document.ToJson(), before);
 
   auto grade_json = grade->ToJson();
-  auto default_clarity =
-      BuiltinAdjustmentCatalog::Instance().CreateDefault(type_ids::Clarity());
-  grade_json["adjustments"].push_back(
-      {{"id", "grade.primary.clarity"},
-       {"type", std::string{type_ids::Clarity().Text()}},
-       {"params", default_clarity->ToJson()}});
+  auto default_halation = BuiltinAdjustmentCatalog::Instance().CreateDefault(type_ids::Halation());
+  grade_json["adjustments"].push_back({{"id", "grade.primary.halation"},
+                                       {"type", std::string{type_ids::Halation().Text()}},
+                                       {"params", default_halation->ToJson()}});
   EXPECT_THROW(ColorGradeNodeModel::FromJson(grade_json), std::runtime_error);
 
   auto document_json = document.ToJson();
@@ -107,6 +104,54 @@ TEST(GpuDagModelGraph, PostAdjustmentsRejectGradeOwnership) {
   const auto plan = GraphCompiler::CompileStatic(document, DirectRgbSource());
   ASSERT_EQ(plan.drt.post_adjustments.size(), 4u);
   EXPECT_EQ(plan.drt.post_adjustments[0].type, type_ids::Clarity());
+}
+
+TEST(GpuDagModelGraph, GradeDetailRoundTripsWithoutChangingTheSceneGradePlan) {
+  auto       document = CreateDefaultPipelineDocument();
+  const auto original = document.ToJson();
+  EXPECT_EQ(PipelineDocument::FromJson(original).ToJson(), original);
+  const auto before = GraphCompiler::CompileStatic(document, DirectRgbSource());
+  auto*      grade  = document.PrimaryGrade();
+  grade->RestoreDetailAdjustment(type_ids::Texture(), {{"texture", -25.0}});
+  grade->RestoreDetailAdjustment(type_ids::Clarity(), {{"clarity", 45.0}});
+  grade->RestoreDetailAdjustment(type_ids::Dehaze(), {{"strength", -15.0}});
+  grade->RestoreDetailAdjustment(type_ids::Sharpen(),
+                                 {{"amount", 0.0}, {"radius", 5.0}, {"threshold", 0.25}});
+  const auto reopened = PipelineDocument::FromJson(document.ToJson());
+  EXPECT_EQ(reopened.ToJson(), document.ToJson());
+  const auto after = GraphCompiler::CompileStatic(reopened, DirectRgbSource());
+  EXPECT_EQ(after.static_key, before.static_key);
+  EXPECT_EQ(after.grade_nodes.front().adjustments.size(),
+            before.grade_nodes.front().adjustments.size());
+  EXPECT_EQ(after.drt.post_adjustments.size(), before.drt.post_adjustments.size());
+  EXPECT_FLOAT_EQ(reopened.Drt()->TextureAmount(), 0.0f);
+  EXPECT_FLOAT_EQ(reopened.Drt()->Params().DehazeStrength(), 0.0f);
+}
+
+TEST(GpuDagModelGraph, GradeDetailRejectsDuplicateIdsWrongOwnersAndInvalidStoredValues) {
+  auto  document = CreateDefaultPipelineDocument();
+  auto* grade    = document.PrimaryGrade();
+  grade->RestoreDetailAdjustment(type_ids::Dehaze(), {{"strength", 25.0}});
+  auto  json        = grade->ToJson();
+  auto& adjustments = json.at("adjustments");
+  auto  detail      = adjustments.back();
+  adjustments.push_back(detail);
+  EXPECT_THROW(ColorGradeNodeModel::FromJson(json), std::invalid_argument);
+  adjustments.erase(adjustments.size() - 1);
+  adjustments.back()["id"] = "grade.other.dehaze";
+  EXPECT_THROW(ColorGradeNodeModel::FromJson(json), std::invalid_argument);
+  adjustments.back()                       = detail;
+  adjustments.back()["params"]["strength"] = 101;
+  EXPECT_THROW(ColorGradeNodeModel::FromJson(json), std::invalid_argument);
+  adjustments.back()["params"] = nlohmann::json::object();
+  EXPECT_THROW(ColorGradeNodeModel::FromJson(json), std::invalid_argument);
+  adjustments.back()         = detail;
+  adjustments.back()["type"] = "alcedo.adjustment.future_detail";
+  EXPECT_THROW(ColorGradeNodeModel::FromJson(json), std::runtime_error);
+  EXPECT_THROW(document.Drt()->InsertAdjustment(
+                   document.Drt()->AdjustmentCount(), AdjustmentInstanceId{"drt.dehaze"},
+                   BuiltinAdjustmentCatalog::Instance().CreateDefault(type_ids::Dehaze())),
+               std::runtime_error);
 }
 
 }  // namespace alcedo

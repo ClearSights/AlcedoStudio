@@ -7,17 +7,21 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 
 #include "app/dcp_camera_profile_binding.hpp"
 #include "app/editor_adjustment_types.hpp"
 #include "app/editor_aldrt_fields.hpp"
 #include "app/editor_crop_aspect.hpp"
+#include "edit/graph/adjustment_ownership.hpp"
 #include "edit/graph/color_grade_node_model.hpp"
 #include "edit/graph/develop_node_model.hpp"
 #include "edit/graph/drt_node_model.hpp"
 #include "edit/graph/image_geometry_model.hpp"
 #include "edit/graph/pipeline_document.hpp"
+#include "edit/operators/models/adjustment_catalog.hpp"
+#include "edit/operators/models/builtin_type_ids.hpp"
 #include "edit/operators/models/cat02_white_balance_model.hpp"
 #include "edit/operators/models/color_wheel_model.hpp"
 #include "edit/operators/models/curve_model.hpp"
@@ -76,6 +80,57 @@ void ApplyScalarValue(IOperatorModel& base, std::string_view field, float value)
     throw std::invalid_argument("Adjustment Model type does not match field " + std::string{field});
   }
   model->SetValue(value);
+}
+
+/// Validate all Detail properties before updating or inserting the grade's model.
+void ApplyColorGradeDetailWrite(ColorGradeNodeModel& grade, const OperatorTypeId& type,
+                                const EditorParameterTarget& target,
+                                const EditorParameterWrite&  write) {
+  const auto& field = target.field_key;
+  const auto& id    = target.adjustment_instance_id;
+  if (id != MakeAdjustmentInstanceId(grade.Id(), type)) {
+    throw std::invalid_argument("Invalid Color Grade Detail target: " + field);
+  }
+  const auto* current = std::as_const(grade).FindAdjustment(id);
+  if (current != nullptr && current->Type() != type) {
+    throw std::invalid_argument("Color Grade Detail ID conflicts with another adjustment");
+  }
+  bool is_default;
+  if (type == type_ids::Sharpen()) {
+    const auto& update = RequireWrite<SharpenUpdate>(write, field);
+    if (update.amount) ValidateColorGradeDetailNumber("amount", *update.amount);
+    if (update.radius) ValidateColorGradeDetailNumber("radius", *update.radius);
+    if (update.threshold) ValidateColorGradeDetailNumber("threshold", *update.threshold);
+    const SharpenPayload defaults;
+    is_default = update.amount.value_or(defaults.amount) == defaults.amount &&
+                 update.radius.value_or(defaults.radius) == defaults.radius &&
+                 update.threshold.value_or(defaults.threshold) == defaults.threshold;
+  } else {
+    const float value = RequireWrite<EditorScalarWrite>(write, field).value;
+    ValidateColorGradeDetailNumber(field, value);
+    is_default = value == 0.0f;
+  }
+  const auto apply = [&](IOperatorModel& model) {
+    if (type == type_ids::Sharpen()) {
+      auto* sharpen = dynamic_cast<SharpenModel*>(&model);
+      if (sharpen == nullptr)
+        throw std::invalid_argument("Color Grade Sharpen model type mismatch");
+      sharpen->ApplyUpdate(RequireWrite<SharpenUpdate>(write, field));
+    } else {
+      const float value = RequireWrite<EditorScalarWrite>(write, field).value;
+      if (type == type_ids::Texture()) ApplyScalarValue<TextureModel>(model, field, value);
+      if (type == type_ids::Clarity()) ApplyScalarValue<ClarityModel>(model, field, value);
+      if (type == type_ids::Dehaze()) ApplyScalarValue<DehazeModel>(model, field, value);
+    }
+  };
+  if (current != nullptr) {
+    apply(*grade.FindAdjustment(id));
+  } else if (!is_default) {
+    auto model = BuiltinAdjustmentCatalog::Instance().CreateDefault(type);
+    if (model == nullptr) throw std::logic_error("Missing Color Grade Detail factory: " + field);
+    apply(*model);
+    grade.InsertAdjustment(grade.AdjustmentCount(), id, std::move(model));
+  }
 }
 
 void ApplyColorGradeWrite(IOperatorModel& model, std::string_view field,
@@ -200,6 +255,10 @@ auto ApplyEditorParameterWrite(PipelineDocument& document, const EditorParameter
         auto* grade = ColorGradeOf(document, target.node_id, error);
         if (grade == nullptr) {
           return false;
+        }
+        if (const auto* type = ColorGradeDetailType(target.field_key); type != nullptr) {
+          ApplyColorGradeDetailWrite(*grade, *type, target, write);
+          return true;
         }
         auto* model = grade->FindAdjustment(target.adjustment_instance_id);
         if (model == nullptr) {

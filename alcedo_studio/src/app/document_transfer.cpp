@@ -379,7 +379,19 @@ void ValidateDocumentTransfer(const AdjustmentTransferPackage& package) {
         Fail("transfer Color Grade has duplicate adjustment type '" +
              std::string{adjustment.type.Text()} + "'");
       }
-      ValidateAdjustmentParams(adjustment, "transfer Color Grade");
+      if (IsColorGradeDetailAdjustment(adjustment.type)) {
+        if (adjustment.source_id !=
+            MakeAdjustmentInstanceId(grade.source_node_id, adjustment.type)) {
+          Fail("transfer Color Grade Detail requires a canonical adjustment ID");
+        }
+        try {
+          ValidateColorGradeDetailParams(adjustment.type, adjustment.params);
+        } catch (const std::exception& ex) {
+          Fail("transfer Color Grade Detail has invalid params: " + std::string{ex.what()});
+        }
+      } else {
+        ValidateAdjustmentParams(adjustment, "transfer Color Grade");
+      }
     }
     if (grade.masks.has_value()) {
       if (HasDuplicateOrEmptyMaskId(*grade.masks)) {

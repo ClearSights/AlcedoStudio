@@ -1,7 +1,7 @@
 # Masked Detail adjustments
 
 - Date 2026-12-10
-- Status Planned
+- Status MD1 complete. MD2–MD6 planned.
 - Source audit `dev` at `01c109d361c43272fbeb92a46f934b6b3e81d4c8`
 
 ## Product decisions
@@ -219,7 +219,7 @@ editor users until all four effects render and replay.
 
 | Phase | Result | Main modules | Dependency | Expected diff | Status |
 | --- | --- | --- | --- | ---: | --- |
-| MD1 | Grade ownership, parameter edits, history, and transfer | Graph, history, app | Audited source | 750–1,500 lines | Planned |
+| MD1 | Grade ownership, parameter edits, history, and transfer | Graph, history, app | Audited source | 750–1,500 lines | Complete |
 | MD2 | Mask lifetime, post scheduling, geometry, masked Clarity and Sharpen | Compiler, workspace, geometry, Vulkan | MD1 | 950–1,750 lines | Planned |
 | MD3 | Masked Texture and encoding checks | Vulkan Texture, DRT executor | MD2 | 400–850 lines | Planned |
 | MD4 | Masked Dehaze with shared analysis | Scene executor, Dehaze, result keys | MD2 | 650–1,250 lines | Planned |
@@ -244,6 +244,56 @@ checks a modified Amount with an invalid Threshold in the same update.
 
 **Completion.** Record the model and replay call chains, test counts, and old-document
 root identity evidence.
+
+#### MD1 completion record (2026-12-11)
+
+**Status.** Complete on `design/masked-detail-adjustments` from design commit `10b5e22a3`.
+Grade Detail entries use canonical owner IDs and remain optional. A neutral first write
+can leave an entry absent. A nondefault Sharpen Radius or Threshold is stored even when
+Amount is zero. Restore preserves an explicitly stored neutral entry and removes an entry
+when undo returns to the absent state. Grade transfer copies selected Detail entries and
+preserves independent Display Transform values. The current scene-grade compiler and
+result keys exclude these entries. The existing panel keeps its current whole-image routing.
+
+**Success.** `CompleteColorGradeDetailTarget` → typed field write → validated update or
+optional insertion in `ColorGradeNodeModel` → `ReadEditorParameterJson` → typed
+`SetParameterChange` → replay through `RestoreDetailAdjustment` → reopened root.
+Transfer captures the selected entries → validates the package on import → remaps the
+canonical IDs in `DocumentTransferPlanner` → applies the grade insertion through history.
+
+**Failure.** A mismatched ID, wrong owner, duplicate instance, invalid property, or invalid
+stored value fails before the owner edit or transfer changes the live document.
+
+**Verification.** Windows Debug built eight targeted test binaries. CTest discovered and
+passed 458 of 458 cases in 29.14 seconds with zero failures or skips. The
+graph tests preserve scene-plan identity and reject invalid stored Detail. The history test
+reopens the serialized root, restores its original bytes and root ID on undo, and verifies
+redo. The service tests preserve all Sharpen fields on an invalid patch and verify Clarity
+and Texture owner independence. Transfer tests reject malformed package values and check
+the copied values and canonical IDs. Existing document checkpoint fixtures still pass.
+The first run found two legacy assertions that grade Clarity must fail. Their replacements
+test grade and whole-image independence and preserve the wrong-owner check for Halation.
+
+Use the 14.44 environment to match the compiler already configured in this worktree.
+The shared OpenCV build on this machine requires its installed `cudart64_12.dll` beside
+the test executables. The final build used that runtime dependency for the targeted tests.
+
+```powershell
+$env:VCToolsVersion = '14.44.35207'
+$vcpkgDebugBin = 'C:/Users/Haidong/Data/Photography/AlcedoStudio/vcpkg/installed/x64-windows/debug/bin'
+$env:PATH = "$vcpkgDebugBin;$env:CUDA_PATH\bin;$env:PATH"
+cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target GpuDagModelGraphTest PipelineDocumentCheckpointTest PipelineEditBatchTest PipelineHistoryApplierTest DocumentTransferTest EditorPipelineCommandServiceTest EditorPanelProjectionTest AdjustmentTransferCatalogTest
+cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target GpuDagModelGraphTest EditorPipelineCommandServiceTest
+$md1Tests = '^(GpuDagModelGraphTest|PipelineDocumentCheckpointTest|PipelineEditBatchTest|PipelineHistoryApplierTest|DocumentTransferTest|EditorPipelineCommandServiceTest|EditorPanelProjectionTest|AdjustmentTransferCatalogTest)\.'
+ctest --test-dir build/debug -N -R $md1Tests
+ctest --test-dir build/debug --output-on-failure --no-tests=error -R $md1Tests
+```
+
+**Scope and limits.** The two new transfer cases use the existing package and paste
+fixtures in `document_transfer_test.cpp`. The file now has 1,461 lines. A future split can
+separate package import validation from document paste and history integration while
+sharing the existing fixture support. This phase ran the headless panel projection suite.
+The live UI, other platforms, and later render phases have no verification in this record.
 
 ### MD2 — Masked Clarity and Sharpen
 

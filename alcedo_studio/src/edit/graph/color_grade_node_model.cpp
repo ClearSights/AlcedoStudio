@@ -22,6 +22,7 @@
 #endif
 #include "edit/mask/mask_model.hpp"
 #include "edit/operators/models/adjustment_catalog.hpp"
+#include "edit/operators/models/sharpen_model.hpp"
 
 namespace alcedo {
 namespace {
@@ -147,6 +148,9 @@ auto ColorGradeNodeModel::FromJson(const nlohmann::json& json)
       }
       RequireAdjustmentOwner(model->Type(), AdjustmentParameterOwner::ColorGrade,
                              "ColorGrade FromJson");
+      if (IsColorGradeDetailAdjustment(model->Type())) {
+        ValidateColorGradeDetailParams(model->Type(), item.at("params"));
+      }
       if (item.contains("params") && item["params"].is_object()) {
         model->LoadJson(item["params"]);
       }
@@ -280,6 +284,16 @@ void ColorGradeNodeModel::InsertAdjustment(std::size_t index, AdjustmentInstance
   }
   RequireAdjustmentOwner(model->Type(), AdjustmentParameterOwner::ColorGrade,
                          "ColorGrade InsertAdjustment");
+  if (IsColorGradeDetailAdjustment(model->Type()) &&
+      (id != MakeAdjustmentInstanceId(Id(), model->Type()) ||
+       std::as_const(*this).FindAdjustment(id) != nullptr ||
+       FindAdjustmentIdByType(model->Type()) != nullptr)) {
+    throw std::invalid_argument("Color Grade Detail requires one canonical adjustment ID per type");
+  }
+  if (const auto* other = std::as_const(*this).FindAdjustment(id);
+      other != nullptr && IsColorGradeDetailAdjustment(other->Type())) {
+    throw std::invalid_argument("Color Grade adjustment ID conflicts with a Detail entry");
+  }
   if (index > adjustments_.size()) {
     index = adjustments_.size();
   }
@@ -287,6 +301,42 @@ void ColorGradeNodeModel::InsertAdjustment(std::size_t index, AdjustmentInstance
   entry.instance_id = std::move(id);
   entry.model       = std::move(model);
   adjustments_.insert(adjustments_.begin() + static_cast<std::ptrdiff_t>(index), std::move(entry));
+}
+
+void ColorGradeNodeModel::RestoreDetailAdjustment(const OperatorTypeId& type,
+                                                  const nlohmann::json& params) {
+  if (!IsColorGradeDetailAdjustment(type)) {
+    throw std::invalid_argument("Unsupported Color Grade Detail adjustment");
+  }
+  const auto  id      = MakeAdjustmentInstanceId(Id(), type);
+  const auto* current = std::as_const(*this).FindAdjustment(id);
+  if (current != nullptr && current->Type() != type) {
+    throw std::invalid_argument("Color Grade Detail ID conflicts with another adjustment");
+  }
+  if (params.is_object() && params.empty()) {
+    RemoveAdjustment(id);
+    return;
+  }
+  ValidateColorGradeDetailParams(type, params);
+  if (auto* model = FindAdjustment(id); model != nullptr) {
+    if (type == SharpenModel::TypeId()) {
+      auto* sharpen = dynamic_cast<SharpenModel*>(model);
+      if (sharpen == nullptr) {
+        throw std::invalid_argument("Color Grade Sharpen model type mismatch");
+      }
+      sharpen->ApplyUpdate({params.at("amount").get<float>(), params.at("radius").get<float>(),
+                            params.at("threshold").get<float>()});
+    } else {
+      model->LoadJson(params);
+    }
+    return;
+  }
+  auto model = BuiltinAdjustmentCatalog::Instance().CreateDefault(type);
+  if (model == nullptr) {
+    throw std::logic_error("Missing Color Grade Detail factory: " + std::string{type.Text()});
+  }
+  model->LoadJson(params);
+  InsertAdjustment(AdjustmentCount(), id, std::move(model));
 }
 
 void ColorGradeNodeModel::RemoveAdjustment(const AdjustmentInstanceId& id) {

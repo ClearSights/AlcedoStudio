@@ -798,6 +798,61 @@ auto ApplyPasteToClone(const PreparedDocumentPaste& prepared, const PipelineDocu
   return working;
 }
 
+TEST(DocumentTransferTest, ImportRejectsInvalidGradeDetailBeforePaste) {
+  auto  source = CreateDefaultPipelineDocument();
+  auto* grade  = source.PrimaryGrade();
+  grade->RestoreDetailAdjustment(type_ids::Dehaze(), {{"strength", 25.0}});
+  AdjustmentTransferSelection selection;
+  selection.nodes.push_back({grade->Id(),
+                             {{AdjustmentTransferItemKind::Adjustment,
+                               *grade->FindAdjustmentIdByType(type_ids::Dehaze())}}});
+  const auto package = AdjustmentTransferPackageBuilder::Build(source, selection);
+  auto       encoded = ExportDocumentTransfer(package);
+  encoded.erase("fingerprint");
+  auto& detail                       = encoded.at("color_grades").front().at("adjustments").front();
+  detail.at("params").at("strength") = 101.0;
+  EXPECT_THROW(ImportDocumentTransfer(encoded), std::runtime_error);
+  detail.at("params").at("strength") = 25.0;
+  detail.at("id")                    = "grade.other.dehaze";
+  EXPECT_THROW(ImportDocumentTransfer(encoded), std::runtime_error);
+}
+
+TEST(DocumentTransferTest, GradeTransferPreservesIndependentDisplayDetail) {
+  auto  source = CreateDefaultPipelineDocument();
+  auto  target = CreateDefaultPipelineDocument();
+  auto* from   = source.PrimaryGrade();
+  from->RestoreDetailAdjustment(type_ids::Texture(), {{"texture", -30.0}});
+  from->RestoreDetailAdjustment(type_ids::Dehaze(), {{"strength", 19.0}});
+  from->RestoreDetailAdjustment(type_ids::Sharpen(),
+                                {{"amount", 0.0}, {"radius", 6.0}, {"threshold", 0.5}});
+  source.Drt()->SetTextureAmount(55.0f);
+  target.Drt()->SetTextureAmount(21.0f);
+  target.PrimaryGrade()->RestoreDetailAdjustment(type_ids::Clarity(), {{"clarity", 18.0}});
+  AdjustmentTransferSelection selection;
+  selection.nodes.push_back(
+      {from->Id(),
+       {{AdjustmentTransferItemKind::Adjustment,
+         *from->FindAdjustmentIdByType(type_ids::Texture())},
+        {AdjustmentTransferItemKind::Adjustment, *from->FindAdjustmentIdByType(type_ids::Dehaze())},
+        {AdjustmentTransferItemKind::Adjustment,
+         *from->FindAdjustmentIdByType(type_ids::Sharpen())}}});
+  const auto  package  = AdjustmentTransferPackageBuilder::Build(source, selection);
+  const auto  reopened = ImportDocumentTransfer(ExportDocumentTransfer(package));
+  const auto  working  = ApplyPasteToClone(PlanSelectivePaste(reopened, target), target);
+  const auto* pasted   = working.PrimaryGrade();
+  ASSERT_NE(pasted, nullptr);
+  EXPECT_FLOAT_EQ(working.Drt()->TextureAmount(), 21.0f);
+  for (const auto& type : {type_ids::Texture(), type_ids::Dehaze(), type_ids::Sharpen()}) {
+    const auto  id    = MakeAdjustmentInstanceId(pasted->Id(), type);
+    const auto* model = pasted->FindAdjustment(id);
+    ASSERT_NE(model, nullptr);
+    EXPECT_EQ(model->ToJson(), from->FindAdjustmentByType(type)->ToJson());
+  }
+  const auto* retained = pasted->FindAdjustmentByType(type_ids::Clarity());
+  ASSERT_NE(retained, nullptr);
+  EXPECT_EQ(retained->ToJson(), (nlohmann::json{{"clarity", 18.0}}));
+}
+
 TEST(DocumentTransferTest, PartialGradePasteKeepsTargetDefaultGradeValuesForUnselectedItems) {
   auto  source = test::DocumentWithExposureEv(0.7);
   auto* grade  = source.PrimaryGrade();

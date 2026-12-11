@@ -61,6 +61,49 @@ class SerializationCountingModel : public IOperatorModel {
   ExposureModel value_;
 };
 
+TEST(EditorPipelineCommandServiceTest, InvalidSharpenPatchPreservesAllThreeFields) {
+  auto                 document = CreateDefaultPipelineDocument();
+  const auto           target   = test::ColorGradeFieldTarget("sharpen");
+  const nlohmann::json initial{{"amount", 22.0}, {"radius", 5.0}, {"threshold", 0.25}};
+  std::string          error;
+  ASSERT_TRUE(ApplyEditorParameterPatch(document, target, initial, &error)) << error;
+  const auto stored = document.ToJson();
+  EXPECT_FALSE(ApplyEditorParameterPatch(
+      document, target, {{"amount", 45.0}, {"radius", 9.0}, {"threshold", 1.1}}, &error));
+  EXPECT_NE(error.find("threshold"), std::string::npos);
+  EXPECT_EQ(document.ToJson(), stored);
+  const auto invalid = SharpenUpdate{45.0f, 9.0f, std::numeric_limits<float>::quiet_NaN()};
+  EXPECT_FALSE(ApplyEditorParameterWrite(document, target, invalid, &error));
+  EXPECT_EQ(document.ToJson(), stored);
+  ASSERT_TRUE(ApplyEditorParameterPatch(document, target, {{"amount", 0.0}}, &error)) << error;
+  nlohmann::json current;
+  ASSERT_TRUE(ReadEditorParameterJson(document, target, &current, &error)) << error;
+  EXPECT_EQ(current, (nlohmann::json{{"amount", 0.0}, {"radius", 5.0}, {"threshold", 0.25}}));
+}
+
+TEST(EditorPipelineCommandServiceTest, GradeDetailWritesDoNotChangeDisplayValuesAndRejectWrongIds) {
+  auto        document = CreateDefaultPipelineDocument();
+  const auto  grade    = test::ColorGradeFieldTarget("texture");
+  const auto  display  = test::DrtPostFieldTarget("texture");
+  std::string error;
+  ASSERT_TRUE(ApplyEditorParameterPatch(document, display, {{"texture", 17.0}}, &error)) << error;
+  const auto before = document.ToJson();
+  ASSERT_TRUE(ApplyEditorParameterPatch(document, grade, {{"texture", 0.0}}, &error)) << error;
+  EXPECT_EQ(document.ToJson(), before);
+  ASSERT_TRUE(ApplyEditorParameterPatch(document, grade, {{"texture", -28.0}}, &error)) << error;
+  nlohmann::json value;
+  ASSERT_TRUE(ReadEditorParameterJson(document, grade, &value, &error)) << error;
+  EXPECT_EQ(value, (nlohmann::json{{"texture", -28.0}}));
+  EXPECT_FLOAT_EQ(document.Drt()->TextureAmount(), 17.0f);
+  const auto updated           = document.ToJson();
+  auto       wrong             = grade;
+  wrong.adjustment_instance_id = display.adjustment_instance_id;
+  EXPECT_FALSE(ApplyEditorParameterPatch(document, wrong, {{"texture", 100.0}}, &error));
+  EXPECT_FALSE(ReadEditorParameterJson(document, wrong, &value, &error));
+  EXPECT_FALSE(ApplyEditorParameterValue(document, wrong, nlohmann::json::object(), &error));
+  EXPECT_EQ(document.ToJson(), updated);
+}
+
 TEST(EditorPipelineCommandServiceTest, InvalidCurveInputLeavesTargetModelUnchanged) {
   auto  document = CreateDefaultPipelineDocument();
   auto* model =
@@ -709,7 +752,7 @@ TEST(EditorPipelineCommandServiceTest, CompleteCurrentPanelRoutesClarityToDrtPos
   EXPECT_EQ(exposure->node_id, NodeId{"grade.primary"});
 }
 
-TEST(EditorPipelineCommandServiceTest, PublishClarityWritesDrtModelAndRejectsGradeOwner) {
+TEST(EditorPipelineCommandServiceTest, ClarityWritesEachOwnerIndependently) {
   auto        document = CreateDefaultPipelineDocument();
   std::string error;
   ASSERT_TRUE(ApplyEditorParameterPatch(document, test::DrtPostFieldTarget("clarity"),
@@ -725,10 +768,12 @@ TEST(EditorPipelineCommandServiceTest, PublishClarityWritesDrtModelAndRejectsGra
   EXPECT_FLOAT_EQ(drt_clarity->Value(), 40.0f);
   EXPECT_EQ(document.PrimaryGrade()->FindAdjustmentByType(type_ids::Clarity()), nullptr);
 
-  const auto before = CanonicalPipelineDocumentJson(document);
-  EXPECT_FALSE(ApplyEditorParameterPatch(document, test::ColorGradeFieldTarget("clarity"),
-                                           {{"clarity", 12.0}}, &error));
-  EXPECT_EQ(CanonicalPipelineDocumentJson(document), before);
+  const auto grade_target = test::ColorGradeFieldTarget("clarity");
+  ASSERT_TRUE(ApplyEditorParameterPatch(document, grade_target, {{"clarity", 12.0}}, &error))
+      << error;
+  ASSERT_TRUE(ReadEditorParameterJson(document, grade_target, &json, &error)) << error;
+  EXPECT_FLOAT_EQ(json.at("clarity").get<float>(), 12.0f);
+  EXPECT_FLOAT_EQ(drt_clarity->Value(), 40.0f);
 }
 
 TEST(EditorPipelineCommandServiceTest, TextureTargetsTheDrtAndInsertsOnlyOnValidNonzeroWrite) {

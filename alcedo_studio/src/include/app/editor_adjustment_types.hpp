@@ -74,8 +74,9 @@ struct EditorParameterTarget {
   if (target.field_key != patch_field_key) {
     return "Editor parameter target field_key must match the patch field_key";
   }
-  if (target.field_key == "dehaze" && (target.owner_kind != EditorParameterOwnerKind::DrtPost ||
-                                       !target.adjustment_instance_id.Empty())) {
+  if (target.field_key == "dehaze" && target.owner_kind != EditorParameterOwnerKind::ColorGrade &&
+      (target.owner_kind != EditorParameterOwnerKind::DrtPost ||
+       !target.adjustment_instance_id.Empty())) {
     return "Dehaze requires the DRT node without an adjustment instance";
   }
   switch (target.owner_kind) {

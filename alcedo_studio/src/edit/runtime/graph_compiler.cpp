@@ -147,13 +147,14 @@ auto HashGraphTopology(const PipelineDocument& document) -> std::uint64_t {
     if (grade != nullptr) {
       // Hidden Color Grades leave the plan, so visibility is plan structure.
       hash = MixU64(hash, grade->Enabled() ? 1 : 0);
-      hash = MixU64(hash, grade->AdjustmentCount());
       std::vector<OperatorTypeId> grade_types;
       grade_types.reserve(grade->AdjustmentCount());
       for (std::size_t index = 0; index < grade->AdjustmentCount(); ++index) {
         grade_types.push_back(grade->AdjustmentAt(index).Type());
       }
-      for (const auto index : ColorGradeCompileIndexOrder(grade_types)) {
+      const auto scene_order = ColorGradeCompileIndexOrder(grade_types);
+      hash                   = MixU64(hash, scene_order.size());
+      for (const auto index : scene_order) {
         hash = MixText(hash, grade->AdjustmentIdAt(index).Value());
         hash = MixText(hash, grade->AdjustmentAt(index).Type().Text());
       }
