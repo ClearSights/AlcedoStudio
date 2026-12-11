@@ -13,7 +13,7 @@ namespace alcedo {
 namespace {
 
 // Every accepted field key, including the aliases that panels and older history rows use.
-constexpr std::array<std::pair<std::string_view, EditorAdjustmentField>, 38> kFieldKeys = {{
+constexpr auto kFieldKeys = std::to_array<std::pair<std::string_view, EditorAdjustmentField>>({
     {"exposure", EditorAdjustmentField::Exposure},
     {"contrast", EditorAdjustmentField::Contrast},
     {"white", EditorAdjustmentField::Whites},
@@ -31,6 +31,7 @@ constexpr std::array<std::pair<std::string_view, EditorAdjustmentField>, 38> kFi
     {"color_wheel", EditorAdjustmentField::ColorWheel},
     {"lut", EditorAdjustmentField::Lut},
     {"ocio_lmt", EditorAdjustmentField::Lut},
+    {"texture", EditorAdjustmentField::Texture},
     {"clarity", EditorAdjustmentField::Clarity},
     {"sharpen", EditorAdjustmentField::Sharpen},
     {"odt", EditorAdjustmentField::Drt},
@@ -53,7 +54,7 @@ constexpr std::array<std::pair<std::string_view, EditorAdjustmentField>, 38> kFi
     {"aldrt_coupling", EditorAdjustmentField::AldrtCoupling},
     {"aldrt_hue_flow", EditorAdjustmentField::AldrtHueFlow},
     {"aldrt_gamut_hue_flow", EditorAdjustmentField::AldrtGamutHueFlow},
-}};
+});
 
 void RenameJsonKeyIfAbsent(nlohmann::json& params, const char* from, const char* to) {
   if (params.contains(from) && !params.contains(to)) {

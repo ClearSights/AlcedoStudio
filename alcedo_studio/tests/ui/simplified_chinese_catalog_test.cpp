@@ -59,8 +59,8 @@ const QMap<QString, int>& ExpectedContextMessageCounts() {
       {QStringLiteral("EditorNodeMaskTypeRow"), 3},
       {QStringLiteral("EditorNodePortDelegate"), 2},
       {QStringLiteral("EditorNodesPanel"), 14},
-      {QStringLiteral("EditorPostProcessPanel"), 11},
-      {QStringLiteral("EditorWhiteBalanceSection"), 5},
+      {QStringLiteral("EditorPostProcessPanel"), 12},
+      {QStringLiteral("EditorWhiteBalanceSection"), 6},
       {QStringLiteral("EditorWorkspaceRail"), 21},
       {QStringLiteral("InspectorToggleButton"), 4},
       {QStringLiteral("TopToolbar"), 9},
@@ -70,7 +70,7 @@ const QMap<QString, int>& ExpectedContextMessageCounts() {
   return counts;
 }
 
-constexpr int kExpectedTargetMessageTotal = 365;
+constexpr int kExpectedTargetMessageTotal = 367;
 
 /// Parses a Qt TS catalog into context -> messages. Numerus translations keep
 /// their combined <numerusform> text so placeholder checks stay meaningful.
@@ -321,6 +321,11 @@ TEST(SimplifiedChineseCatalogTest, CompiledCatalogTranslatesQmlAndCppContexts) {
   EXPECT_EQ(QCoreApplication::translate("alcedo::ui::EditorNodeController",
                                         "Only a Color Grade Mask Group can be removed"),
             QStringLiteral("只能移除色彩分级图层（蒙版组）"));
+
+  EXPECT_EQ(QCoreApplication::translate("EditorPostProcessPanel", "Texture"),
+            QStringLiteral("纹理"));
+  EXPECT_EQ(QCoreApplication::translate("EditorPostProcessPanel", "Grain and Halation"),
+            QStringLiteral("颗粒与光晕"));
 
   ASSERT_TRUE(QCoreApplication::removeTranslator(&translator));
 

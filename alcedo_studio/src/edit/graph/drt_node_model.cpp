@@ -17,6 +17,7 @@
 #include "edit/graph/adjustment_ownership.hpp"
 #include "edit/operators/models/adjustment_catalog.hpp"
 #include "edit/operators/models/json_read.hpp"
+#include "edit/operators/models/scalar_operator_model.hpp"
 
 namespace alcedo {
 
@@ -722,7 +723,9 @@ auto DrtNodeModel::FromJson(const nlohmann::json& json) -> std::unique_ptr<DrtNo
     if (model == nullptr) {
       throw std::runtime_error("Unknown DRT/Post adjustment type: " + type_text);
     }
-    if (item.contains("params") && item["params"].is_object()) {
+    if (model->Type() == type_ids::Texture()) {
+      model->LoadJson(item.at("params"));
+    } else if (item.contains("params") && item["params"].is_object()) {
       model->LoadJson(item["params"]);
     }
     node->InsertAdjustment(node->AdjustmentCount(),
@@ -796,6 +799,59 @@ auto DrtNodeModel::FindAdjustmentIdByType(const OperatorTypeId& type) const
   return nullptr;
 }
 
+auto DrtNodeModel::TextureAdjustmentId() const -> AdjustmentInstanceId {
+  return MakeAdjustmentInstanceId(Id(), type_ids::Texture());
+}
+
+auto DrtNodeModel::TextureAmount() const -> float {
+  const auto* model = static_cast<const TextureModel*>(FindAdjustmentByType(type_ids::Texture()));
+  return model == nullptr ? 0.0f : model->Value();
+}
+
+void DrtNodeModel::SetTextureAmount(float amount) {
+  if (!std::isfinite(amount)) {
+    throw std::invalid_argument("texture requires a finite value");
+  }
+  amount = std::clamp(amount, TextureTraits::kMin, TextureTraits::kMax);
+  if (amount == TextureAmount()) {
+    return;
+  }
+  if (auto* model = static_cast<TextureModel*>(FindAdjustmentByType(type_ids::Texture()))) {
+    model->SetValue(amount);
+    return;
+  }
+  const auto clarity = std::ranges::find_if(adjustments_, [](const AdjustmentModelEntry& entry) {
+    return entry.model->Type() == type_ids::Clarity();
+  });
+  auto       model   = std::make_unique<TextureModel>();
+  model->SetValue(amount);
+  InsertAdjustment(static_cast<std::size_t>(clarity - adjustments_.begin()), TextureAdjustmentId(),
+                   std::move(model));
+}
+
+void DrtNodeModel::RemoveTexture() {
+  std::erase_if(adjustments_, [](const AdjustmentModelEntry& entry) {
+    return entry.model->Type() == type_ids::Texture();
+  });
+}
+
+auto DrtNodeModel::PostProcessingOrder() const -> std::vector<std::size_t> {
+  std::vector<std::size_t> order;
+  order.reserve(AdjustmentCount());
+  const auto texture = std::ranges::find_if(adjustments_, [](const AdjustmentModelEntry& entry) {
+    return entry.model->Type() == type_ids::Texture();
+  });
+  for (std::size_t index = 0; index < AdjustmentCount(); ++index) {
+    const auto& type = AdjustmentAt(index).Type();
+    if (type == type_ids::Texture()) continue;
+    if (type == type_ids::Clarity() && texture != adjustments_.end()) {
+      order.push_back(static_cast<std::size_t>(texture - adjustments_.begin()));
+    }
+    order.push_back(index);
+  }
+  return order;
+}
+
 void DrtNodeModel::InsertAdjustment(std::size_t index, AdjustmentInstanceId id,
                                     std::unique_ptr<IOperatorModel> model) {
   if (model == nullptr) {
@@ -803,6 +859,16 @@ void DrtNodeModel::InsertAdjustment(std::size_t index, AdjustmentInstanceId id,
   }
   RequireAdjustmentOwner(model->Type(), AdjustmentParameterOwner::DrtPost,
                          "DrtNode InsertAdjustment");
+  if (model->Type() == type_ids::Texture()) {
+    if (id != TextureAdjustmentId() || FindAdjustmentIdByType(type_ids::Texture()) != nullptr) {
+      throw std::invalid_argument("Texture requires one canonical DRT/Post adjustment id");
+    }
+    if (dynamic_cast<TextureModel*>(model.get()) == nullptr) {
+      throw std::invalid_argument("Texture requires a Texture model");
+    }
+  } else if (id == TextureAdjustmentId()) {
+    throw std::invalid_argument("The Texture adjustment id is reserved for Texture");
+  }
   if (index > adjustments_.size()) {
     index = adjustments_.size();
   }

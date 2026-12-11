@@ -104,6 +104,7 @@ alcedo_add_slang_kernels(AlcedoVulkanKernels
     GROUP primary_grade
     SOURCE "${ALCEDO_SRC_ROOT}/edit/runtime/vulkan/shader/primary_grade.slang"
     KERNELS primary_grade_pointwise_scene_rgba32f primary_grade_curve_input_histogram
+            primary_grade_point_sample
     INCLUDE_DIRS "${ALCEDO_INCLUDE_ROOT}" "${ALCEDO_SRC_ROOT}"
 )
 
@@ -195,6 +196,13 @@ alcedo_add_slang_kernels(AlcedoVulkanKernels
     GROUP film_grain
     SOURCE "${ALCEDO_SRC_ROOT}/edit/runtime/vulkan/shader/film_grain.slang"
     KERNELS film_grain_post_rgba32f film_grain_negative_amounts
+    INCLUDE_DIRS "${ALCEDO_INCLUDE_ROOT}" "${ALCEDO_SRC_ROOT}"
+)
+
+alcedo_add_slang_kernels(AlcedoVulkanKernels
+    GROUP texture
+    SOURCE "${ALCEDO_SRC_ROOT}/edit/runtime/vulkan/shader/texture.slang"
+    KERNELS texture_adjust_rgba32f
     INCLUDE_DIRS "${ALCEDO_INCLUDE_ROOT}" "${ALCEDO_SRC_ROOT}"
 )
 

@@ -39,6 +39,10 @@ inline auto Vibrance() -> const OperatorTypeId& {
   static const OperatorTypeId id{"alcedo.adjustment.vibrance"};
   return id;
 }
+inline auto Texture() -> const OperatorTypeId& {
+  static const OperatorTypeId id{"alcedo.adjustment.texture"};
+  return id;
+}
 inline auto Clarity() -> const OperatorTypeId& {
   static const OperatorTypeId id{"alcedo.adjustment.clarity"};
   return id;

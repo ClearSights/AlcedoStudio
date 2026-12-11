@@ -3647,6 +3647,10 @@ Original source files on disk will be kept.</source>
     </message>
     <message>
         <location line="+37"/>
+        <source>Grain and Halation</source>
+        <translation>颗粒与光晕</translation>
+    </message>
+    <message>
         <source>Texture</source>
         <translation>纹理</translation>
     </message>
@@ -4893,9 +4897,49 @@ Original source files on disk will be kept.</source>
         <translation>选择性色彩</translation>
     </message>
     <message>
-        <location line="+14"/>
-        <source>Target Hue: %1°</source>
-        <translation>目标色相：%1°</translation>
+        <location line="+12"/>
+        <source>HSL Eyedropper</source>
+        <translation>HSL 吸管</translation>
+    </message>
+    <message>
+        <source>Red</source>
+        <translation>红色</translation>
+    </message>
+    <message>
+        <source>Orange</source>
+        <translation>橙色</translation>
+    </message>
+    <message>
+        <source>Yellow</source>
+        <translation>黄色</translation>
+    </message>
+    <message>
+        <source>Green</source>
+        <translation>绿色</translation>
+    </message>
+    <message>
+        <source>Aqua</source>
+        <translation>浅绿色</translation>
+    </message>
+    <message>
+        <source>Blue</source>
+        <translation>蓝色</translation>
+    </message>
+    <message>
+        <source>Purple</source>
+        <translation>紫色</translation>
+    </message>
+    <message>
+        <source>Magenta</source>
+        <translation>洋红色</translation>
+    </message>
+    <message>
+        <source>%1°</source>
+        <translation>%1°</translation>
+    </message>
+    <message>
+        <source>Hue map</source>
+        <translation>色相图</translation>
     </message>
     <message>
         <location line="+31"/>
@@ -4966,6 +5010,17 @@ Original source files on disk will be kept.</source>
         <location line="+12"/>
         <source>Reset wheels</source>
         <translation>重置色轮</translation>
+    </message>
+</context>
+<context>
+    <name>EditorHlsHueMap</name>
+    <message>
+        <source>In</source>
+        <translation>输入</translation>
+    </message>
+    <message>
+        <source>Out</source>
+        <translation>输出</translation>
     </message>
 </context>
 <context>
@@ -6504,12 +6559,17 @@ Refresh the library afterwards; they are listed under the User category. Import 
 <context>
     <name>EditorWhiteBalanceSection</name>
     <message>
-        <location filename="../qml/EditorWhiteBalanceSection.qml" line="+45"/>
+        <location filename="../qml/EditorWhiteBalanceSection.qml" line="+80"/>
         <source>White Balance</source>
         <translation>白平衡</translation>
     </message>
     <message>
-        <location line="+24"/>
+        <location line="+18"/>
+        <source>White Balance Eyedropper</source>
+        <translation>白平衡吸管</translation>
+    </message>
+    <message>
+        <location line="+22"/>
         <source>As Shot</source>
         <translation>按拍摄参数</translation>
     </message>

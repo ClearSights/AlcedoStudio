@@ -22,6 +22,7 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <opencv2/core.hpp>
 #include <span>
 #include <stdexcept>
@@ -199,6 +200,57 @@ TEST_F(VulkanExportTest, DehazeMatchesIndependentFilmPrintExportInSdr) {
 #else
   GTEST_SKIP() << "Film Print resources were not configured";
 #endif
+}
+
+TEST_F(VulkanExportTest, TextureChangesNativeAndResizedExportWithoutChangingExtentOrAlpha) {
+  auto             input = LoadExportInput("ci_rawfiles/credit @ryanbreitkreutz _DSC0027.ARW");
+  PipelineExecutor executor(ExecutorRole::Batch);
+  executor.SetAcceleratorBackendPreference(AcceleratorBackendPreference::Vulkan);
+  const auto gpu_ms = [&] {
+    const auto& timings = executor.DebugVulkanBatchRenderer()
+                              ->Device()
+                              .CommandContext()
+                              .SplitSubmissionMilliseconds();
+    return std::accumulate(timings.begin(), timings.end(), 0.0);
+  };
+  cv::Size native{};
+  for (const std::uint32_t max_edge : {0u, 640u}) {
+    SCOPED_TRACE(max_edge);
+    auto request                         = MakeExportRequest();
+    request.geometry.resolution.max_edge = max_edge;
+    input.document->Drt()->SetTextureAmount(0.0f);
+    const auto   neutral        = Render(executor, input, request);
+    const double neutral_gpu_ms = gpu_ms();
+    input.document->Drt()->SetTextureAmount(80.0f);
+    const auto   textured       = Render(executor, input, request);
+    const double texture_gpu_ms = gpu_ms();
+    std::printf(
+        "Texture export max edge %u: baseline %.2f ms, adjusted %.2f ms (GPU submissions)\n",
+        max_edge, neutral_gpu_ms, texture_gpu_ms);
+    ASSERT_EQ(neutral.type(), CV_32FC4);
+    ASSERT_EQ(textured.type(), CV_32FC4);
+    ASSERT_EQ(neutral.size(), textured.size());
+    if (max_edge == 0) {
+      native = textured.size();
+      EXPECT_GT(std::max(textured.cols, textured.rows), 640);
+    } else {
+      EXPECT_GT(native.area(), textured.size().area());
+      EXPECT_EQ(std::max(textured.cols, textured.rows), 640);
+    }
+    float largest = 0.0f;
+    for (int y = 0; y < textured.rows; y += 11) {
+      for (int x = 0; x < textured.cols; x += 11) {
+        const auto before = neutral.at<cv::Vec4f>(y, x);
+        const auto after  = textured.at<cv::Vec4f>(y, x);
+        for (int channel = 0; channel < 3; ++channel) {
+          ASSERT_TRUE(std::isfinite(after[channel]));
+          largest = std::max(largest, std::abs(before[channel] - after[channel]));
+        }
+        EXPECT_EQ(before[3], after[3]);
+      }
+    }
+    EXPECT_GT(largest, 0.001f);
+  }
 }
 
 TEST_F(VulkanExportTest, BayerExportWithoutASavedMethodUsesLmmse) {

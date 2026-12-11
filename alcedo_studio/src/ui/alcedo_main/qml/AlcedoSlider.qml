@@ -256,14 +256,21 @@ Item {
             GradientStop { position: 0.0; color: Qt.darker(appTheme.cardSurfaceColor, 2.4) }
             GradientStop { position: 0.35; color: Qt.darker(appTheme.cardSurfaceColor, 1.7) }
         }
+        // Qt's accessible slider reads these properties from the focusable item.
+        readonly property real value: root.value
+        readonly property real minimumValue: root.from
+        readonly property real maximumValue: root.to
+        readonly property real stepSize: root.stepSize
         Accessible.role: Accessible.Slider
         Accessible.name: root.label
-        readonly property real value: root.value
-        readonly property real from: root.from
-        readonly property real to: root.to
-        readonly property real stepSize: root.stepSize
-        Accessible.onIncreaseAction: root.edit(root.value + root.stepSize)
-        Accessible.onDecreaseAction: root.edit(root.value - root.stepSize)
+        Accessible.onIncreaseAction: {
+            if (rail.enabled)
+                root.edit(root.value + rail.stepSize)
+        }
+        Accessible.onDecreaseAction: {
+            if (rail.enabled)
+                root.edit(root.value - rail.stepSize)
+        }
 
         Keys.onPressed: function (event) {
             var direction = 0

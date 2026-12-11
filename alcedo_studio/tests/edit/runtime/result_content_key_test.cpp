@@ -35,6 +35,26 @@ void ConnectRadialMask(PipelineDocument& document) {
   grade_mask_test::AddRadialMask(document, MaskId{"mask.radial"});
 }
 
+TEST(GpuDagResultContentKey, TextureRunsBeforeClarityAndOnlyNonzeroAmountsChangeTheDisplayKey) {
+  const auto prepared = MakePrepared();
+  auto       document = CreateDefaultPipelineDocument();
+  const auto compile  = [&] {
+    return GraphCompiler::Compile(document, prepared.CompileSource(), RenderRequest{});
+  };
+  const auto baseline = BuildFrameResultContentKeys(compile(), prepared, document);
+  document.Drt()->SetTextureAmount(47.0f);
+  const auto plan = compile();
+  ASSERT_GE(plan.drt.post_adjustments.size(), 2u);
+  EXPECT_EQ(plan.drt.post_adjustments.at(0).type, type_ids::Texture());
+  EXPECT_EQ(plan.drt.post_adjustments.at(1).type, type_ids::Clarity());
+  const auto enhanced = BuildFrameResultContentKeys(plan, prepared, document);
+  EXPECT_NE(enhanced.drt_display, baseline.drt_display);
+  EXPECT_EQ(enhanced.geometry_scene_source, baseline.geometry_scene_source);
+  document.Drt()->SetTextureAmount(0.0f);
+  EXPECT_EQ(BuildFrameResultContentKeys(compile(), prepared, document).drt_display,
+            baseline.drt_display);
+}
+
 TEST(GpuDagResultContentKey, GraphCompilerAssignsDistinctSensorGeometryAndDevelopValueIds) {
   auto       document = CreateDefaultPipelineDocument();
   const auto plan =

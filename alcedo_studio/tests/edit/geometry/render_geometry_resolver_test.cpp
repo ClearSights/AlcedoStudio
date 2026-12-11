@@ -5,6 +5,7 @@
 
 #include "edit/geometry/crop_frame.hpp"
 #include "edit/geometry/frame_orientation.hpp"
+#include "edit/geometry/projective_transform.hpp"
 #include "edit/graph/image_geometry_model.hpp"
 
 #include <gtest/gtest.h>
@@ -345,6 +346,68 @@ TEST(GpuDagGeometry, DecodeScaleDoesNotChangeNormalizedReferenceCoordinates) {
       TransformPoint(quarter.decoded_to_reference, PixelCenter(3, 5)), Extent2D{400, 300});
   EXPECT_NEAR(n_decoded.x, n_ref.x, 1.0e-5f);
   EXPECT_NEAR(n_decoded.y, n_ref.y, 1.0e-5f);
+}
+
+TEST(GpuDagGeometry, TexturePaddingPreservesTheVisibleGridAndStaysInsideTheRotatedCrop) {
+  const auto          source = MakeSourceGeometry({288, 192}, {288, 192});
+  ImageGeometryParams image;
+  image.crop_rect        = NormalizedRect{0.12f, 0.16f, 0.61f, 0.58f};
+  image.rotation_degrees = 12.0f;
+  ViewRequest view;
+  view.visible_rect_in_edit_space = NormalizedRect{0.0f, 0.125f, 0.5f, 0.5f};
+  view.viewport_extent            = Extent2D{72, 42};
+  const auto original             = ResolveRenderGeometry(source, image, view, {}, {});
+  const auto padded               = ResolveRenderGeometry(source, image, view, {}, {}, true);
+  ASSERT_TRUE(padded.visible_render_rect.has_value());
+  EXPECT_EQ(padded.visible_render_rect->x, 0);
+  EXPECT_GT(padded.visible_render_rect->y, 0);
+  EXPECT_EQ(padded.VisibleExtent(), original.render_extent);
+  EXPECT_GT(padded.render_extent.width, original.render_extent.width);
+  EXPECT_GT(padded.render_extent.height, original.render_extent.height);
+  EXPECT_LE(padded.required_reference_region.x, original.required_reference_region.x);
+  EXPECT_GT(padded.required_reference_region.X1(), original.required_reference_region.X1());
+
+  const auto published = padded.PresentationGeometry();
+  EXPECT_FALSE(published.visible_render_rect.has_value());
+  EXPECT_EQ(published.render_extent, original.render_extent);
+  for (const auto pixel : {PixelCenter(0, 0), PixelCenter(40, 28)}) {
+    const auto expected = TransformPoint(original.render_to_reference, pixel);
+    const auto actual   = TransformPoint(published.render_to_reference, pixel);
+    EXPECT_NEAR(actual.x, expected.x, kPxEps);
+    EXPECT_NEAR(actual.y, expected.y, kPxEps);
+  }
+}
+
+TEST(GpuDagGeometry, TexturePaddingPreservesProjectiveViewportCoordinates) {
+  const auto source = MakeSourceGeometry({288, 192}, {288, 192});
+  const ImageGeometryParams image{.horizontal = 10.0f};
+  const ViewRequest view{.visible_rect_in_edit_space = {0.1f, 0.125f, 0.5f, 0.5f},
+                         .viewport_extent = {72, 42}};
+  const auto original = ResolveRenderGeometry(source, image, view, {}, {});
+  const auto padded = ResolveRenderGeometry(source, image, view, {}, {}, true);
+  ASSERT_TRUE(original.projective);
+  ASSERT_TRUE(padded.projective);
+  ASSERT_TRUE(padded.visible_render_rect);
+
+  const auto crop = *padded.visible_render_rect;
+  EXPECT_GT(crop.x, 0);
+  EXPECT_GT(crop.y, 0);
+  EXPECT_EQ(padded.VisibleExtent(), original.render_extent);
+  const auto published = padded.PresentationGeometry();
+  EXPECT_EQ(published.render_extent, original.render_extent);
+  EXPECT_FALSE(published.visible_render_rect);
+  for (const auto pixel : {Point2d{0.5, 0.5}, Point2d{40.5, 28.5}}) {
+    const auto expected = original.RenderToReferenceMap().Map(pixel);
+    const auto actual = padded.RenderToReferenceMap().Map({pixel.x + crop.x, pixel.y + crop.y});
+    const auto visible = published.RenderToReferenceMap().Map(pixel);
+    EXPECT_NEAR(actual.x, expected.x, kPxEps);
+    EXPECT_NEAR(actual.y, expected.y, kPxEps);
+    EXPECT_NEAR(visible.x, expected.x, kPxEps);
+    EXPECT_NEAR(visible.y, expected.y, kPxEps);
+    const auto reverse = published.ReferenceToRenderMap().Map(expected);
+    EXPECT_NEAR(reverse.x, pixel.x, kPxEps);
+    EXPECT_NEAR(reverse.y, pixel.y, kPxEps);
+  }
 }
 
 TEST(GpuDagGeometry, RequiredInputRegionExpandsForBicubicFootprintAndClampsToDecodedBounds) {

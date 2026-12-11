@@ -242,7 +242,39 @@ auto RemapGradeEntry(const TransferColorGradeValue& grade, TransferIdentitySourc
   return remapped;
 }
 
+/// One SetParameter change for @p target when the selected value differs from
+/// the target root. Develop fields compare and store only owned keys, so the
+/// target camera profile and as-shot white balance are never rewritten.
+void AppendParameterChange(const PipelineDocument& root, const EditorParameterTarget& target,
+                           const nlohmann::json&            selected_value,
+                           std::vector<PipelineEditChange>* changes,
+                           std::optional<std::uint32_t>     geometry_revision = std::nullopt) {
+  nlohmann::json before;
+  std::string    error;
+  if (!ReadEditorParameterJson(root, target, &before, &error)) {
+    Fail(error.empty() ? "Failed to read target " + target.field_key : error);
+  }
+  auto before_owned = FieldOwnedParameterJson(target.field_key, before);
+  auto after_owned  = FieldOwnedParameterJson(target.field_key, selected_value);
+  if (geometry_revision) {
+    after_owned["document_format_version"] = *geometry_revision;
+  }
+  if (before_owned.dump() == after_owned.dump()) {
+    return;
+  }
+  SetParameterChange change;
+  change.target         = ToPipelineParameterTarget(target);
+  change.before_value   = std::move(before_owned);
+  change.after_value    = std::move(after_owned);
+  change.before_enabled = true;
+  change.after_enabled  = true;
+  changes->push_back(std::move(change));
+}
+
 auto DrtFieldKeyForType(const OperatorTypeId& type) -> std::string {
+  if (type == type_ids::Texture()) {
+    return "texture";
+  }
   if (type == type_ids::Clarity()) {
     return "clarity";
   }
@@ -316,6 +348,17 @@ void AppendDrtParameterChanges(const PipelineDocument& root, const TransferDrtPo
 
   std::map<std::string, const nlohmann::json*> incoming;
   for (const auto& item : drt_post.adjustments) {
+    if (item.type == type_ids::Texture()) {
+      // An explicitly copied neutral Texture does not create an entry on a neutral target.
+      if (item.params.at("texture").get<float>() != 0.0f || drt->TextureAmount() != 0.0f) {
+        const EditorParameterTarget target{.owner_kind = EditorParameterOwnerKind::DrtPost,
+                                           .node_id    = drt->Id(),
+                                           .adjustment_instance_id = drt->TextureAdjustmentId(),
+                                           .field_key              = "texture"};
+        AppendParameterChange(root, target, item.params, changes);
+      }
+      continue;
+    }
     incoming.emplace(std::string{item.type.Text()}, &item.params);
   }
   for (std::size_t index = 0; index < drt->AdjustmentCount(); ++index) {
@@ -344,35 +387,6 @@ void AppendDrtParameterChanges(const PipelineDocument& root, const TransferDrtPo
     change.after_enabled  = true;
     changes->push_back(std::move(change));
   }
-}
-
-/// One SetParameter change for @p target when the selected value differs from
-/// the target root. Develop fields compare and store only owned keys, so the
-/// target camera profile and as-shot white balance are never rewritten.
-void AppendParameterChange(const PipelineDocument& root, const EditorParameterTarget& target,
-                           const nlohmann::json&            selected_value,
-                           std::vector<PipelineEditChange>* changes,
-                           std::optional<std::uint32_t>     geometry_revision = std::nullopt) {
-  nlohmann::json before;
-  std::string    error;
-  if (!ReadEditorParameterJson(root, target, &before, &error)) {
-    Fail(error.empty() ? "Failed to read target " + target.field_key : error);
-  }
-  auto before_owned = FieldOwnedParameterJson(target.field_key, before);
-  auto after_owned  = FieldOwnedParameterJson(target.field_key, selected_value);
-  if (geometry_revision) {
-    after_owned["document_format_version"] = *geometry_revision;
-  }
-  if (before_owned.dump() == after_owned.dump()) {
-    return;
-  }
-  SetParameterChange change;
-  change.target         = ToPipelineParameterTarget(target);
-  change.before_value   = std::move(before_owned);
-  change.after_value    = std::move(after_owned);
-  change.before_enabled = true;
-  change.after_enabled  = true;
-  changes->push_back(std::move(change));
 }
 
 void AppendDevelopParameterChanges(const PipelineDocument&          root,

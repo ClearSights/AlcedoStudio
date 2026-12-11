@@ -290,6 +290,13 @@ auto ApplyEditorParameterWrite(PipelineDocument& document, const EditorParameter
         if (drt == nullptr || drt->Id() != target.node_id) {
           return SetError(error, "DRT node is missing: " + std::string(target.node_id.Value()));
         }
+        if (target.field_key == "texture") {
+          if (drt->TextureAdjustmentId() != target.adjustment_instance_id) {
+            return SetError(error, "Invalid DRT/Post Texture target");
+          }
+          drt->SetTextureAmount(RequireWrite<EditorScalarWrite>(write, target.field_key).value);
+          return true;
+        }
         if (IsDrtPostAdjustmentField(target.field_key)) {
           auto* model = DrtPostModel(*drt, target.adjustment_instance_id, error);
           if (model == nullptr) {

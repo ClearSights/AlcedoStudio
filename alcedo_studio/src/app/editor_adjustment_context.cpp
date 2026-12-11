@@ -50,7 +50,8 @@ auto KindOf(const INodeModel& node) -> std::optional<EditorNodeKind> {
 }
 
 auto IsDrtPostField(std::string_view field) -> bool {
-  return field == "clarity" || field == "sharpen" || field == "halation" || field == "film_grain";
+  return field == "texture" || field == "clarity" || field == "sharpen" || field == "halation" ||
+         field == "film_grain";
 }
 
 auto IsDevelopField(std::string_view field) -> bool {
@@ -81,6 +82,7 @@ auto OperatorTypeForField(std::string_view field) -> const OperatorTypeId* {
   if (field == "hls" || field == "HLS") return &type_ids::Hls();
   if (field == "color_wheel") return &type_ids::ColorWheel();
   if (field == "lut" || field == "ocio_lmt") return &type_ids::Lmt();
+  if (field == "texture") return &type_ids::Texture();
   if (field == "clarity") return &type_ids::Clarity();
   if (field == "sharpen") return &type_ids::Sharpen();
   if (field == "halation") return &type_ids::Halation();
@@ -340,6 +342,12 @@ auto CompleteSelectedNodeParameterTarget(const PipelineDocument& document,
     if (drt == nullptr) {
       SetError(error, "DRT node is missing");
       return std::nullopt;
+    }
+    if (*type == type_ids::Texture()) {
+      target.owner_kind             = EditorParameterOwnerKind::DrtPost;
+      target.node_id                = drt->Id();
+      target.adjustment_instance_id = drt->TextureAdjustmentId();
+      return target;
     }
     const auto* instance = drt->FindAdjustmentIdByType(*type);
     if (instance == nullptr) {

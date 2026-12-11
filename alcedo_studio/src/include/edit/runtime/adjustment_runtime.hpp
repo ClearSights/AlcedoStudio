@@ -33,6 +33,7 @@ enum class AdjustmentBehavior : std::uint32_t {
   Sharpen,
   Halation,
   FilmGrain,
+  Texture,
 };
 
 struct alignas(16) GradeAdjustmentParams {

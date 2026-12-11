@@ -78,6 +78,7 @@ set(EDIT_GRAPH_SRCS
     ${ALCEDO_SRC_ROOT}/edit/operators/models/color_wheel_tone.cpp
     ${ALCEDO_SRC_ROOT}/edit/operators/models/curve_model.cpp
     ${ALCEDO_SRC_ROOT}/edit/operators/models/hls_model.cpp
+    ${ALCEDO_SRC_ROOT}/edit/operators/models/hls_band_display.cpp
     ${ALCEDO_SRC_ROOT}/edit/operators/models/lmt_model.cpp
     ${ALCEDO_SRC_ROOT}/edit/operators/models/lut_reference.cpp
     ${ALCEDO_SRC_ROOT}/edit/operators/models/parameter_revision.cpp
@@ -288,6 +289,7 @@ if(ALCEDO_VULKAN_ENABLED)
                 ${ALCEDO_SRC_ROOT}/edit/runtime/vulkan/vulkan_drt_params.cpp
                 ${ALCEDO_SRC_ROOT}/edit/runtime/vulkan/vulkan_drt_pass.cpp
                 ${ALCEDO_SRC_ROOT}/edit/runtime/vulkan/vulkan_film_grain_pass.cpp
+                ${ALCEDO_SRC_ROOT}/edit/runtime/vulkan/vulkan_texture_pass.cpp
                 ${ALCEDO_SRC_ROOT}/edit/runtime/vulkan/vulkan_film_print_pass.cpp
                 ${ALCEDO_SRC_ROOT}/edit/runtime/vulkan/vulkan_frame_presenter.cpp
                 ${ALCEDO_SRC_ROOT}/edit/runtime/vulkan/vulkan_geometry_camera_pass.cpp

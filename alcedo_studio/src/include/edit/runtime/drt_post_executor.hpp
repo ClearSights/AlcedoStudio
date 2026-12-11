@@ -69,7 +69,8 @@ class DrtPostExecutor {
    * (`ExecutionPlan::film_scan_linear_output`) reads no display transform and runs.
    */
   static auto Execute(Device& device, const ExecutionPlan& plan, const PipelineDocument& document,
-                      const FrameSceneBinding& scene) -> DrtPostExecutionResult {
+                      const FrameSceneBinding& scene, const GraphValueId& display_output)
+      -> DrtPostExecutionResult {
     auto& workspace = device.Workspace();
     if (!workspace.IsRendering()) {
       throw std::runtime_error(std::string{Ops::kErrorPrefix} + ": BeginRender has not been called");
@@ -121,6 +122,10 @@ class DrtPostExecutor {
         throw std::runtime_error(std::string{Ops::kErrorPrefix} +
                                  ": DRT/Post adjustment is not a neighborhood operation");
       }
+      if (*behavior == AdjustmentBehavior::Texture && plan.film_scan_linear_output &&
+          method == DrtMethod::FilmPrint) {
+        continue;
+      }
       const ParameterSlotKey key{drt->Id(), compiled.instance_id};
       Ops::RefreshNeighborhoodAdjustment(device, *model, key, *behavior);
       auto neighbor = MakeGradeNeighborParams(*model, *behavior, plan.geometry);
@@ -156,8 +161,8 @@ class DrtPostExecutor {
 
     const auto             schedule = MakeDrtPostSchedule(compiled_order, method);
     DrtPostExecutionResult result;
-    result.output                  = plan.display_output;
-    result.display_post            = plan.display_output;
+    result.output                  = display_output;
+    result.display_post            = display_output;
     result.post_neighborhood_count = static_cast<std::uint32_t>(schedule.enabled.size());
     result.trace                   = MakeDrtPostDecisionTrace(schedule);
 
@@ -166,12 +171,12 @@ class DrtPostExecutor {
     const auto sequence = DrtWriteSequence(works.size());
     auto MakeDest = [&](DrtWriteTarget target) -> FrameSceneBinding {
       if (target == DrtWriteTarget::Display) {
-        return FrameSceneBinding::DisplayImage(plan.display_output);
+        return FrameSceneBinding::DisplayImage(display_output);
       }
       return FrameSceneBinding::WorkImage(free_member);
     };
 
-    Ops::AcquireDisplayOutput(device, plan.display_output, width, height);
+    Ops::AcquireDisplayOutput(device, display_output, width, height);
     FrameSceneBinding current = scene;
     for (std::size_t index = 0; index < sequence.size(); ++index) {
       const auto dest = MakeDest(sequence[index]);
@@ -188,8 +193,10 @@ class DrtPostExecutor {
         }
       } else {
         const auto& work = works[index - 1];
-        if (static_cast<AdjustmentBehavior>(work.params.behavior) ==
-            AdjustmentBehavior::FilmGrain) {
+        const auto  behavior = static_cast<AdjustmentBehavior>(work.params.behavior);
+        if (behavior == AdjustmentBehavior::Texture) {
+          Ops::DispatchTexture(device, current, dest, work.params.amount, plan, *drt);
+        } else if (behavior == AdjustmentBehavior::FilmGrain) {
           Ops::DispatchFilmGrain(device, current, dest, *film_grain,
                                  MakeDrtPostFilmGrainEncoding(*drt, plan, Ops::kErrorPrefix),
                                  plan.geometry, width, height);

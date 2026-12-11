@@ -29,6 +29,7 @@
 #include "edit/runtime/vulkan/vulkan_neighbor_dispatch.hpp"
 #include "edit/runtime/vulkan/vulkan_parameter_address.hpp"
 #include "edit/runtime/vulkan/vulkan_scene_view.hpp"
+#include "edit/runtime/vulkan/vulkan_texture_pass.hpp"
 #include "vulkan/vulkan_drt_kernels.hpp"
 
 namespace alcedo {
@@ -89,6 +90,18 @@ struct VulkanDrtOps : VulkanNeighborOps {
   /// ALDRT has a Vulkan implementation only (aldrt_display_transform_plan.md, phase AL1).
   static constexpr bool        kImplementsAldrt     = true;
   static constexpr const char* kBackendName         = "Vulkan";
+
+  /// Adjusts medium detail in the encoded output of the display transform.
+  static void DispatchTexture(VulkanRenderDevice& device, const FrameSceneBinding& src,
+                              const FrameSceneBinding& dst, float amount, const ExecutionPlan& plan,
+                              const DrtNodeModel& drt) {
+    const auto space =
+        DrtOutputResolver::ResolveNodeEncodingSpace(drt, plan.output_color_override, kErrorPrefix);
+    const auto eotf =
+        DrtOutputResolver::ResolveNodeEotf(drt, plan.output_color_override, kErrorPrefix);
+    RecordVulkanTexture(device, src, dst, amount, plan.geometry,
+                        {ColorUtils::ColorSpaceToGamutId(space), eotf});
+  }
 
   /// The DRT/Post Film Grain of ACES 2.0 and ALDRT (phase VK14).
   static void DispatchFilmGrain(VulkanRenderDevice& device, const FrameSceneBinding& src,
@@ -176,8 +189,23 @@ auto ExecuteVulkanDrt(VulkanRenderDevice& device, const ExecutionPlan& plan,
   if (drt == nullptr) {
     Fail("missing DRT endpoint");
   }
-  const auto executed = DrtPostExecutor<VulkanDrtOps>::Execute(device, plan, document, scene);
-  return {executed.output, executed.display_post, executed.post_neighborhood_count, executed.trace};
+  const auto&        crop = plan.geometry.visible_render_rect;
+  const GraphValueId padded_output{drt->Id(), PortId{"runtime.padded_display"}};
+  const auto&        output = crop.has_value() ? padded_output : plan.display_output;
+  const auto         executed =
+      DrtPostExecutor<VulkanDrtOps>::Execute(device, plan, document, scene, output);
+  if (crop.has_value()) {
+    auto&      workspace = device.Workspace();
+    const auto extent    = plan.geometry.VisibleExtent();
+    auto&      visible   = workspace.AcquireImageForWrite(
+        plan.display_output, {extent.width, extent.height, TextureFormat::Rgba32f});
+    const auto padded = VulkanBindScene(device, FrameSceneBinding::DisplayImage(padded_output));
+    workspace.Device().CopyTexture2DRegion(*padded.image, *crop, visible.Texture(),
+                                           device.CommandContext());
+    workspace.ReleaseConsumedImage(padded_output);
+  }
+  return {plan.display_output, plan.display_output, executed.post_neighborhood_count,
+          executed.trace};
 }
 
 }  // namespace alcedo

@@ -222,10 +222,61 @@ auto ProjectiveRequiredRegion(const ProjectiveTransform& map, Rectangle2d render
   return {x0, y0, x1 - x0, y1 - y0};
 }
 
+/// Render pixels needed on one side by the cascaded filter and the fine-band RMS.
+auto TextureFilterPad(float scale) -> std::int32_t {
+  const auto first    = static_cast<std::int32_t>(std::ceil(2.0f * scale));
+  const auto band_pad = first + static_cast<std::int32_t>(std::ceil(4.0f * scale)) +
+                        static_cast<std::int32_t>(std::ceil(8.0f * scale));
+  return std::max(band_pad, first + 1);
+}
+
+auto AvailablePadding(float distance, std::int32_t limit) -> std::int32_t {
+  const auto pixels = std::floor(std::clamp(distance + 1e-4f, 0.0f, static_cast<float>(limit)));
+  return static_cast<std::int32_t>(pixels);
+}
+
+/// Adds available neighbors while keeping the visible pixels on the original sampling grid.
+void PadTextureViewport(ResolvedRenderGeometry& geometry, float left, float right,
+                        float top, float bottom) {
+  const auto pad_x = TextureFilterPad(RenderAxisScale(geometry, true));
+  const auto pad_y = TextureFilterPad(RenderAxisScale(geometry, false));
+  const auto left_pad = AvailablePadding(left, pad_x);
+  const auto right_pad = AvailablePadding(right, pad_x);
+  const auto top_pad = AvailablePadding(top, pad_y);
+  const auto bottom_pad = AvailablePadding(bottom, pad_y);
+  if (left_pad + right_pad + top_pad + bottom_pad == 0) {
+    return;
+  }
+  const auto width = geometry.render_extent.width + static_cast<std::uint32_t>(left_pad + right_pad);
+  const auto height = geometry.render_extent.height + static_cast<std::uint32_t>(top_pad + bottom_pad);
+  constexpr auto kMax = static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max());
+  if (width > kMax || height > kMax) {
+    throw std::runtime_error("ResolveRenderGeometry: padded viewport extent is out of range");
+  }
+  geometry.visible_render_rect =
+      RectI{left_pad, top_pad, static_cast<std::int32_t>(geometry.render_extent.width),
+            static_cast<std::int32_t>(geometry.render_extent.height)};
+  geometry.render_extent = {width, height};
+  const auto pad = Matrix3x3::Translate(static_cast<float>(left_pad), static_cast<float>(top_pad));
+  geometry.edit_to_render = pad * geometry.edit_to_render;
+  if (geometry.projective) {
+    const auto shift = ProjectiveTransform::Translate(left_pad, top_pad);
+    const auto undo_shift = ProjectiveTransform::Translate(-left_pad, -top_pad);
+    auto& maps = *geometry.projective;
+    maps.reference_to_render = shift * maps.reference_to_render;
+    maps.render_to_reference = maps.render_to_reference * undo_shift;
+    maps.render_to_decoded = maps.render_to_decoded * undo_shift;
+  } else {
+    geometry.reference_to_render = pad * geometry.reference_to_render;
+    geometry.render_to_reference = InvertAffine(geometry.reference_to_render);
+  }
+}
+
 /// Converts normalized projective geometry into the pixel spaces required by a render request.
 auto ResolveProjectiveRenderGeometry(const SourceGeometry& source, const ImageGeometryParams& image,
                                      const ViewRequest& view, const ResolutionRequest& resolution,
-                                     const SamplingFootprint& footprint) -> ResolvedRenderGeometry {
+                                     const SamplingFootprint& footprint, bool pad_for_texture)
+    -> ResolvedRenderGeometry {
   const auto     decoded   = source.decoded_extent;
   const auto     reference = source.full_reference_extent;
   constexpr auto kMax      = static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max());
@@ -298,27 +349,63 @@ auto ResolveProjectiveRenderGeometry(const SourceGeometry& source, const ImageGe
       render_to_decoded,
       {frame.x * q + center_x, frame.y * q + center_y, frame.width * q, frame.height * q}};
 
+  if (pad_for_texture && !visible.IsFullFrame()) {
+    PadTextureViewport(result, static_cast<float>(visible_pixels.x * sx),
+                       static_cast<float>((edit_w - visible_pixels.x - visible_pixels.width) * sx),
+                       static_cast<float>(visible_pixels.y * sy),
+                       static_cast<float>((edit_h - visible_pixels.y - visible_pixels.height) * sy));
+  }
   result.filter = resolution.quality == RenderQuality::Export ? TextureFilter::Bicubic
                                                               : TextureFilter::Bilinear;
-  const Rectangle2d render_frame{0.0, 0.0, render_w, render_h};
+  const Rectangle2d render_frame{0.0, 0.0, static_cast<double>(result.render_extent.width),
+                                  static_cast<double>(result.render_extent.height)};
   // The sampler needs its own taps as well as the footprint requested by later passes.
   const float             filter_radius = result.filter == TextureFilter::Bicubic ? 2.0f : 1.0f;
   const SamplingFootprint required_footprint{std::max(footprint.radius_x, filter_radius),
                                              std::max(footprint.radius_y, filter_radius),
                                              footprint.requires_full_reference};
   result.required_reference_region =
-      ProjectiveRequiredRegion(render_to_reference, render_frame, required_footprint, reference);
+      ProjectiveRequiredRegion(result.projective->render_to_reference, render_frame,
+                               required_footprint, reference);
   result.required_decoded_region =
-      ProjectiveRequiredRegion(render_to_decoded, render_frame, required_footprint, decoded);
+      ProjectiveRequiredRegion(result.projective->render_to_decoded, render_frame,
+                               required_footprint, decoded);
   FillGpuData(result);
   return result;
 }
 
 }  // namespace
 
+auto ResolvedRenderGeometry::PresentationGeometry() const -> ResolvedRenderGeometry {
+  if (!visible_render_rect.has_value()) return *this;
+  auto       presented          = *this;
+  const auto offset             = Matrix3x3::Translate(static_cast<float>(visible_render_rect->x),
+                                                       static_cast<float>(visible_render_rect->y));
+  const auto trim               = InvertAffine(offset);
+  presented.render_extent       = VisibleExtent();
+  presented.edit_to_render      = trim * edit_to_render;
+  presented.reference_to_render = trim * reference_to_render;
+  presented.render_to_reference = render_to_reference * offset;
+  presented.render_to_decoded   = render_to_decoded * offset;
+  if (presented.projective) {
+    const auto x = visible_render_rect->x;
+    const auto y = visible_render_rect->y;
+    const auto shift = ProjectiveTransform::Translate(x, y);
+    const auto undo_shift = ProjectiveTransform::Translate(-x, -y);
+    auto& maps = *presented.projective;
+    maps.reference_to_render = undo_shift * maps.reference_to_render;
+    maps.render_to_reference = maps.render_to_reference * shift;
+    maps.render_to_decoded = maps.render_to_decoded * shift;
+  }
+  presented.visible_render_rect.reset();
+  FillGpuData(presented);
+  return presented;
+}
+
 auto ResolveRenderGeometry(const SourceGeometry& source, const ImageGeometryParams& image,
                            const ViewRequest& view, const ResolutionRequest& resolution,
-                           const SamplingFootprint& footprint) -> ResolvedRenderGeometry {
+                           const SamplingFootprint& footprint, bool pad_for_texture)
+    -> ResolvedRenderGeometry {
   ThrowIfInvalidExtent(source.decoded_extent, "decoded_extent");
   ThrowIfInvalidExtent(source.full_reference_extent, "full_reference_extent");
   if (!std::isfinite(image.rotation_degrees)) {
@@ -335,7 +422,8 @@ auto ResolveRenderGeometry(const SourceGeometry& source, const ImageGeometryPara
   if (!HasIdentityManualTransform(image) ||
       image.output_frame == GeometryOutputFrame::TransformedSourceBounds ||
       (image.output_frame == GeometryOutputFrame::CropFrame && !image.constrain_crop)) {
-    return ResolveProjectiveRenderGeometry(source, image, view, resolution, footprint);
+    return ResolveProjectiveRenderGeometry(source, image, view, resolution, footprint,
+                                           pad_for_texture);
   }
 
   // The preview frame reads the whole source; only the product crop frame is constrained to
@@ -438,6 +526,10 @@ auto ResolveRenderGeometry(const SourceGeometry& source, const ImageGeometryPara
 
   geometry.reference_to_render = geometry.edit_to_render * geometry.reference_to_edit;
   geometry.render_to_reference = InvertAffine(geometry.reference_to_render);
+  if (pad_for_texture && !visible.IsFullFrame()) {
+    PadTextureViewport(geometry, v_left * rsx, (edit_w - v_right) * rsx, v_top * rsy,
+                       (edit_h - v_bottom) * rsy);
+  }
   geometry.render_to_decoded =
       InvertAffine(geometry.decoded_to_reference) * geometry.render_to_reference;
 
@@ -544,7 +636,8 @@ auto ResolveEditingCropRect(const ResolvedRenderGeometry& editing, NormalizedRec
 
 auto ResolveGeometryEditingView(const SourceGeometry& source, const ImageGeometryParams& image,
                                 const ViewRequest& view, const ResolutionRequest& resolution,
-                                const SamplingFootprint& footprint) -> ResolvedRenderGeometry {
+                                const SamplingFootprint& footprint, bool pad_for_texture)
+    -> ResolvedRenderGeometry {
   const ImageGeometryParams editing{
       .output_frame = HasIdentityManualTransform(image)
                           ? GeometryOutputFrame::CropFrame
@@ -557,7 +650,8 @@ auto ResolveGeometryEditingView(const SourceGeometry& source, const ImageGeometr
       .offset_x     = image.offset_x,
       .offset_y     = image.offset_y,
   };
-  auto geometry               = ResolveRenderGeometry(source, editing, view, resolution, footprint);
+  auto geometry = ResolveRenderGeometry(source, editing, view, resolution, footprint,
+                                        pad_for_texture);
   geometry.editing_crop_plane = ResolveCropPlaneTransform(image);
   (void)ResolveEditingCropPlacement(geometry, image.crop_rect, image.rotation_degrees);
   return geometry;

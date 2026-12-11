@@ -104,6 +104,32 @@ auto BatchFromCommit(const EditCommit& commit) -> PipelineEditBatch {
 
 }  // namespace
 
+TEST(PipelineHistoryApplierTest, FirstTextureEditReplaysAndUndoRestoresAnAbsentModel) {
+  auto        document = CreateDefaultPipelineDocument();
+  const auto  root     = CanonicalPipelineDocumentJson(document);
+  const auto  root_id  = ComputeRootId(42, document, std::nullopt);
+  std::string error;
+  const auto  target = CompleteCurrentPanelParameterTarget(document, "texture", &error);
+  ASSERT_TRUE(target.has_value()) << error;
+  nlohmann::json before;
+  ASSERT_TRUE(ReadEditorParameterJson(document, *target, &before, &error)) << error;
+  ASSERT_EQ(before, nlohmann::json::object());
+  const auto first =
+      MakeSetParameterBatch(*target, before, {{"texture", -37.0}}, true, true, "drt");
+  const auto replay = PipelineEditBatch::FromJSON(first.CanonicalJSON());
+  ASSERT_TRUE(ApplyPipelineEditBatch(document, replay, PipelineEditApplyDirection::Forward, &error))
+      << error;
+  const auto reopened = PipelineDocument::FromJson(document.ToJson());
+  EXPECT_FLOAT_EQ(reopened.Drt()->TextureAmount(), -37.0f);
+  ASSERT_TRUE(ApplyPipelineEditBatch(document, replay, PipelineEditApplyDirection::Inverse, &error))
+      << error;
+  EXPECT_EQ(CanonicalPipelineDocumentJson(document), root);
+  EXPECT_EQ(ComputeRootId(42, document, std::nullopt), root_id);
+  ASSERT_TRUE(ApplyPipelineEditBatch(document, replay, PipelineEditApplyDirection::Forward, &error))
+      << error;
+  EXPECT_FLOAT_EQ(document.Drt()->TextureAmount(), -37.0f);
+}
+
 TEST(PipelineHistoryApplierTest, FirstChangeMismatchLeavesDocumentUnchanged) {
   auto        document = CreateDefaultPipelineDocument();
   const auto  start    = CanonicalPipelineDocumentJson(document);

@@ -5,7 +5,7 @@ import Alcedo.Main 1.0
 
 // Post Processing page. Every control writes the document DRT node, whichever node is
 // selected. Dehaze and Diffusion work in scene-linear light before the display transform.
-// Clarity, Sharpen, Film Grain, and Halation work on the display image.
+// Texture, Clarity, Sharpen, Film Grain, and Halation work on the display image.
 Item {
     id: root
     objectName: "editorAdjustmentPanel_post"
@@ -24,7 +24,7 @@ Item {
 
     // The film print takes its halation from the film layers, and its grain in its negative with
     // the Film Grain slider and the Format selector of the Display Transform page. So with the
-    // film print this page has no Texture section. The stored values do not change, and the
+    // film print this page hides the Grain and Halation section. The stored values do not change, and the
     // section returns with another method.
     property bool filmPrintSelected: false
 
@@ -35,6 +35,7 @@ Item {
     function wireEnabled() {
         const on = root.controlsEnabled
         diffusionModel.enabled = on
+        textureModel.enabled = on
         clarityModel.enabled = on
         dehazeModel.enabled = on
         sharpenModel.enabled = on
@@ -62,6 +63,7 @@ Item {
         root.loadFilmFormat(snapshot)
         // Each model converts its Model value to UI units through EditorParameterCatalog.
         diffusionModel.loadFromSnapshot(snapshot)
+        textureModel.loadFromSnapshot(snapshot)
         clarityModel.loadFromSnapshot(snapshot)
         dehazeModel.loadFromSnapshot(snapshot)
         sharpenModel.loadFromSnapshot(snapshot)
@@ -74,6 +76,13 @@ Item {
         objectName: "postDiffusionModel"
         fieldKey: "diffusion"
         label: qsTr("Strength")
+        submitter: root.editorSession
+    }
+    EditorAdjustmentValueModel {
+        id: textureModel
+        objectName: "postTextureModel"
+        fieldKey: "texture"
+        label: qsTr("Texture")
         submitter: root.editorSession
     }
     EditorAdjustmentValueModel {
@@ -250,6 +259,12 @@ Item {
                     anchors.margins: appTheme.spaceXs
                     spacing: appTheme.spaceSm
                     AdjustmentSlider {
+                        objectName: "postTextureSlider"
+                        Layout.fillWidth: true
+                        model: textureModel
+                        flickable: postScroll
+                    }
+                    AdjustmentSlider {
                         objectName: "postClaritySlider"
                         Layout.fillWidth: true
                         model: clarityModel
@@ -272,7 +287,7 @@ Item {
 
             SectionShell {
                 objectName: "editorAdjustmentGroupShell_post_texture"
-                title: qsTr("Texture")
+                title: qsTr("Grain and Halation")
                 visible: !root.filmPrintSelected
                 bodyContentHeight: textureBody.implicitHeight + appTheme.spaceSm
 

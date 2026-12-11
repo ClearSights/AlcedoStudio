@@ -26,6 +26,7 @@
 #include "edit/runtime/mask_coverage_probe_record.hpp"
 #include "edit/runtime/pass_encoder.hpp"
 #include "edit/runtime/pass_kind.hpp"
+#include "edit/runtime/pipeline_point_sample.hpp"
 #include "edit/runtime/render_progress.hpp"
 #include "edit/runtime/result_persistence.hpp"
 #include "edit/runtime/runtime_invalidation.hpp"
@@ -68,6 +69,11 @@ class PlanExecutor {
    *        (Sensor, Lens and geometry, Color, each Color Grade, Display) is reported when it
    *        starts, also when its result is valid and it records nothing. The Sensor group ends
    *        with a wait for the device; the later groups wait only with ExactRelease.
+   * @param point_sample Optional pipeline point sample (issue #1457). DevelopCameraRgb records
+   *        the square of `geometry:scene_source` after GeometryResample (or its valid result) and
+   *        before ExactRelease releases it. GradeInput and GradeHlsInput are recorded by the grade
+   *        pass of the Grade with `point_sample->grade_id`. Sets `recorded`; when the plan has no
+   *        such Grade, `recorded` stays false. It changes no result key and no photo pixel.
    * @return Display GraphValueId of the compiled plan.
    * @throws std::exception from encode, upload, or submit after CancelRender.
    */
@@ -78,8 +84,8 @@ class PlanExecutor {
       TransientAllocationPolicy         transient_policy = TransientAllocationPolicy::SessionPacked,
       ResultPersistenceScope            persistence = ResultPersistenceScope::AllCurrentResults,
       MaskCoverageProbeRecord<Backend>* probe       = nullptr,
-      CurveInputHistogramRecord*        histogram   = nullptr,
-      RenderProgressReporter*           progress    = nullptr) -> GraphValueId {
+      CurveInputHistogramRecord* histogram = nullptr, RenderProgressReporter* progress = nullptr,
+      PipelinePointSampleRecord* point_sample = nullptr) -> GraphValueId {
     try {
       const int  grade_count = static_cast<int>(plan.grade_nodes.size());
       const int  group_count = DevelopGroupCount(grade_count);
@@ -95,6 +101,9 @@ class PlanExecutor {
       if (histogram != nullptr) {
         histogram->recorded     = false;
         histogram->sample_count = 0;
+      }
+      if (point_sample != nullptr) {
+        point_sample->recorded = false;
       }
       auto& workspace = device.Workspace();
       workspace.TransientBuffers().SetAllocationPolicy(transient_policy);
@@ -196,13 +205,16 @@ class PlanExecutor {
         PrepareDehazeAnalysis(device, plan, input, document, persistence);
       }
       const auto scene =
-          EncodeScene(device, plan, input, document, exact_release, probe, histogram, report_group);
+          EncodeScene(device, plan, input, document, exact_release, probe, histogram, point_sample,
+                      report_group);
 
       report_group(DevelopGroup::Display, group_count - 1);
       {
         // The display result covers both passes: a valid display skips the scene decode too.
-        const bool display_valid = BindOrMiss(workspace, invalidation, plan.display_output,
-                                              geometry_extent, completed, stats);
+        const auto        visible = plan.geometry.VisibleExtent();
+        const ImageExtent display_extent{visible.width, visible.height};
+        const bool        display_valid = BindOrMiss(workspace, invalidation, plan.display_output,
+                                                     display_extent, completed, stats);
         FrameSceneBinding linear_scene = scene;
         if (!display_valid && plan.dehaze) {
           linear_scene = ApplyDehaze(device, plan, scene);
@@ -229,7 +241,7 @@ class PlanExecutor {
           GpuWorkSample<Device> gpu(device);
           PassEncoder<Backend, GpuPassKind::Drt>::Encode(device, plan, input, document,
                                                          linear_scene);
-          Record(device, invalidation, plan.display_output, geometry_extent);
+          Record(device, invalidation, plan.display_output, display_extent);
           ++stats.drt_execute;
         }
       }
@@ -278,7 +290,8 @@ class PlanExecutor {
   static auto EncodeScene(Device& device, const ExecutionPlan& plan, const PreparedRawInput& input,
                           const PipelineDocument& document, bool exact_release,
                           MaskCoverageProbeRecord<Backend>* probe,
-                          CurveInputHistogramRecord* histogram, const ReportGroup& report_group)
+                          CurveInputHistogramRecord* histogram, PipelinePointSampleRecord* point_sample,
+                          const ReportGroup& report_group)
       -> FrameSceneBinding {
     auto&             workspace    = device.Workspace();
     auto&             invalidation = workspace.ResultInvalidation();
@@ -300,6 +313,11 @@ class PlanExecutor {
         Record(device, invalidation, plan.geometry_output, geometry_extent);
         ++stats.geometry_execute;
       }
+    }
+    // CameraToAp1 may release this image, so sample the camera RGB first.
+    if (point_sample != nullptr && point_sample->stage == PipelineSampleStage::DevelopCameraRgb) {
+      RecordPipelinePointSample(device, FrameSceneBinding::CachedImage(plan.geometry_output), {},
+                                *point_sample);
     }
     if (exact_release && plan.encode_geometry_resample) {
       workspace.Device().SynchronizeRecordedWork(device.CommandContext());
@@ -407,8 +425,12 @@ class PlanExecutor {
         auto*                     grade_histogram =
             histogram != nullptr && histogram->grade_id == compiled_grade.node_id ? histogram
                                                                                   : nullptr;
+        auto* grade_point_sample =
+            point_sample != nullptr && point_sample->ReadsGrade(compiled_grade.node_id)
+                ? point_sample
+                : nullptr;
         scene = PassEncoder<Backend, GpuPassKind::PrimaryColorGrade>::Encode(
-            device, plan, input, document, compiled_grade, scene, grade_histogram);
+            device, plan, input, document, compiled_grade, scene, grade_histogram, grade_point_sample);
         ++stats.primary_grade_execute;
       }
       if (exact_release) {
@@ -455,7 +477,7 @@ class PlanExecutor {
       // geometry, masks, or LLF maps from the product view.
       workspace.SetResultPersistence(ResultPersistenceScope::SensorDevelopOnly,
                                      plan.sensor_linear_output);
-      const auto scene = EncodeScene(device, analysis, input, document, false, nullptr, nullptr,
+      const auto scene = EncodeScene(device, analysis, input, document, false, nullptr, nullptr, nullptr,
                                      [](DevelopGroup, int, int = 0) {});
       {
         diag::PreviewPassInterval pass(plan.drt.node_id.Value(),
@@ -502,6 +524,29 @@ class PlanExecutor {
     return images_owner.Images().BindValidResult(id, required, needed, completed) != nullptr;
   }
 
+  /// Records coverage on the photo's processing grid and publishes the matching viewport.
+  template <class Device, class RecordCoverage>
+  static void RecordCoverageDisplay(Device& device, const ResolvedRenderGeometry& geometry,
+                                    MaskCoverageProbeRecord<Backend>& probe,
+                                    RecordCoverage&&                  record_coverage) {
+    auto& workspace = device.Workspace();
+    auto& target    = workspace.AcquireMaskCoverageDisplayTarget(geometry.VisibleExtent(),
+                                                                 device.CommandContext());
+    if (geometry.visible_render_rect.has_value()) {
+      const auto         extent = geometry.render_extent;
+      const GraphValueId padded_id{NodeId{"mask_probe"}, PortId{"runtime.padded_coverage"}};
+      auto&              padded = workspace.AcquireImageForWrite(
+          padded_id, {extent.width, extent.height, TextureFormat::Rgba32f});
+      record_coverage(padded.Texture());
+      workspace.Device().CopyTexture2DRegion(padded.Texture(), *geometry.visible_render_rect,
+                                             target.texture, device.CommandContext());
+      workspace.ReleaseConsumedImage(padded_id);
+    } else {
+      record_coverage(target.texture);
+    }
+    probe.target = &target;
+  }
+
   /// Display write of the probed Mask: its bound R8 on the render grid into a coverage display
   /// target of the render extent, in the same submission as the photo passes.
   template <class Device>
@@ -515,10 +560,9 @@ class PlanExecutor {
                                std::string{probe.probe.mask_id.Value()} +
                                " has no bound coverage image");
     }
-    auto& target = workspace.AcquireMaskCoverageDisplayTarget(plan.geometry.render_extent,
-                                                              device.CommandContext());
-    RecordMaskValueDisplay(device, mask->Texture(), target.texture);
-    probe.target = &target;
+    RecordCoverageDisplay(device, plan.geometry, probe, [&](auto& destination) {
+      RecordMaskValueDisplay(device, mask->Texture(), destination);
+    });
   }
 
   /// Display write of the probed candidate of a new AI Mask (#604): its raster MaskEvaluate with
@@ -533,11 +577,10 @@ class PlanExecutor {
     const auto coverage  = workspace.AcquireAiMaskCandidateCoverage(
         candidate.selection.pixels, candidate.selection.analysis_extent, candidate.selection.edge,
         device.CommandContext());
-    auto& target = workspace.AcquireMaskCoverageDisplayTarget(plan.geometry.render_extent,
-                                                              device.CommandContext());
-    RecordMaskCandidateRangeDisplay(device, plan, *coverage, ProbeCandidateMaskModel(candidate),
-                                    scene, target.texture);
-    probe.target = &target;
+    RecordCoverageDisplay(device, plan.geometry, probe, [&](auto& destination) {
+      RecordMaskCandidateRangeDisplay(device, plan, *coverage, ProbeCandidateMaskModel(candidate),
+                                      scene, destination);
+    });
   }
 
   template <class Device>

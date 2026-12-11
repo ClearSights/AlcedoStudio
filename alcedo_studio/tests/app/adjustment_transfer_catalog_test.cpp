@@ -491,7 +491,8 @@ TEST(AdjustmentTransferCatalogTest, CatalogBuildsDrtPostItemsFromCurrentOwners) 
   EXPECT_EQ(endpoint.kind, AdjustmentTransferNodeKind::DrtPost);
   EXPECT_EQ(endpoint.node_id, NodeId{"drt"});
   EXPECT_EQ(endpoint.display_name, "DRT and Post Processing");
-  ASSERT_EQ(endpoint.items.size(), 5u);
+  ASSERT_EQ(endpoint.items.size(), 6u);
+  EXPECT_EQ(endpoint.items.at(1).display_value, "0");
 
   const auto& params = endpoint.items.at(0);
   EXPECT_EQ(params.kind, AdjustmentTransferItemKind::DrtParameters);
@@ -500,9 +501,9 @@ TEST(AdjustmentTransferCatalogTest, CatalogBuildsDrtPostItemsFromCurrentOwners) 
   EXPECT_EQ(params.display_name, "Display Transform");
   EXPECT_EQ(params.display_value, "ALDRT");
 
-  const std::array<OperatorTypeId, 4> expected_types{
-      type_ids::Clarity(), type_ids::Sharpen(), type_ids::Halation(),
-      type_ids::FilmGrain()};
+  const std::array<OperatorTypeId, 5> expected_types{type_ids::Texture(), type_ids::Clarity(),
+                                                     type_ids::Sharpen(), type_ids::Halation(),
+                                                     type_ids::FilmGrain()};
   for (std::size_t index = 0; index < expected_types.size(); ++index) {
     const auto& item = endpoint.items.at(index + 1);
     EXPECT_EQ(item.kind, AdjustmentTransferItemKind::Adjustment);

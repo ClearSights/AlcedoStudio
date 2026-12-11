@@ -32,7 +32,7 @@ enum class AdjustmentTransferItemSection : std::uint8_t {
   /// Shadows, Highlights, Tone Curve.
   Tone,
   /// Look panel values: HLS, Saturation, Vibrance, Color Wheels, and the
-  /// DRT/Post-owned Clarity, Sharpen, Halation, Film Grain.
+  /// DRT/Post-owned Texture, Clarity, Sharpen, Halation, Film Grain.
   Look,
   /// LUT panel value: Look LUT.
   Lut,

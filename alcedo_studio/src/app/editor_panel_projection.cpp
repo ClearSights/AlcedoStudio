@@ -272,7 +272,7 @@ auto ReadHls(const PipelineDocument& document, const EditorParameterTarget& targ
   }
   EditorPanelHlsValue value;
   value.hls_adj_table = typed->AdjustmentTable();
-  value.h_range_table = typed->HueRangeTable();
+  value.bands         = typed->PanelBands();
   value.target_hls    = typed->TargetHls();
   return FinishField(target, std::move(value), out);
 }
@@ -307,6 +307,16 @@ auto ReadGradeWhiteBalance(const PipelineDocument& document, const EditorParamet
   }
   return FinishField(target, EditorPanelGradeWhiteBalanceValue{typed->Temperature(), typed->Tint()},
                      out);
+}
+
+auto ReadTexture(const PipelineDocument& document, const EditorParameterTarget& target,
+                 EditorPanelFieldPresentation* out, std::string* error) -> bool {
+  const auto* drt = document.Drt();
+  if (target.owner_kind != EditorParameterOwnerKind::DrtPost || drt == nullptr ||
+      drt->Id() != target.node_id || drt->TextureAdjustmentId() != target.adjustment_instance_id) {
+    return SetError(error, "Invalid DRT/Post Texture target");
+  }
+  return FinishField(target, EditorPanelScalarValue{"texture", drt->TextureAmount()}, out);
 }
 
 auto ReadClarity(const PipelineDocument& document, const EditorParameterTarget& target,
@@ -579,6 +589,7 @@ auto EditorPanelAdapterTable::Production() -> EditorPanelAdapterTable {
     table.Add({"hls", "look", &ReadHls, true});
     table.Add({"color_wheel", "look", &ReadColorWheel, true});
     table.Add({"lut", "lut", &ReadLut, true});
+    table.Add({"texture", "post", &ReadTexture});
     table.Add({"clarity", "look", &ReadClarity});
     table.Add({"dehaze", "post", &ReadDrtFilterStrength});
     table.Add({"sharpen", "look", &ReadSharpen});

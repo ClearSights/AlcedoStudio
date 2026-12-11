@@ -90,6 +90,18 @@ struct ResolvedRenderGeometry {
     return projective ? projective->reference_to_render
                       : ProjectiveTransform::FromMatrix(reference_to_render);
   }
+
+  /// Requested viewport rectangle on the padded processing grid. Empty for a full-frame write.
+  std::optional<RectI> visible_render_rect;
+
+  [[nodiscard]] auto   VisibleExtent() const -> Extent2D {
+    if (!visible_render_rect.has_value()) return render_extent;
+    return {static_cast<std::uint32_t>(visible_render_rect->width),
+            static_cast<std::uint32_t>(visible_render_rect->height)};
+  }
+
+  /// Geometry of the published pixels. The source regions still describe what was processed.
+  [[nodiscard]] auto PresentationGeometry() const -> ResolvedRenderGeometry;
 };
 
 /**

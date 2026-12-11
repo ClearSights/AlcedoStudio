@@ -28,6 +28,7 @@
 #include "vulkan/vulkan_raw_pack_kernels.hpp"
 #include "vulkan/vulkan_scope_kernels.hpp"
 #include "vulkan/vulkan_test_fill_kernels.hpp"
+#include "vulkan/vulkan_texture_kernels.hpp"
 #include "vulkan/vulkan_xtrans_kernels.hpp"
 
 namespace alcedo::vulkan {
@@ -56,8 +57,10 @@ auto VulkanKernelCatalog() -> std::vector<VulkanKernelDescriptor> {
       display_to_ap1_kernels::DisplayToAp1Descriptor(display_to_ap1_kernels::kDisplayToAp0Linear),
       primary_grade_kernels::PointwiseSceneDescriptor(),
       primary_grade_kernels::CurveInputHistogramDescriptor(),
+      primary_grade_kernels::PointSampleDescriptor(),
       primary_grade_neighbor_kernels::BlurDescriptor(),
       primary_grade_neighbor_kernels::ApplyDescriptor(),
+      texture_kernels::AdjustDescriptor(),
   };
   for (auto& kernel : local_tone_kernels::AllDescriptors()) {
     catalog.push_back(std::move(kernel));

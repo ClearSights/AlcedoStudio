@@ -85,6 +85,7 @@ auto TryResolveAdjustmentBehavior(const OperatorTypeId& type) -> std::optional<A
   if (type == type_ids::Vibrance()) return Vibrance;
   if (type == type_ids::ColorWheel()) return ColorWheel;
   if (type == type_ids::Lmt()) return Lmt;
+  if (type == type_ids::Texture()) return Texture;
   if (type == type_ids::Clarity()) return Clarity;
   if (type == type_ids::Sharpen()) return Sharpen;
   if (type == type_ids::Halation()) return Halation;
@@ -105,8 +106,9 @@ auto IsLocalToneBehavior(AdjustmentBehavior behavior) -> bool {
 }
 
 auto IsNeighborhoodBehavior(AdjustmentBehavior behavior) -> bool {
-  return behavior == AdjustmentBehavior::Clarity || behavior == AdjustmentBehavior::Sharpen ||
-         behavior == AdjustmentBehavior::Halation || behavior == AdjustmentBehavior::FilmGrain;
+  return behavior == AdjustmentBehavior::Texture || behavior == AdjustmentBehavior::Clarity ||
+         behavior == AdjustmentBehavior::Sharpen || behavior == AdjustmentBehavior::Halation ||
+         behavior == AdjustmentBehavior::FilmGrain;
 }
 
 [[noreturn]] void ThrowModelMismatch() {
@@ -162,6 +164,9 @@ auto MakeGradeRuntimeParams(const IOperatorModel& model, AdjustmentBehavior beha
       return result;
     case AdjustmentBehavior::Vibrance:
       PackScalarValue<VibranceModel>(model, result);
+      return result;
+    case AdjustmentBehavior::Texture:
+      PackScalarValue<TextureModel>(model, result);
       return result;
     case AdjustmentBehavior::Clarity:
       PackScalarValue<ClarityModel>(model, result);
@@ -294,6 +299,12 @@ auto MakeGradeNeighborParams(const IOperatorModel& model, AdjustmentBehavior beh
       result.sigma_y   = result.sigma_x;
     });
     BuildGaussianWeights(result.sigma_x, kSharpenMaxRadius, result);
+    return result;
+  }
+
+  if (behavior == AdjustmentBehavior::Texture) {
+    result.amount  = RequireModel<TextureModel>(model).Value() / 100.0f;
+    result.enabled = result.amount != 0.0f ? 1U : 0U;
     return result;
   }
 

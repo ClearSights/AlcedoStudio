@@ -22,17 +22,17 @@ namespace alcedo {
  * @param resolution Render scale, max edge, and filter quality.
  * @param footprint Source-pixel neighborhood. @p requires_full_reference forces full decoded
  *        and reference required rects (LLF).
+ * @param pad_for_texture Include the Texture filter's support outside a zoomed viewport.
  *
  * @throws std::runtime_error for invalid inputs, an impossible constrained frame, or a singular
  *         mapping or horizon crossing. The function has no shared state and publishes no result
  *         on error.
  */
-[[nodiscard]] auto ResolveRenderGeometry(const SourceGeometry&     source,
-                                         const ImageGeometryParams& image,
-                                         const ViewRequest&         view,
-                                         const ResolutionRequest&   resolution,
-                                         const SamplingFootprint&   footprint)
-    -> ResolvedRenderGeometry;
+[[nodiscard]] auto ResolveRenderGeometry(const SourceGeometry&      source,
+                                         const ImageGeometryParams& image, const ViewRequest& view,
+                                         const ResolutionRequest& resolution,
+                                         const SamplingFootprint& footprint,
+                                         bool pad_for_texture = false) -> ResolvedRenderGeometry;
 
 /// Resolves the full editing image without final crop or straightening. Also validates the
 /// final crop and its placement against the editing image before returning a frame to render.
@@ -40,7 +40,8 @@ namespace alcedo {
                                               const ImageGeometryParams& image,
                                               const ViewRequest&         view,
                                               const ResolutionRequest&   resolution,
-                                              const SamplingFootprint&   footprint)
+                                              const SamplingFootprint&   footprint,
+                                              bool pad_for_texture = false)
     -> ResolvedRenderGeometry;
 
 /// Placement of the final crop in the editing image, and the frame coordinates used by drags.
