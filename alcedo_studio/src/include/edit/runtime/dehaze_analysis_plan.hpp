@@ -13,6 +13,11 @@ namespace alcedo {
 
 inline constexpr std::uint32_t kDehazeAnalysisLongEdge = 2048;
 
+/// Dependency value for the linear AP1 scene reconstructed before Diffusion.
+[[nodiscard]] inline auto      DehazeSceneId(const NodeId& drt) -> GraphValueId {
+  return {drt, PortId{"dehaze.scene_linear"}};
+}
+
 /// Whole-image transmission and its luminance guide on the reference grid.
 [[nodiscard]] inline auto      DehazeTransmissionId(const NodeId& drt) -> GraphValueId {
   return {drt, PortId{std::string{kDehazeTransmissionPort}}};

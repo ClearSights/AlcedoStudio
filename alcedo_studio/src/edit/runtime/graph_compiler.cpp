@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -23,6 +24,7 @@
 #include "edit/mask/mask_model.hpp"
 #include "edit/operators/models/builtin_type_ids.hpp"
 #include "edit/operators/models/operator_type_id.hpp"
+#include "edit/operators/models/scalar_operator_model.hpp"
 #include "edit/runtime/adjustment_runtime.hpp"
 #include "edit/runtime/dehaze_analysis_plan.hpp"
 #include "edit/runtime/develop_demosaic.hpp"
@@ -544,32 +546,41 @@ auto GraphCompiler::CompileStatic(const PipelineDocument&     document,
 
 namespace {
 
+/// Resolve a grade owner from the bound backbone.
+auto RequireDetailGrade(const PipelineDocument& document, const CompiledGradeNode& compiled)
+    -> const ColorGradeNodeModel& {
+  const auto* grade =
+      dynamic_cast<const ColorGradeNodeModel*>(document.Graph().FindNode(compiled.node_id));
+  if (grade == nullptr) {
+    throw std::runtime_error("GraphCompiler: missing grade for Detail adjustment");
+  }
+  return *grade;
+}
+
+/// A grade without masks has full coverage. A nonempty stack requires an enabled mask.
+auto GradeDetailCanRun(const ColorGradeNodeModel& grade) -> bool {
+  return grade.Mix() != 0.0f &&
+         (grade.Masks().empty() || std::ranges::any_of(grade.Masks(), &MaskModel::enabled));
+}
+
 /// Bind the GPU arguments and mask-union inputs of the active grade post operations.
 void BindGradePostAdjustments(ExecutionPlan& plan, const PipelineDocument& document) {
   plan.grade_post_adjustments.clear();
   const auto bind = [&](const OperatorTypeId& type) {
     const auto behavior = ResolveAdjustmentBehavior(type);
     for (const auto& compiled : plan.grade_nodes) {
-      const auto* grade =
-          dynamic_cast<const ColorGradeNodeModel*>(document.Graph().FindNode(compiled.node_id));
-      if (grade == nullptr) {
-        throw std::runtime_error("GraphCompiler: missing grade for post adjustment");
-      }
-      const auto* model = grade->FindAdjustmentByType(type);
-      if (model == nullptr || grade->Mix() == 0.0f) {
-        continue;
-      }
-      if (compiled.mask_stack && std::none_of(grade->Masks().begin(), grade->Masks().end(),
-                                              [](const MaskModel& mask) { return mask.enabled; })) {
+      const auto& grade = RequireDetailGrade(document, compiled);
+      const auto* model = grade.FindAdjustmentByType(type);
+      if (model == nullptr || !GradeDetailCanRun(grade)) {
         continue;
       }
       auto params = MakeGradeNeighborParams(*model, behavior, plan.geometry);
       if (params.enabled != 0U) {
         plan.grade_post_adjustments.push_back(
-            {.owner  = grade->Id(),
+            {.owner  = grade.Id(),
              .params = params,
              .mask   = compiled.mask_stack ? std::optional{compiled.mask_output} : std::nullopt,
-             .mix    = grade->Mix()});
+             .mix    = grade.Mix()});
       }
     }
   };
@@ -676,7 +687,26 @@ void GraphCompiler::BindDehaze(ExecutionPlan& plan, const PipelineDocument& docu
   if (!DrtParamsModel::IsValidDehazeStrength(strength)) {
     throw std::invalid_argument("GraphCompiler: Dehaze strength must be finite and in [-100, 100]");
   }
-  if (strength == 0.0F) {
+  std::vector<BoundGradeDehaze> grades;
+  for (const auto& compiled : plan.grade_nodes) {
+    const auto& grade = RequireDetailGrade(document, compiled);
+    const auto* model =
+        dynamic_cast<const DehazeModel*>(grade.FindAdjustmentByType(type_ids::Dehaze()));
+    if (model == nullptr || !GradeDetailCanRun(grade)) {
+      continue;
+    }
+    const float amount = model->Value();
+    if (amount == 0.0f) {
+      continue;
+    }
+    const auto mask = compiled.mask_stack ? std::optional{compiled.mask_output} : std::nullopt;
+    const bool last_mask_reader =
+        mask && std::ranges::none_of(
+                    plan.grade_post_adjustments,
+                    [&](const BoundGradePostAdjustment& post) { return post.mask == mask; });
+    grades.push_back({grade.Id(), amount, mask, grade.Mix(), last_mask_reader});
+  }
+  if (strength == 0.0F && grades.empty()) {
     plan.dehaze.reset();
     return;
   }
@@ -691,7 +721,7 @@ void GraphCompiler::BindDehaze(ExecutionPlan& plan, const PipelineDocument& docu
   resolution.quality               = RenderQuality::Export;
   auto analysis                    = ResolveRenderGeometry(source, image, {}, resolution, {});
   analysis.gpu_data.border_rgba[3] = 0.0F;
-  plan.dehaze                      = ExecutionPlan::Dehaze{analysis, strength};
+  plan.dehaze                      = ExecutionPlan::Dehaze{analysis, strength, std::move(grades)};
 }
 
 auto GraphCompiler::Compile(const PipelineDocument& document, const DevelopCompileSource& source,

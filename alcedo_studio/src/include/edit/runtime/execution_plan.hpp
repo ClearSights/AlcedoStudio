@@ -185,6 +185,15 @@ struct BoundGradePostAdjustment {
   bool                        last_mask_reader = false;
 };
 
+/// One scene-linear reconstruction using the shared whole-image analysis and the grade union.
+struct BoundGradeDehaze {
+  NodeId                      owner;
+  float                       strength;
+  std::optional<GraphValueId> mask;
+  float                       mix;
+  bool                        last_mask_reader;
+};
+
 /**
  * @brief Compiled DRT/Post node: diffusion filter, display transform, then neighborhood steps.
  *
@@ -337,6 +346,7 @@ struct ExecutionPlan {
   struct Dehaze {
     ResolvedRenderGeometry analysis_geometry;
     float                  strength = 0.0F;
+    std::vector<BoundGradeDehaze> grades;
   };
   std::optional<Dehaze>                   dehaze;
   /// Tests only: print material Negative Scan writes its linear AP1 before the display transform

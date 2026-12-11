@@ -22,7 +22,8 @@ namespace alcedo {
 void               RecordVulkanDehazeAnalysis(VulkanRenderDevice& device, const ExecutionPlan& plan,
                                               const FrameSceneBinding& acescc);
 
-/// Decode the request's scene and reconstruct it using the bound whole-image analysis.
+/// Decode once and reconstruct the global and ordered grade edits from the bound analysis.
+/// Releases exact-render unions after their last read. Missing analysis or masks throw.
 /// The returned work binding contains linear AP1 at the request extent.
 [[nodiscard]] auto ApplyVulkanDehazeAnalysis(VulkanRenderDevice& device, const ExecutionPlan& plan,
                                              const FrameSceneBinding& acescc) -> FrameSceneBinding;

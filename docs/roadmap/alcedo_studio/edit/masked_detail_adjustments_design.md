@@ -1,7 +1,7 @@
 # Masked Detail adjustments
 
 - Date 2026-12-10
-- Status MD1–MD3 complete. MD4–MD6 planned.
+- Status MD1–MD4 complete. MD5–MD6 planned.
 - Source audit `dev` at `01c109d361c43272fbeb92a46f934b6b3e81d4c8`
 
 ## Product decisions
@@ -222,7 +222,7 @@ editor users until all four effects render and replay.
 | MD1 | Grade ownership, parameter edits, history, and transfer | Graph, history, app | Audited source | 750–1,500 lines | Complete |
 | MD2 | Mask lifetime, post scheduling, geometry, masked Clarity and Sharpen | Compiler, workspace, geometry, Vulkan | MD1 | 950–1,750 lines | Complete |
 | MD3 | Masked Texture and encoding checks | Vulkan Texture, DRT executor | MD2 | 400–850 lines | Complete |
-| MD4 | Masked Dehaze with shared analysis | Scene executor, Dehaze, result keys | MD2 | 650–1,250 lines | Planned |
+| MD4 | Masked Dehaze with shared analysis | Scene executor, Dehaze, result keys | MD2 | 650–1,250 lines | Complete |
 | MD5 | Downstream canvas and export qualification | Diffusion, Film Print, export, cache | MD3, MD4 | 500–1,300 lines | Planned |
 | MD6 | Selection-aware Detail section and end-to-end qualification | Editor service, QML, UI tests | MD1–MD5 | 600–1,250 lines | Planned |
 
@@ -445,6 +445,67 @@ reconstruction. On a failure between analysis outputs, the frame publishes neith
 analysis output as valid.
 
 **Completion.** Record cache build and reuse counts and the first detail request evidence.
+
+#### MD4 completion record (2026-12-11)
+
+**Status.** Complete on `design/masked-detail-adjustments` after `796f18fec`.
+Global or active grade Dehaze requests the canonical scene prefix, even for a
+cold detail frame. The same atmosphere and transmission drive the global apply
+and each later grade apply in backbone order. The visible scene decodes to
+linear AP1 once. Each reconstruction blends its result with its input by
+grade Mix times R8 union coverage, preserving alpha. The standalone estimator
+retains its validity-mask semantics. Exact rendering retains each union until
+Dehaze or the last display reader records its read.
+
+**Success.** `GraphCompiler::BindDehaze` → canonical ordinary-grade scene →
+`RecordVulkanDehazeAnalysis` → `ApplyVulkanDehazeAnalysis` → reconstructed linear
+scene → Diffusion and DRT. The canonical prefix keeps its own geometry and
+publishes no viewport scene or masks. Runtime revisions connect the reconstructed
+scene to the Diffusion and Film Print results. The persisted display key adds
+the ordered local settings. Analysis still depends on the ordinary scene prefix.
+
+**Failure.** Missing analysis or required union reports the Vulkan Dehaze error.
+The executor cancels failed frames before publishing new analysis or display
+results. An injected failure after transmission allocation left atmosphere
+unavailable and neither result published. The failed fixture initially injected
+one allocation early, so the test now prepares the decode's dummy descriptor
+before setting the allocation failure. A cold native render with a missing
+union also left both recorded analysis outputs and the display unpublished.
+The next valid request rebuilt and published both analysis outputs.
+
+**Verification.** Slang compiled the Dehaze group and `spirv-val` accepted the
+published module for Vulkan 1.3 with scalar block layout. Disassembly confirmed
+the R8 coverage binding and the apply push offsets for Mix and both sampling
+grids within the 128-byte layout. The Windows Debug build used the installed
+OpenCV dependency `cudart64_12.dll` in the ignored Dehaze test runtime folder.
+
+On an RTX 3080, all six focused cases passed. The first 96 × 48 detail frame
+with two active grades built one whole-image analysis on the 192 × 96 grid.
+Both analysis outputs were identical to those of a cold full-frame render.
+The detail pixels matched the corresponding full-frame crop within 1e−4.
+A local strength edit reused the pair with zero builds and one reuse, preserved
+the ordinary grade key, and invalidated display and downstream canvas revisions.
+An Exposure edit built one new pair with zero reuses. Both strength signs
+matched the linear AP1 blend at zero, fractional, and full coverage.
+
+All 184 available targeted cases passed in 97.08 seconds.
+Seven existing export cases require the unavailable RAW fixtures `_DSC0155.NEF`
+and `DSC_2230.NEF`. The Khronos validation layer was unavailable on this host.
+UI tests requiring computer use were skipped.
+
+```powershell
+$env:VCToolsVersion = '14.44.35207'
+$vcpkgDebugBin = 'C:/Users/Haidong/Data/Photography/AlcedoStudio/vcpkg/installed/x64-windows/debug/bin'
+$env:PATH = "$vcpkgDebugBin;$env:CUDA_PATH\bin;$env:PATH"
+cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target VulkanDehazeTest VulkanDrtTest VulkanExportTest GpuDagRawInputTest
+$spirvTools = 'C:/Users/Haidong/Data/Photography/AlcedoStudio/vcpkg/installed/x64-windows/tools/spirv-tools'
+& "$spirvTools/spirv-val.exe" --target-env vulkan1.3 --scalar-block-layout build/debug/shaders/vulkan/dehaze.spv
+$focused = 'LocalOnlyDehazeBuildsOneWholeImageEstimate|FeatheredGradeDehazeBlendsEachSign|ExactReleaseKeepsTheUnion|DehazeStrengthReusesAnalysisAndExposureRebuildsIt|MissingAtmosphereAfterAllocationFailure|MissingGradeUnionCancels'
+$md4Tests = '^(VulkanDehazeTest|VulkanDrtTest|VulkanExportTest)\.|^GpuDagRawInputTest\.(RuntimeInvalidation|GpuDagResultContentKey|DrtPost|GpuDagGraphCompiler)'
+$missingRaw = '\.(BayerExportWithoutASavedMethodUsesLmmse|FullResolutionExportStaysInTheSubmissionBudget|ThumbnailRenderIsNotSplit|ExportKeepsItsMemoryForTheNextExportUntilTheBindingIsReleased|RenderWithASinkWithoutAVulkanFrameImageFails|PreviewThatReusesTheDevelopCreatesNoBuffer|DevelopRewriteGivesBackTheOldDevelopResultFirst)$'
+ctest --test-dir build/debug -j 1 --output-on-failure --no-tests=error -R $focused
+ctest --test-dir build/debug -j 1 --output-on-failure --no-tests=error -R $md4Tests -E $missingRaw
+```
 
 ### MD5 — Canvas consumers and export
 

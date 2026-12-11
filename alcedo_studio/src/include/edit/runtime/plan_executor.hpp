@@ -239,6 +239,13 @@ class PlanExecutor {
           drt_pass.SetState(diag::PreviewExecutionState::Skipped);
           ++stats.drt_skip;
           if (exact_release) {
+            if (plan.dehaze) {
+              for (const auto& local : plan.dehaze->grades) {
+                if (local.last_mask_reader && local.mask) {
+                  workspace.ReleaseConsumedImage(*local.mask);
+                }
+              }
+            }
             for (const auto& post : plan.grade_post_adjustments) {
               if (post.last_mask_reader && post.mask) {
                 workspace.ReleaseConsumedImage(*post.mask);
@@ -454,7 +461,11 @@ class PlanExecutor {
               plan.grade_post_adjustments, [&](const BoundGradePostAdjustment& post) {
                 return post.mask == compiled_grade.mask_output;
               });
-          if (!has_post_reader) {
+          const bool has_dehaze_reader =
+              plan.dehaze && std::ranges::any_of(plan.dehaze->grades, [&](const auto& local) {
+                return local.mask == compiled_grade.mask_output;
+              });
+          if (!has_post_reader && !has_dehaze_reader) {
             workspace.ReleaseConsumedImage(compiled_grade.mask_output);
           }
         }

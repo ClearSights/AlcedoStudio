@@ -712,6 +712,25 @@ auto HashDehazeAnalysisInput(const ExecutionPlan& plan, const PreparedRawInput& 
   return hash.Key();
 }
 
+auto HashGradeDehaze(const ExecutionPlan& plan) -> ContentKey {
+  if (!plan.dehaze || plan.dehaze->grades.empty()) {
+    return {};
+  }
+  ContentHash hash;
+  hash.MixText("grade-dehaze");
+  for (const auto& local : plan.dehaze->grades) {
+    hash.MixText(local.owner.Value());
+    hash.MixF32(local.strength);
+    hash.MixF32(local.mix);
+    hash.MixBool(local.mask.has_value());
+    if (local.mask) {
+      hash.MixText(local.mask->producer.Value());
+      hash.MixText(local.mask->output_port.Value());
+    }
+  }
+  return hash.Key();
+}
+
 auto HashGradePostAdjustments(const ExecutionPlan& plan) -> ContentKey {
   if (plan.grade_post_adjustments.empty()) {
     return {};
@@ -741,6 +760,9 @@ auto BuildFrameResultContentKeys(const ExecutionPlan& plan, const PreparedRawInp
   if (plan.dehaze) {
     drt.MixKey(HashDehazeAnalysisInput(plan, input, document, {}));
     drt.MixF32(plan.dehaze->strength);
+    if (const auto local = HashGradeDehaze(plan); !local.Empty()) {
+      drt.MixKey(local);
+    }
   }
   if (document.Drt() != nullptr) {
     drt.MixText(document.Drt()->Params().ToJson().dump());

@@ -16,6 +16,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -27,16 +28,22 @@
 #include "edit/graph/develop_color_transform.hpp"
 #include "edit/graph/drt_node_model.hpp"
 #include "edit/graph/pipeline_document.hpp"
+#include "edit/graph/pipeline_graph_commands.hpp"
 #include "edit/input/prepared_raw_input.hpp"
 #include "edit/input/raw_input_loader.hpp"
 #include "edit/operators/models/builtin_type_ids.hpp"
 #include "edit/operators/models/scalar_operator_model.hpp"
 #include "edit/runtime/dehaze_analysis_plan.hpp"
+#include "edit/runtime/diffusion_filter_plan.hpp"
+#include "edit/runtime/film_print_plan.hpp"
+#include "edit/runtime/frame_scene_binding.hpp"
 #include "edit/runtime/graph_compiler.hpp"
 #include "edit/runtime/result_content_key.hpp"
 #include "edit/runtime/result_persistence.hpp"
+#include "edit/runtime/texture_format.hpp"
 #include "edit/runtime/vulkan/vulkan_command_context.hpp"
 #include "edit/runtime/vulkan/vulkan_dehaze_pass.hpp"
+#include "edit/runtime/vulkan/vulkan_diffusion_filter_pass.hpp"
 #include "edit/runtime/vulkan/vulkan_pass_encoder.hpp"
 #include "edit/runtime/vulkan/vulkan_primary_grade_pass.hpp"
 #include "gpu/transient_allocation_policy.hpp"
@@ -44,6 +51,7 @@
 #include "image/metadata_extractor.hpp"
 #include "io/image/export_color_profile_config.hpp"
 #include "utils/diagnostics/preview_performance.hpp"
+#include "vulkan_mask_test_support.hpp"
 #include "vulkan_pass_test_support.hpp"
 #include "vulkan_workspace_test_support.hpp"
 
@@ -115,15 +123,29 @@ auto ReadDehazedLinear(VulkanRenderDevice& device, const ExecutionPlan& plan,
     -> std::vector<float> {
   device.BeginRender();
   const auto graded = ExecuteVulkanPrimaryGrade(device, plan, input, document);
-  if (!BindVulkanDehazeAnalysis(device, plan)) {
+  if (plan.dehaze && !BindVulkanDehazeAnalysis(device, plan)) {
     device.CancelRender();
     ADD_FAILURE() << "the completed render did not retain Dehaze analysis";
     return {};
   }
-  const auto output = ApplyVulkanDehazeAnalysis(device, plan, graded.output_binding);
+  const auto output = plan.dehaze ? ApplyVulkanDehazeAnalysis(device, plan, graded.output_binding)
+                                  : DecodeVulkanSceneToLinear(device, graded.output_binding);
   device.EndRender();
   device.WaitIdle();
   return vulkan_pass_test::DownloadScene(device, output);
+}
+
+void SetGradeDehaze(ColorGradeNodeModel& grade, float strength) {
+  grade.RestoreDetailAdjustment(type_ids::Dehaze(), {{"strength", strength}});
+}
+
+void AddDehazeGradient(ColorGradeNodeModel& grade, const char* id, float center) {
+  LinearGradientMaskSource gradient;
+  gradient.origin_x            = center;
+  gradient.normal_x            = 1.0f;
+  gradient.normal_y            = 0.0f;
+  gradient.transition_distance = 0.37f;
+  grade.AddMask(grade_mask_test::MakeLinearGradientMask(MaskId{id}, gradient), grade.MaskCount());
 }
 
 using VulkanDehazeRenderTest = vulkan_workspace_test::VulkanWorkspaceFixture;
@@ -218,6 +240,151 @@ TEST_F(VulkanDehazeRenderTest, FirstDetailRequestUsesWholeImageAnalysis) {
   }
   EXPECT_LE(largest, 1e-4F);
   RecordProperty("matched_relative_pixel_error", std::to_string(largest));
+}
+
+TEST_F(VulkanDehazeRenderTest, LocalOnlyDehazeBuildsOneWholeImageEstimate) {
+  auto         document = Document();
+  const NodeId second_id{"dehaze.second"};
+  ASSERT_TRUE(AddCleanColorGrade(document, document.Drt()->Id(), second_id).empty());
+  auto& first  = *document.PrimaryGrade();
+  auto& second = dynamic_cast<ColorGradeNodeModel&>(*document.Graph().FindNode(second_id));
+  AddDehazeGradient(first, "dehaze.first-mask", 0.39f);
+  AddDehazeGradient(second, "dehaze.second-mask", 0.57f);
+  const auto input        = SceneInput();
+  const auto request      = DetailRequest();
+  const auto neutral_plan = GraphCompiler::Compile(document, input.CompileSource(), request);
+  EXPECT_FALSE(neutral_plan.dehaze);
+  VulkanRenderDevice neutral_device;
+  const auto         neutral = Render(neutral_device, neutral_plan, input, document);
+
+  SetGradeDehaze(first, 55.0f);
+  SetGradeDehaze(second, -40.0f);
+  VulkanRenderDevice cold;
+  const auto         detail = GraphCompiler::Compile(document, input.CompileSource(), request);
+  ASSERT_TRUE(detail.dehaze);
+  EXPECT_EQ(detail.dehaze->strength, 0.0f);
+  ASSERT_EQ(detail.dehaze->grades.size(), 2U);
+  EXPECT_EQ(detail.dehaze->grades[0].owner, first.Id());
+  EXPECT_EQ(detail.dehaze->grades[1].owner, second.Id());
+  EXPECT_EQ(detail.dehaze->analysis_geometry.render_extent, kExtent);
+  EXPECT_EQ(detail.geometry.render_extent, (Extent2D{96, 48}));
+  const auto patch = Render(cold, detail, input, document);
+  EXPECT_NE(patch, neutral);
+  EXPECT_EQ(cold.PassStats().dehaze_analysis_build, 1U);
+  EXPECT_EQ(cold.PassStats().dehaze_analysis_reuse, 0U);
+
+  VulkanRenderDevice whole;
+  const auto         full         = GraphCompiler::Compile(document, input.CompileSource(), {});
+  const auto         pixels       = Render(whole, full, input, document);
+  const auto         transmission = DehazeTransmissionId(full.drt.node_id);
+  const auto         atmosphere   = DehazeAtmosphereId(full.drt.node_id);
+  const auto&        cold_images  = cold.Workspace().Images();
+  const auto&        whole_images = whole.Workspace().Images();
+  for (const auto& id : {transmission, atmosphere}) {
+    EXPECT_NE(cold_images.PublishedRevision(id), 0U);
+    EXPECT_EQ(cold_images.PublishedRepresentation(id).identity,
+              whole_images.PublishedRepresentation(id).identity);
+    EXPECT_EQ(DownloadImage(cold, id), DownloadImage(whole, id));
+  }
+  ASSERT_EQ(patch.size(), 96U * 48 * 4);
+  ASSERT_EQ(pixels.size(), kExtent.width * kExtent.height * 4);
+  for (std::size_t y = 0; y < 48; ++y) {
+    for (std::size_t x = 0; x < 96; ++x) {
+      for (std::size_t c = 0; c < 4; ++c) {
+        ASSERT_NEAR(patch[(y * 96 + x) * 4 + c],
+                    pixels[((y + 24) * kExtent.width + x + 24) * 4 + c], 1e-4f);
+      }
+    }
+  }
+
+  auto reversed = detail;
+  std::ranges::reverse(reversed.dehaze->grades);
+  EXPECT_NE(Render(cold, reversed, input, document), patch);
+  EXPECT_EQ(cold.PassStats().dehaze_analysis_build, 0U);
+  EXPECT_EQ(cold.PassStats().dehaze_analysis_reuse, 1U);
+}
+
+TEST_F(VulkanDehazeRenderTest, FeatheredGradeDehazeBlendsEachSignInLinearAp1) {
+  auto  document = Document();
+  auto& grade    = *document.PrimaryGrade();
+  AddDehazeGradient(grade, "dehaze.feather", 0.5f);
+  const auto         input = SceneInput();
+  VulkanRenderDevice device;
+  for (const float mix : {1.0f, 0.45f}) {
+    SCOPED_TRACE(mix);
+    grade.SetMix(mix);
+    SetGradeDehaze(grade, 0.0f);
+    const auto neutral_plan = DehazePlan(document, input, 0.0f);
+    (void)Render(device, neutral_plan, input, document);
+    const auto neutral = ReadDehazedLinear(device, neutral_plan, input, document);
+    for (const float strength : {-85.0f, 85.0f}) {
+      SCOPED_TRACE(strength);
+      SetGradeDehaze(grade, 0.0f);
+      const auto full_plan = DehazePlan(document, input, strength);
+      (void)Render(device, full_plan, input, document);
+      const auto full = ReadDehazedLinear(device, full_plan, input, document);
+      SetGradeDehaze(grade, strength);
+      const auto local = DehazePlan(document, input, 0.0f);
+      ASSERT_TRUE(local.dehaze);
+      ASSERT_EQ(local.dehaze->grades.size(), 1U);
+      (void)Render(device, local, input, document);
+      const auto mask   = vulkan_mask_test::DownloadR8(device, local.FirstGrade()->mask_output);
+      const auto actual = ReadDehazedLinear(device, local, input, document);
+      ASSERT_EQ(actual.size(), kExtent.width * kExtent.height * 4);
+      ASSERT_EQ(mask.size() * 4, actual.size());
+      ASSERT_EQ(neutral.size(), actual.size());
+      ASSERT_EQ(full.size(), actual.size());
+      std::size_t zeros = 0, full_codes = 0, feather_changes = 0;
+      for (std::size_t p = 0; p < mask.size(); ++p) {
+        const float coverage = mix * (static_cast<float>(mask[p]) / 255.0f);
+        zeros += mask[p] == 0;
+        full_codes += mask[p] == 255;
+        for (std::size_t c = 0; c < 3; ++c) {
+          const auto i = 4 * p + c;
+          if (coverage == 0.0f) {
+            ASSERT_EQ(actual[i], neutral[i]) << i;
+          } else if (coverage == 1.0f) {
+            ASSERT_EQ(actual[i], full[i]) << i;
+          } else {
+            ASSERT_NEAR(actual[i], std::lerp(neutral[i], full[i], coverage), 3e-6f) << i;
+            feather_changes += mask[p] != 255 && std::abs(actual[i] - neutral[i]) > 1e-4f;
+          }
+        }
+        ASSERT_EQ(actual[p * 4 + 3], neutral[p * 4 + 3]) << p;
+      }
+      EXPECT_GT(zeros, 0U);
+      EXPECT_GT(full_codes, 0U);
+      EXPECT_GT(feather_changes, 0U);
+    }
+  }
+}
+
+TEST_F(VulkanDehazeRenderTest, ExactReleaseKeepsTheUnionThroughDehazeAndTheLastDisplayReader) {
+  auto  document = Document();
+  auto& grade    = *document.PrimaryGrade();
+  AddDehazeGradient(grade, "dehaze.shared", 0.50f);
+  SetGradeDehaze(grade, -56.0f);
+  const auto input = SceneInput();
+  for (const float clarity : {0.0f, 70.0f}) {
+    SCOPED_TRACE(clarity);
+    grade.RestoreDetailAdjustment(type_ids::Clarity(), {{"clarity", clarity}});
+    const auto plan = DehazePlan(document, input, 30.0f, DetailRequest());
+    ASSERT_TRUE(plan.dehaze);
+    ASSERT_EQ(plan.dehaze->grades.size(), 1U);
+    const auto& local = plan.dehaze->grades.front();
+    ASSERT_TRUE(local.mask);
+    EXPECT_EQ(local.last_mask_reader, clarity == 0.0f);
+    VulkanRenderDevice session;
+    const auto         expected = Render(session, plan, input, document);
+    VulkanRenderDevice exact;
+    const auto         actual =
+        Render(exact, plan, input, document, ResultPersistenceScope::AllCurrentResults,
+               TransientAllocationPolicy::ExactRelease);
+    ASSERT_FALSE(actual.empty());
+    EXPECT_EQ(actual, expected);
+    EXPECT_EQ(exact.Workspace().Images().Find(*local.mask), nullptr);
+    EXPECT_EQ(exact.PassStats().dehaze_analysis_build, 1U);
+  }
 }
 
 TEST_F(VulkanDehazeRenderTest, FitDetailAndPanReuseTheRotatedAnalysisAndMatchAtPatchEdges) {
@@ -458,6 +625,163 @@ TEST_F(VulkanDehazeRenderTest, FrameBindingUsesDocumentStrengthWithoutRecompilin
   EXPECT_EQ(draw(), original);
   EXPECT_FALSE(plan.dehaze.has_value());
   EXPECT_EQ(device.PassStats().dehaze_analysis_build, 0U);
+}
+
+TEST_F(VulkanDehazeRenderTest, DehazeStrengthReusesAnalysisAndExposureRebuildsIt) {
+  auto  document = Document();
+  auto& grade    = *document.PrimaryGrade();
+  AddDehazeGradient(grade, "dehaze.edits", 0.50f);
+  SetGradeDehaze(grade, 38.0f);
+  const auto         input      = SceneInput();
+  auto               plan       = GraphCompiler::CompileStatic(document, input.CompileSource());
+  const auto         static_key = plan.static_key;
+  VulkanRenderDevice device;
+  const auto         render = [&] {
+    GraphCompiler::BindFrameGeometry(plan, document, DetailRequest());
+    EXPECT_EQ(plan.static_key, static_key);
+    return Render(device, plan, input, document);
+  };
+  const auto first = render();
+  EXPECT_EQ(device.PassStats().dehaze_analysis_build, 1U);
+  const auto  first_keys        = BuildFrameResultContentKeys(plan, input, document);
+  const auto  transmission      = DehazeTransmissionId(plan.drt.node_id);
+  const auto  atmosphere        = DehazeAtmosphereId(plan.drt.node_id);
+  const auto  scatter           = DiffusionScatterId(plan.drt.node_id);
+  const auto  film              = FilmHalationResultId(plan.drt.node_id);
+  const auto& validity          = device.Workspace().ResultInvalidation();
+  const auto& images            = device.Workspace().Images();
+  const auto  analysis_revision = images.PublishedRevision(transmission);
+  const auto  analysis_identity = images.PublishedRepresentation(transmission).identity;
+  const auto  scatter_revision  = validity.RequiredRevision(scatter);
+  const auto  film_revision     = validity.RequiredRevision(film);
+
+  SetGradeDehaze(grade, -53.0f);
+  const auto changed      = render();
+  const auto changed_keys = BuildFrameResultContentKeys(plan, input, document);
+  EXPECT_NE(first, changed);
+  EXPECT_EQ(changed_keys.primary_grade, first_keys.primary_grade);
+  EXPECT_NE(changed_keys.drt_display, first_keys.drt_display);
+  EXPECT_EQ(device.PassStats().dehaze_analysis_build, 0U);
+  EXPECT_EQ(device.PassStats().dehaze_analysis_reuse, 1U);
+  EXPECT_EQ(images.PublishedRevision(transmission), analysis_revision);
+  EXPECT_EQ(images.PublishedRevision(atmosphere), analysis_revision);
+  EXPECT_EQ(images.PublishedRepresentation(transmission).identity, analysis_identity);
+  EXPECT_EQ(device.PassStats().mask_union_execute, 0U);
+  EXPECT_GT(validity.RequiredRevision(scatter), scatter_revision);
+  EXPECT_GT(validity.RequiredRevision(film), film_revision);
+  EXPECT_EQ(render(), changed);
+  EXPECT_EQ(device.PassStats().drt_skip, 1U);
+
+  auto& exposure = dynamic_cast<ExposureModel&>(*grade.FindAdjustmentByType(type_ids::Exposure()));
+  exposure.SetValue(0.4f);
+  EXPECT_NE(render(), changed);
+  EXPECT_EQ(device.PassStats().dehaze_analysis_build, 1U);
+  EXPECT_EQ(device.PassStats().dehaze_analysis_reuse, 0U);
+  EXPECT_NE(images.PublishedRepresentation(transmission).identity, analysis_identity);
+  EXPECT_GT(images.PublishedRevision(transmission), analysis_revision);
+  EXPECT_EQ(images.PublishedRevision(atmosphere), images.PublishedRevision(transmission));
+
+  grade.SetMaskEnabled(MaskId{"dehaze.edits"}, false);
+  const auto disabled = render();
+  EXPECT_FALSE(plan.dehaze);
+  EXPECT_EQ(device.PassStats().dehaze_analysis_build, 0U);
+  SetGradeDehaze(grade, 0.0f);
+  EXPECT_EQ(render(), disabled);
+
+  SetGradeDehaze(grade, -53.0f);
+  grade.SetMaskEnabled(MaskId{"dehaze.edits"}, true);
+  grade.SetMix(0.0f);
+  (void)render();
+  EXPECT_FALSE(plan.dehaze);
+  EXPECT_EQ(device.PassStats().dehaze_analysis_build, 0U);
+}
+
+TEST_F(VulkanDehazeRenderTest,
+       MissingAtmosphereAfterAllocationFailureDoesNotPublishAndRetryRebuilds) {
+  auto document = Document();
+  SetGradeDehaze(*document.PrimaryGrade(), -54.0f);
+  const auto input = SceneInput();
+  const auto plan  = DehazePlan(document, input, 0.0f);
+  ASSERT_TRUE(plan.dehaze);
+  const auto         map        = DehazeTransmissionId(plan.drt.node_id);
+  const auto         atmosphere = DehazeAtmosphereId(plan.drt.node_id);
+  const GraphValueId source{NodeId{"test.acescc"}, PortId{"scene"}};
+  VulkanRenderDevice device;
+  device.BeginRender();
+  auto&      workspace = device.Workspace();
+  const auto extent    = plan.dehaze->analysis_geometry.render_extent;
+  workspace.EnsureSceneWorkImages({extent.width, extent.height});
+  auto& texture =
+      workspace.AcquireImageForWrite(source, {extent.width, extent.height, TextureFormat::Rgba32f})
+          .Texture();
+  const std::vector<float> pixels(extent.width * extent.height * 4, 0.5f);
+  workspace.Device().UploadTexture2D(texture, std::as_bytes(std::span(pixels)),
+                                     device.CommandContext());
+  const auto scene = FrameSceneBinding::CachedImage(source);
+  // The decode binds a dummy RGBA descriptor for its buffer destination.
+  (void)workspace.Device().DummyStorageImage(TextureFormat::Rgba32f);
+  workspace.Device().FailTextureAllocationAfter(1);
+  try {
+    RecordVulkanDehazeAnalysis(device, plan, scene);
+    ADD_FAILURE() << "expected the atmosphere allocation to fail";
+  } catch (const std::runtime_error& error) {
+    EXPECT_NE(std::string_view{error.what()}.find("injected failure"), std::string_view::npos);
+  }
+  EXPECT_NE(workspace.Images().Find(map), nullptr);
+  EXPECT_EQ(workspace.Images().Find(atmosphere), nullptr);
+  try {
+    (void)ApplyVulkanDehazeAnalysis(device, plan, scene);
+    ADD_FAILURE() << "reconstruction proceeded with one analysis output";
+  } catch (const std::runtime_error& error) {
+    EXPECT_NE(std::string_view{error.what()}.find("missing whole-image analysis"),
+              std::string_view::npos);
+  }
+  device.CancelRender();
+  EXPECT_FALSE(workspace.IsRendering());
+  EXPECT_EQ(workspace.Images().PublishedRevision(map), 0U);
+  EXPECT_EQ(workspace.Images().PublishedRevision(atmosphere), 0U);
+  EXPECT_EQ(workspace.Images().UnpublishedCount(), 0U);
+
+  const auto result = Render(device, plan, input, document);
+  ExpectFiniteImage("local Dehaze retry", result, kExtent.width, kExtent.height);
+  EXPECT_EQ(device.PassStats().dehaze_analysis_build, 1U);
+  EXPECT_NE(workspace.Images().PublishedRevision(map), 0U);
+  EXPECT_EQ(workspace.Images().PublishedRevision(map),
+            workspace.Images().PublishedRevision(atmosphere));
+}
+
+TEST_F(VulkanDehazeRenderTest, MissingGradeUnionCancelsTheColdAnalysisAndDisplay) {
+  auto  document = Document();
+  auto& grade    = *document.PrimaryGrade();
+  AddDehazeGradient(grade, "dehaze.required-union", 0.50f);
+  SetGradeDehaze(grade, 62.0f);
+  const auto input = SceneInput();
+  const auto plan  = DehazePlan(document, input, 0.0f, DetailRequest());
+  ASSERT_TRUE(plan.dehaze);
+  ASSERT_EQ(plan.dehaze->grades.size(), 1U);
+
+  auto missing                        = plan;
+  missing.dehaze->grades.front().mask = GraphValueId{NodeId{"missing"}, PortId{"mask"}};
+  VulkanRenderDevice device;
+  try {
+    (void)Render(device, missing, input, document);
+    FAIL() << "missing grade union did not fail";
+  } catch (const std::runtime_error& error) {
+    EXPECT_NE(std::string_view{error.what()}.find("Vulkan Dehaze: compiled mask output is missing"),
+              std::string_view::npos);
+  }
+  const auto& images     = device.Workspace().Images();
+  const auto  map        = DehazeTransmissionId(plan.drt.node_id);
+  const auto  atmosphere = DehazeAtmosphereId(plan.drt.node_id);
+  EXPECT_EQ(device.PassStats().dehaze_analysis_build, 1U);
+  EXPECT_FALSE(device.Workspace().IsRendering());
+  EXPECT_EQ(images.PublishedRevision(map), 0U);
+  EXPECT_EQ(images.PublishedRevision(atmosphere), 0U);
+  EXPECT_EQ(images.PublishedRevision(plan.display_output), 0U);
+  EXPECT_FALSE(Render(device, plan, input, document).empty());
+  EXPECT_EQ(device.PassStats().dehaze_analysis_build, 1U);
+  EXPECT_NE(images.PublishedRevision(map), 0U);
+  EXPECT_NE(images.PublishedRevision(atmosphere), 0U);
 }
 
 TEST_F(VulkanDehazeRenderTest, FailedAnalysisDoesNotPublishCacheResult) {

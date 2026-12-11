@@ -98,6 +98,11 @@ void RuntimeInvalidationState::BindCompiledPlan(const ExecutionPlan& plan) {
     }
   }
 
+  const auto dehazed_scene = DehazeSceneId(plan.drt.node_id);
+  AddEdge(plan.SceneInputForDrt(), dehazed_scene);
+  AddEdge(DehazeTransmissionId(plan.drt.node_id), dehazed_scene);
+  AddEdge(DehazeAtmosphereId(plan.drt.node_id), dehazed_scene);
+  AddEdge(dehazed_scene, plan.drt.scene_linear);
   for (const auto& grade : plan.grade_nodes) {
     const auto llf_source = LocalToneSourceId(grade.node_id);
     const auto llf_result = LocalToneResultId(grade.node_id);
@@ -117,18 +122,19 @@ void RuntimeInvalidationState::BindCompiledPlan(const ExecutionPlan& plan) {
       Ensure(source.effective_output);
     }
     AddEdge(grade.mask_output, grade.scene_output);
+    AddEdge(grade.mask_output, dehazed_scene);
     Ensure(grade.mask_output);
   }
-  // The canonical scatter image reads the DRT scene input and feeds the display result.
+  // Canonical scatter consumes the reconstructed linear scene.
   const auto scatter = DiffusionScatterId(plan.drt.node_id);
-  AddEdge(plan.SceneInputForDrt(), scatter);
+  AddEdge(dehazed_scene, scatter);
   AddEdge(scatter, plan.display_output);
   Ensure(scatter);
   // The canonical film print results read the scene after the diffusion filter.
   for (const auto& result :
        {FilmHalationResultId(plan.drt.node_id), FilmFlareResultId(plan.drt.node_id),
         FilmLoupeFlareResultId(plan.drt.node_id), FilmScanPrescanResultId(plan.drt.node_id)}) {
-    AddEdge(plan.SceneInputForDrt(), result);
+    AddEdge(plan.drt.scene_linear, result);
     AddEdge(scatter, result);
     AddEdge(result, plan.display_output);
     Ensure(result);
@@ -387,16 +393,17 @@ void RuntimeInvalidationState::CollectAndPropagate(const ExecutionPlan&       pl
     last_grade_post_ = grade_post;
   }
   const float dehaze_strength = plan.dehaze ? plan.dehaze->strength : 0.0F;
-  if (dehaze_strength != last_dehaze_strength_) {
-    origins.push_back(DiffusionScatterId(plan.drt.node_id));
+  const auto  grade_dehaze    = HashGradeDehaze(plan);
+  if (dehaze_strength != last_dehaze_strength_ || grade_dehaze != last_grade_dehaze_) {
+    origins.push_back(DehazeSceneId(plan.drt.node_id));
     last_dehaze_strength_ = dehaze_strength;
+    last_grade_dehaze_    = grade_dehaze;
   }
   if (plan.dehaze) {
     const auto identity = HashDehazeAnalysisInput(plan, input, document, last_lut_identity_).hash;
     if (identity != dehaze_analysis_identity_) {
       origins.push_back(DehazeTransmissionId(plan.drt.node_id));
       origins.push_back(DehazeAtmosphereId(plan.drt.node_id));
-      origins.push_back(DiffusionScatterId(plan.drt.node_id));
       dehaze_analysis_identity_ = identity;
     }
   }
@@ -442,6 +449,7 @@ void RuntimeInvalidationState::ClearLastSeenRevisions() {
   last_film_exposure_revision_ = kNoParameterRevision;
   last_film_halation_revision_ = kNoParameterRevision;
   last_grade_post_             = {};
+  last_grade_dehaze_           = {};
   last_dehaze_strength_        = 0.0F;
   dehaze_analysis_identity_    = 0;
 }

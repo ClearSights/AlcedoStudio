@@ -166,6 +166,9 @@ struct FrameResultContentKeys {
                                            const std::map<NodeId, std::uint64_t>& lut_identities)
     -> ContentKey;
 
+/// Ordered local Dehaze settings. Mask pixels are part of the originating scene dependencies.
+[[nodiscard]] auto HashGradeDehaze(const ExecutionPlan& plan) -> ContentKey;
+
 /// Content of the frame's active grade post commands. An empty sequence has no display key.
 [[nodiscard]] auto HashGradePostAdjustments(const ExecutionPlan& plan) -> ContentKey;
 

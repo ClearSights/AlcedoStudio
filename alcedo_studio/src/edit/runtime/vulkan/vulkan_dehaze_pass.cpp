@@ -20,12 +20,14 @@
 #include "edit/runtime/vulkan/vulkan_diffusion_filter_pass.hpp"
 #include "edit/runtime/vulkan/vulkan_kernel_dispatch.hpp"
 #include "edit/runtime/vulkan/vulkan_scene_view.hpp"
+#include "gpu/transient_allocation_policy.hpp"
 #include "vulkan/vulkan_dehaze_kernels.hpp"
 
 namespace alcedo {
 namespace {
 
 namespace kernels = vulkan::dehaze_kernels;
+using kernels::ApplyCoverage;
 using kernels::Kernel;
 using Texture = VulkanBackend::Texture2D;
 static_assert(kDehazeAnalysisLongEdge <= kernels::kMaxAnalysisEdge);
@@ -219,8 +221,8 @@ void EstimateDehaze(VulkanRenderDevice& device, const VulkanSceneView& source,
 /// Apply the analysis to an output-sized linear scene on the open recording.
 auto ApplyDehaze(VulkanRenderDevice& device, const FrameSceneBinding& scene,
                  const ResolvedRenderGeometry& geometry, const Matrix3x3& render_to_analysis,
-                 float strength, const Texture* coverage, const Texture& transmission,
-                 const Texture& atmosphere) -> FrameSceneBinding {
+                 float strength, float mix, const Texture* coverage, ApplyCoverage coverage_mode,
+                 const Texture& transmission, const Texture& atmosphere) -> FrameSceneBinding {
   const auto source      = VulkanBindScene(device, scene);
   const auto destination = FrameSceneBinding::WorkImage(DestinationWorkMember(scene));
   const auto output      = VulkanBindScene(device, destination);
@@ -238,8 +240,8 @@ auto ApplyDehaze(VulkanRenderDevice& device, const FrameSceneBinding& scene,
             {kernels::kReductionInput, &transmission},
             {kernels::kAtmosphere, &atmosphere}},
            kernels::ApplyConstants{
-               source.buffer, output.buffer, source.width, source.height,
-               coverage != nullptr ? 1U : 0U, strength / 100.0F,
+               source.buffer, output.buffer, source.width, source.height, coverage_mode,
+               strength / 100.0F, mix,
                SamplingGrid(render_to_analysis, {transmission.Width(), transmission.Height()}),
                DecodedSamplingGrid(geometry)},
            groups);
@@ -311,15 +313,32 @@ auto ApplyVulkanDehazeAnalysis(VulkanRenderDevice& device, const ExecutionPlan& 
   const auto& atmosphere = RequireAnalysisTexture(device, DehazeAtmosphereId(plan.drt.node_id));
   auto&       commands   = device.CommandContext();
   const bool  timed      = commands.BeginPreviewPass(device.Workspace().Device());
-  const auto  linear     = DecodeVulkanSceneToLinear(device, acescc);
-  const auto render_to_analysis = settings.analysis_geometry.ReferenceToRenderMap() *
-                                  plan.geometry.RenderToReferenceMap();
-  const auto output = ApplyDehaze(device, linear, plan.geometry, render_to_analysis.ToFloatMatrix(),
-                                  settings.strength, nullptr, map, atmosphere);
+  auto        scene      = DecodeVulkanSceneToLinear(device, acescc);
+  const auto  render_to_analysis =
+      (settings.analysis_geometry.ReferenceToRenderMap() * plan.geometry.RenderToReferenceMap())
+          .ToFloatMatrix();
+  if (settings.strength != 0.0f) {
+    scene = ApplyDehaze(device, scene, plan.geometry, render_to_analysis, settings.strength, 1.0f,
+                        nullptr, ApplyCoverage::None, map, atmosphere);
+  }
+  auto&      workspace = device.Workspace();
+  const bool exact_release =
+      workspace.TransientBuffers().allocation_policy() == TransientAllocationPolicy::ExactRelease;
+  for (const auto& local : settings.grades) {
+    const auto* mask =
+        local.mask ? &VulkanRequireSceneMask(device, *local.mask, plan.geometry.render_extent.width,
+                                             plan.geometry.render_extent.height, "Vulkan Dehaze")
+                   : nullptr;
+    scene = ApplyDehaze(device, scene, plan.geometry, render_to_analysis, local.strength, local.mix,
+                        mask, mask ? ApplyCoverage::Blend : ApplyCoverage::None, map, atmosphere);
+    if (exact_release && local.last_mask_reader && local.mask) {
+      workspace.ReleaseConsumedImage(*local.mask);
+    }
+  }
   if (timed) {
     commands.EndPreviewPass();
   }
-  return output;
+  return scene;
 }
 
 auto ExecuteVulkanDehaze(VulkanRenderDevice& device, const FrameSceneBinding& scene,
@@ -341,7 +360,8 @@ auto ExecuteVulkanDehaze(VulkanRenderDevice& device, const FrameSceneBinding& sc
   const auto transmission =
       workspace.Textures().Acquire({source.width, source.height, TextureFormat::Rgba32f});
   EstimateDehaze(device, source, constants, coverage, transmission.Texture(), atmosphere.Texture());
-  return ApplyDehaze(device, scene, geometry, Matrix3x3::Identity(), strength, coverage,
+  return ApplyDehaze(device, scene, geometry, Matrix3x3::Identity(), strength, 1.0f, coverage,
+                     coverage ? ApplyCoverage::Validity : ApplyCoverage::None,
                      transmission.Texture(), atmosphere.Texture());
 }
 

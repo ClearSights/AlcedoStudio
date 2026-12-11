@@ -17,7 +17,6 @@ struct SamplingGrid {
   float transform[9];
   uint width;
   uint height;
-  uint padding;
 };
 
 struct SceneConstants {
@@ -43,11 +42,15 @@ struct ApplyConstants {
   uint64_t destination;
   uint width;
   uint height;
-  uint has_coverage;
+  uint coverage_mode;
   float amount;
+  float mix;
   SamplingGrid analysis;
   SamplingGrid decoded;
 };
+
+static const uint kCoverageValidity = 1u;
+static const uint kCoverageBlend = 2u;
 
 static const float kMinLight = 1e-4f;
 static const float kMaxProxy = 65536.0f;
@@ -402,7 +405,14 @@ void dehaze_apply(uint3 id: SV_DispatchThreadID, uniform ApplyConstants push) {
   }
 
   float4 pixel = ScenePixel(push.source, push.width, id.xy);
-  if (InsideDecodedGrid(push.decoded, id.xy) && IsValid(pixel, id.xy, push.has_coverage)) {
+  float blend = push.mix;
+  if (push.coverage_mode == kCoverageBlend) {
+    blend *= coverage_image[id.xy];
+  } else if (push.coverage_mode == kCoverageValidity && coverage_image[id.xy] == 0.0f) {
+    blend = 0.0f;
+  }
+  if (blend > 0.0f && pixel.w > 0.0f && InsideDecodedGrid(push.decoded, id.xy)) {
+    const float3 original = pixel.rgb;
     const float4 atmosphere = atmosphere_image[uint2(0, 0)];
     const float3 positive = PositiveRgb(pixel.rgb);
     const float transmission =
@@ -418,6 +428,9 @@ void dehaze_apply(uint3 id: SV_DispatchThreadID, uniform ApplyConstants push) {
     } else {
       const float veil = 0.35f * abs(push.amount) * (0.60f + 0.40f * (1.0f - transmission));
       pixel.rgb = lerp(pixel.rgb, float3(atmosphere.w), veil);
+    }
+    if (blend < 1.0f) {
+      pixel.rgb = lerp(original, pixel.rgb, blend);
     }
   }
   ((float4*)push.destination)[id.y * push.width + id.x] = pixel;

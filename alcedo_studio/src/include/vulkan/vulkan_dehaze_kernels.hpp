@@ -45,9 +45,8 @@ struct SamplingGrid {
   float         transform[9]{};
   std::uint32_t width   = 0;
   std::uint32_t height  = 0;
-  std::uint32_t padding = 0;
 };
-static_assert(sizeof(SamplingGrid) == 48);
+static_assert(sizeof(SamplingGrid) == 44);
 
 /// Push layouts also appear in dehaze.slang.
 struct SceneConstants {
@@ -70,17 +69,23 @@ struct ReductionConstants {
 };
 static_assert(sizeof(ReductionConstants) == 16);
 
+/// How the reconstruction uses the R8 binding. Values match the Slang apply entry.
+enum class ApplyCoverage : std::uint32_t { None, Validity, Blend };
+
 struct ApplyConstants {
   VkDeviceAddress source       = 0;
   VkDeviceAddress destination  = 0;
   std::uint32_t   width        = 0;
   std::uint32_t   height       = 0;
-  std::uint32_t   has_coverage = 0;
+  ApplyCoverage   coverage     = ApplyCoverage::None;
   float           amount       = 0.0F;
+  float           mix          = 1.0F;
   SamplingGrid    analysis;
   SamplingGrid    decoded;
 };
 static_assert(sizeof(ApplyConstants) == 128);
+static_assert(offsetof(ApplyConstants, analysis) == 36);
+static_assert(offsetof(ApplyConstants, decoded) == 80);
 
 /// Storage image descriptors in dispatch order. The scene addresses use scalar layout.
 [[nodiscard]] inline auto AllDescriptors()

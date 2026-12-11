@@ -46,7 +46,7 @@ class GraphCompiler {
    * GeometryEditingSource fits the transformed source without final crop or straightening.
    * ReferenceSource uses identity geometry so EditSpace is ReferenceSpace. The document is read
    * without mutation.
-   * Binds the document's Dehaze strength and, when nonzero, its uncropped analysis geometry.
+   * Binds enabled global and grade Dehaze and their uncropped analysis geometry.
    * Does not change @p plan.static_key or the pass list. Must run before execute.
    */
   static void               BindFrameGeometry(ExecutionPlan& plan, const PipelineDocument& document,
@@ -55,7 +55,8 @@ class GraphCompiler {
   /**
    * @brief Bind an explicit Dehaze request to the rotated, uncropped source.
    *
-   * Zero removes the request. Other values must be finite and in [-100, 100].
+   * @p strength is the whole-image strength in [-100, 100]. A zero strength and no active
+   * grade Dehaze removes the request.
    * The analysis uses its own fixed geometry and shares the prepared source and document.
    */
   static void BindDehaze(ExecutionPlan& plan, const PipelineDocument& document, float strength);
