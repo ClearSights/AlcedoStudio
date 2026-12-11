@@ -23,15 +23,27 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
+#include "../graph/grade_owned_mask_support.hpp"
+#include "../graph/test_camera_profile.hpp"
 #include "color/color_encoding_math.h"
 #include "edit/graph/aldrt_params.hpp"
 #include "edit/graph/color_grade_node_model.hpp"
+#include "edit/input/prepared_raw_input.hpp"
+#include "edit/operators/models/builtin_type_ids.hpp"
 #include "edit/runtime/adjustment_runtime.hpp"
+#include "edit/runtime/diffusion_filter_plan.hpp"
 #include "edit/runtime/drt/aldrt_runtime.hpp"
 #include "edit/runtime/drt/drt_output_resolver.hpp"
+#include "edit/runtime/graph_compiler.hpp"
+#include "edit/runtime/result_persistence.hpp"
+#include "edit/runtime/vulkan/vulkan_pass_encoder.hpp"
+#include "gpu/transient_allocation_policy.hpp"
+#include "io/image/export_color_profile_config.hpp"
 #include "vulkan_film_print_test_support.hpp"
+#include "vulkan_mask_test_support.hpp"
 
 namespace alcedo {
 namespace {
@@ -209,6 +221,148 @@ TEST_F(VulkanFilmPrintTest, RegionAfterAFullFrameSamplesThePublishedCanvases) {
     EXPECT_EQ(output.size(), static_cast<std::size_t>(kWidth) * kHeight * 2 * 4);
     ExpectDisplayRange(std::string("region ") + negative, output, 0.75f);
   }
+}
+
+/// Feathered foreground with room for the rest of the frame to contribute to the canvases.
+void SetCanvasDetail(PipelineDocument& document, float strength) {
+  auto& grade = *document.PrimaryGrade();
+  if (grade.Masks().empty()) {
+    LinearGradientMaskSource gradient;
+    gradient.origin_x            = 0.49f;
+    gradient.normal_x            = 1.0f;
+    gradient.normal_y            = 0.0f;
+    gradient.transition_distance = 0.55f;
+    grade.AddMask(grade_mask_test::MakeLinearGradientMask(MaskId{"canvas-feather"}, gradient), 0);
+  }
+  grade.RestoreDetailAdjustment(type_ids::Dehaze(), {{"strength", strength}});
+  document.Drt()->Params().ApplyDiffusionStrength(0.47f);
+}
+
+auto CanvasViewport() -> RenderRequest {
+  RenderRequest request;
+  request.view.visible_rect_in_edit_space = {0.125f, 0.25f, 0.5f, 0.5f};
+  return request;
+}
+
+/// Run the ordinary graph, including its scene preparation, and read the visible pixels.
+auto RenderCanvasFrame(VulkanRenderDevice& device, const ExecutionPlan& plan,
+                       const PipelineDocument& document, const PreparedRawInput& input,
+                       ResultPersistenceScope scope = ResultPersistenceScope::AllCurrentResults)
+    -> std::vector<float> {
+  device.ResetPassStats();
+  const auto id =
+      device.Execute(plan, input, document, true, TransientAllocationPolicy::SessionPacked, scope);
+  device.WaitIdle();
+  return DownloadImage(device, id);
+}
+
+TEST_F(VulkanFilmPrintTest, LocalDehazeInvalidatesTheDiffusionAndFilmCanvases) {
+  const auto input = vulkan_mask_test::MakeInput(192, 96);
+  for (const auto stock : {"kodak_5207", "fuji_velvia_50", "scan"}) {
+    SCOPED_TRACE(stock);
+    const bool scan     = std::string_view{stock} == "scan";
+    auto       document = scan ? ScanDocument("kodak_5207", "neutral") : FilmDocument(stock);
+    gpu_dag_test::EnsureTestCameraProfile(document);
+    SetCanvasDetail(document, 55.0f);
+    const auto full     = GraphCompiler::Compile(document, input.CompileSource(), {});
+    auto       viewport = GraphCompiler::Compile(document, input.CompileSource(), CanvasViewport());
+    ASSERT_TRUE(viewport.canvas_geometry);
+    EXPECT_EQ(viewport.canvas_geometry->render_extent, full.geometry.render_extent);
+    EXPECT_EQ(viewport.geometry.VisibleExtent(), (Extent2D{96, 48}));
+    const auto drt_id    = document.Drt()->Id();
+    const auto scatter   = DiffusionScatterId(drt_id);
+    const auto halation  = FilmHalationResultId(drt_id);
+    const auto secondary = scan ? FilmScanPrescanResultId(drt_id)
+                                : (IsFilmReversalIdentifier(stock) ? FilmLoupeFlareResultId(drt_id)
+                                                                   : FilmFlareResultId(drt_id));
+
+    VulkanRenderDevice cold;
+    const auto         first = RenderCanvasFrame(cold, viewport, document, input);
+    ExpectFiniteImage("cold viewport", first, 96, 48);
+    EXPECT_EQ(cold.PassStats().dehaze_analysis_build, 1U);
+    EXPECT_EQ(cold.PassStats().diffusion_scatter_rebuild, 1U);
+    EXPECT_EQ(cold.PassStats().film_canvas_rebuild, 2U);
+    EXPECT_GE(cold.PassStats().diffusion_scatter_sample, 1U);
+    EXPECT_EQ(cold.PassStats().film_scan_prescan_reads, scan ? 1U : 0U);
+
+    VulkanRenderDevice warm;
+    (void)RenderCanvasFrame(warm, full, document, input);
+    for (const auto& id : {scatter, halation, secondary}) {
+      EXPECT_NE(cold.Workspace().Images().PublishedRevision(id), 0U);
+      EXPECT_EQ(DownloadImage(cold, id), DownloadImage(warm, id));
+    }
+    const auto warmed = RenderCanvasFrame(warm, viewport, document, input);
+    ExpectEqualToReference("cold and warm viewport", warmed, first, 96, Uniform(1e-5f),
+                           "same-scene viewport with warmed full-frame canvases");
+    EXPECT_EQ(warm.PassStats().diffusion_scatter_rebuild, 0U);
+    EXPECT_EQ(warm.PassStats().film_canvas_rebuild, 0U);
+
+    SetCanvasDetail(document, -62.0f);
+    GraphCompiler::BindFrameGeometry(viewport, document, CanvasViewport());
+    const auto changed = RenderCanvasFrame(cold, viewport, document, input);
+    EXPECT_NE(changed, first);
+    EXPECT_EQ(cold.PassStats().dehaze_analysis_reuse, 1U);
+    EXPECT_EQ(cold.PassStats().diffusion_scatter_rebuild, 1U);
+    EXPECT_EQ(cold.PassStats().film_canvas_rebuild, 2U);
+    const auto scatter_revision   = cold.Workspace().Images().PublishedRevision(scatter);
+    const auto halation_revision  = cold.Workspace().Images().PublishedRevision(halation);
+    const auto secondary_revision = cold.Workspace().Images().PublishedRevision(secondary);
+
+    document.PrimaryGrade()->RestoreDetailAdjustment(type_ids::Clarity(), {{"clarity", 75.0f}});
+    GraphCompiler::BindFrameGeometry(viewport, document, CanvasViewport());
+    const auto clarity = RenderCanvasFrame(cold, viewport, document, input);
+    EXPECT_NE(clarity, changed);
+    EXPECT_EQ(cold.PassStats().dehaze_analysis_reuse, 1U);
+    EXPECT_EQ(cold.PassStats().diffusion_scatter_rebuild, 0U);
+    EXPECT_EQ(cold.PassStats().film_canvas_rebuild, 0U);
+    EXPECT_EQ(cold.PassStats().diffusion_scatter_sample, 1U);
+    EXPECT_EQ(cold.PassStats().film_canvas_sample, 2U);
+    EXPECT_EQ(cold.Workspace().Images().PublishedRevision(scatter), scatter_revision);
+    EXPECT_EQ(cold.Workspace().Images().PublishedRevision(halation), halation_revision);
+    EXPECT_EQ(cold.Workspace().Images().PublishedRevision(secondary), secondary_revision);
+
+    if (std::string_view{stock} == "kodak_5207") {
+      SetCanvasDetail(document, 0.0f);
+      GraphCompiler::BindFrameGeometry(viewport, document, CanvasViewport());
+      EXPECT_FALSE(viewport.dehaze);
+      ASSERT_TRUE(viewport.canvas_geometry);
+      EXPECT_NE(RenderCanvasFrame(cold, viewport, document, input), clarity);
+      EXPECT_EQ(cold.PassStats().dehaze_analysis_build, 0U);
+      EXPECT_EQ(cold.PassStats().diffusion_scatter_rebuild, 1U);
+      EXPECT_EQ(cold.PassStats().film_canvas_rebuild, 2U);
+    }
+  }
+}
+
+TEST_F(VulkanFilmPrintTest, CanonicalCanvasFailureDoesNotPublishFrameOrScatter) {
+  const auto input    = vulkan_mask_test::MakeInput(192, 96);
+  auto       document = FilmDocument("kodak_5207");
+  gpu_dag_test::EnsureTestCameraProfile(document);
+  SetCanvasDetail(document, 55.0f);
+  auto plan = GraphCompiler::Compile(document, input.CompileSource(), CanvasViewport());
+  ASSERT_TRUE(plan.canvas_geometry);
+  plan.output_color_override =
+      ExportColorProfileConfig{ColorUtils::ColorSpace::REC2020, ColorUtils::EOTF::ST2084, 600.0f};
+  VulkanRenderDevice device;
+  EXPECT_THROW((void)RenderCanvasFrame(device, plan, document, input), std::runtime_error);
+  EXPECT_EQ(device.PassStats().diffusion_scatter_rebuild, 1U);
+  EXPECT_FALSE(device.Workspace().IsRendering());
+  const auto  scatter  = DiffusionScatterId(plan.drt.node_id);
+  const auto  halation = FilmHalationResultId(plan.drt.node_id);
+  const auto& images   = device.Workspace().Images();
+  EXPECT_EQ(images.PublishedRevision(plan.display_output), 0U);
+  EXPECT_EQ(images.PublishedRevision(scatter), 0U);
+  EXPECT_EQ(images.PublishedRevision(halation), 0U);
+
+  plan.output_color_override.reset();
+  const auto retried =
+      RenderCanvasFrame(device, plan, document, input, ResultPersistenceScope::SensorDevelopOnly);
+  ExpectFiniteImage("submission-local canvases", retried, 96, 48);
+  EXPECT_EQ(device.PassStats().diffusion_scatter_rebuild, 1U);
+  EXPECT_EQ(device.PassStats().film_canvas_rebuild, 2U);
+  EXPECT_GE(device.PassStats().diffusion_scatter_sample, 1U);
+  EXPECT_EQ(images.PublishedRevision(scatter), 0U);
+  EXPECT_EQ(images.PublishedRevision(halation), 0U);
 }
 
 // ---- Vulkan rules -------------------------------------------------------------------------------

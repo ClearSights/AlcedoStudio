@@ -78,11 +78,11 @@ auto ClampRoiRenderExtentToNativePixels(Extent2D requested, float visible_width,
   if (requested.width >= native.width && requested.height >= native.height) {
     return native;
   }
-  const float scale =
-      std::min({1.0f, static_cast<float>(requested.width) / static_cast<float>(native.width),
-                static_cast<float>(requested.height) / static_cast<float>(native.height)});
-  return RoundExtent(static_cast<float>(native.width) * scale,
-                     static_cast<float>(native.height) * scale);
+  // Round only the final extent. Rounding the native dimensions before scaling can shift
+  // an otherwise aligned viewport off the full-frame sampling grid.
+  const double scale = std::min({1.0, static_cast<double>(requested.width) / visible_width,
+                                 static_cast<double>(requested.height) / visible_height});
+  return RoundExtent(visible_width * scale, visible_height * scale);
 }
 
 struct Aabb {

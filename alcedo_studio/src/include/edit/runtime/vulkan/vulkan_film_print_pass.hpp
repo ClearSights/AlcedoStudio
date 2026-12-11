@@ -18,6 +18,15 @@
 
 namespace alcedo {
 
+/// True when all optical results required by the current film and scan settings are available.
+[[nodiscard]] auto HasVulkanFilmPrintCanvases(VulkanRenderDevice& device, const ExecutionPlan& plan,
+                                              const DrtNodeModel& drt) -> bool;
+
+/// Record only the required optical results on the full edit grid, with no display write.
+void PrepareVulkanFilmPrintCanvases(VulkanRenderDevice& device, const ExecutionPlan& plan,
+                                    const DrtNodeModel& drt, std::optional<FilmRawWhite> raw_white,
+                                    const FrameSceneBinding& scene);
+
 /**
  * @brief Record the film print display transform of @p drt: @p scene (linear AP1) to @p display
  *        (phases VK13 and VK14): the Vulkan form of `RecordOpenClFilmPrint` for a print, a colour
@@ -28,8 +37,8 @@ namespace alcedo {
  * `film_print_scan`, in the order and with the decisions of the OpenCL pass. The images between the
  * steps are allocations in the transient arena of the render, with 3 floats per pixel. The
  * canonical Halation, Enlarger flare, and loupe flare results are RGBA32F images: a full-edit
- * render builds and publishes them, a region of interest samples a published one (the rule of
- * `DecideDiffusionScatter`). The tables of the selection come from the LUT cache of the backend
+ * render builds them. A viewport samples a published result or one recorded on the full edit
+ * grid in the same render. The tables of the selection come from the LUT cache of the backend
  * (`AcquireLut`, `AcquireKeyedBuffer`); the fixed values of the render (`FilmKernelParams` and the
  * blur kernels) are uploaded into one value buffer of the DRT node. Every dispatch records into the
  * open recording. Negative Scan with auto colour builds or samples the canonical prescan

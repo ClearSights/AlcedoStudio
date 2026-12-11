@@ -409,7 +409,7 @@ if(ALCEDO_VULKAN_ENABLED)
     ALCEDO_AI_DENOISE_TEST_TEMP_ROOT="${CMAKE_SOURCE_DIR}/build/tmp/vulkan-export-ai-denoise-test")
   target_link_libraries(VulkanExportTest PRIVATE
     GTest::gtest_main EditPipeline AcceleratorBackend EditRuntimeVulkanPasses EditInput EditGraph
-    Image)
+    Image opencv_imgcodecs)
   add_dependencies(VulkanExportTest AlcedoVulkanKernels)
   if(ALCEDO_FILM_PRINT_RESOURCE_DIR)
     target_compile_definitions(VulkanExportTest PRIVATE ALCEDO_TEST_FILM_PRINT=1)

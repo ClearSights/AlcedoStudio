@@ -4,6 +4,7 @@
 #include "edit/runtime/graph_compiler.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <set>
@@ -28,6 +29,7 @@
 #include "edit/runtime/adjustment_runtime.hpp"
 #include "edit/runtime/dehaze_analysis_plan.hpp"
 #include "edit/runtime/develop_demosaic.hpp"
+#include "edit/runtime/diffusion_filter_plan.hpp"
 #include "edit/runtime/drt_post_schedule.hpp"
 #include "edit/runtime/local_tone_mapping.hpp"
 
@@ -655,15 +657,16 @@ void GraphCompiler::BindFrameGeometry(ExecutionPlan& plan, const PipelineDocumen
                           : ImageParamsForRequest(document, request.document_geometry);
   const auto&         drt                   = *document.Drt();
   const std::uint32_t global_texture_passes = drt.TextureAmount() != 0.0f ? 1U : 0U;
-  const auto          resolve = [&](std::uint32_t texture_pass_count, Extent2D post_padding) {
+  const auto          resolve = [&](const RenderRequest& frame, std::uint32_t texture_pass_count,
+                                    Extent2D post_padding) {
     if (request.document_geometry == DocumentGeometryUse::GeometryEditingSource) {
-      return ResolveGeometryEditingView(geom_source, params, request.view, request.resolution,
-                                        request.footprint, texture_pass_count, post_padding);
+      return ResolveGeometryEditingView(geom_source, params, frame.view, frame.resolution,
+                                        frame.footprint, texture_pass_count, post_padding);
     }
-    return ResolveRenderGeometry(geom_source, params, request.view, request.resolution,
-                                 request.footprint, texture_pass_count, post_padding);
+    return ResolveRenderGeometry(geom_source, params, frame.view, frame.resolution, frame.footprint,
+                                 texture_pass_count, post_padding);
   };
-  plan.geometry = resolve(global_texture_passes, {});
+  plan.geometry = resolve(request, global_texture_passes, {});
   BindGradePostAdjustments(plan, document);
   if (!plan.grade_post_adjustments.empty() &&
       !request.view.visible_rect_in_edit_space.IsFullFrame()) {
@@ -675,11 +678,29 @@ void GraphCompiler::BindFrameGeometry(ExecutionPlan& plan, const PipelineDocumen
       throw std::runtime_error("GraphCompiler: Texture pass count is out of range");
     }
     plan.geometry =
-        resolve(global_texture_passes + static_cast<std::uint32_t>(local_texture_passes),
+        resolve(request, global_texture_passes + static_cast<std::uint32_t>(local_texture_passes),
                 GradePostViewportPadding(plan, drt));
   }
   plan.encode_geometry_resample = !IsIdentityResample(plan.geometry);
-  BindDehaze(plan, document, document.Drt()->Params().DehazeStrength());
+  BindDehaze(plan, document, drt.Params().DehazeStrength());
+  plan.canvas_geometry.reset();
+  if (!request.view.visible_rect_in_edit_space.IsFullFrame() &&
+      (IsDiffusionFilterActive(drt.Params().DiffusionStrength()) ||
+       drt.Params().Method() == DrtMethod::FilmPrint)) {
+    // Extend the existing edit-space grid to the frame, with the same resampling filter.
+    // An ROI is already capped to its native dimensions, up to pixel rounding.
+    const auto& grid      = plan.geometry.edit_to_render.m;
+    const auto  extent    = plan.geometry.edit_extent;
+    const auto  full_axis = [](float scale, std::uint32_t edit_pixels) {
+      return static_cast<std::uint32_t>(std::lround(std::clamp(
+          static_cast<double>(scale) * edit_pixels, 1.0, static_cast<double>(edit_pixels))));
+    };
+    RenderRequest full = request;
+    full.view = {{}, {full_axis(grid[0], extent.width), full_axis(grid[4], extent.height)}};
+    full.resolution.render_scale = 1.0f;
+    full.resolution.max_edge     = 0;
+    plan.canvas_geometry         = resolve(full, 0, {});
+  }
 }
 
 void GraphCompiler::BindDehaze(ExecutionPlan& plan, const PipelineDocument& document,

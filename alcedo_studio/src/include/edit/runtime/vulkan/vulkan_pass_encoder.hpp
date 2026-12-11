@@ -5,12 +5,14 @@
 
 #ifdef HAVE_VULKAN
 
+#include "edit/runtime/film_print_plan.hpp"
 #include "edit/runtime/pass_encoder.hpp"
 #include "edit/runtime/vulkan/vulkan_dehaze_pass.hpp"
 #include "edit/runtime/vulkan/vulkan_develop_pass.hpp"
 #include "edit/runtime/vulkan/vulkan_diffusion_filter_pass.hpp"
 #include "edit/runtime/vulkan/vulkan_display_to_ap1_pass.hpp"
 #include "edit/runtime/vulkan/vulkan_drt_pass.hpp"
+#include "edit/runtime/vulkan/vulkan_film_print_pass.hpp"
 #include "edit/runtime/vulkan/vulkan_geometry_camera_pass.hpp"
 #include "edit/runtime/vulkan/vulkan_mask_pass.hpp"
 #include "edit/runtime/vulkan/vulkan_primary_grade_pass.hpp"
@@ -112,6 +114,15 @@ struct PassEncoder<VulkanBackend, GpuPassKind::DiffusionFilter> {
       -> FrameSceneBinding {
     return ExecuteVulkanDiffusionFilter(device, plan, document, scene);
   }
+  static auto HasCanvas(VulkanRenderDevice& device, const ExecutionPlan& plan,
+                        const DrtNodeModel& drt) -> bool {
+    return HasVulkanDiffusionCanvas(device, plan, drt);
+  }
+  static auto PrepareCanvas(VulkanRenderDevice& device, const ExecutionPlan& plan,
+                            const PipelineDocument& document, const FrameSceneBinding& scene)
+      -> FrameSceneBinding {
+    return ExecuteVulkanDiffusionFilter(device, plan, document, scene, true);
+  }
 };
 
 template <>
@@ -119,6 +130,18 @@ struct PassEncoder<VulkanBackend, GpuPassKind::Drt> {
   static void Encode(VulkanRenderDevice& device, const ExecutionPlan& plan, const PreparedRawInput&,
                      const PipelineDocument& document, const FrameSceneBinding& scene) {
     (void)ExecuteVulkanDrt(device, plan, document, scene);
+  }
+  static auto HasCanvases(VulkanRenderDevice& device, const ExecutionPlan& plan,
+                          const DrtNodeModel& drt) -> bool {
+    return drt.Params().Method() != DrtMethod::FilmPrint ||
+           HasVulkanFilmPrintCanvases(device, plan, drt);
+  }
+  static void PrepareCanvases(VulkanRenderDevice& device, const ExecutionPlan& plan,
+                              const PipelineDocument& document, const FrameSceneBinding& scene) {
+    const auto& drt = *document.Drt();
+    if (drt.Params().Method() == DrtMethod::FilmPrint && !HasCanvases(device, plan, drt)) {
+      PrepareVulkanFilmPrintCanvases(device, plan, drt, FilmSceneRawWhite(document), scene);
+    }
   }
 };
 

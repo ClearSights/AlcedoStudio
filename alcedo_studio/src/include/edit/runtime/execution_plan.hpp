@@ -349,6 +349,8 @@ struct ExecutionPlan {
     std::vector<BoundGradeDehaze> grades;
   };
   std::optional<Dehaze>                   dehaze;
+  /// Full edit frame at this viewport's sampling density, for missing optical canvases.
+  std::optional<ResolvedRenderGeometry>   canvas_geometry;
   /// Tests only: print material Negative Scan writes its linear AP1 before the display transform
   /// (step 5 of the form) to the display output, so a test can compare the form with the lab
   /// values, which are linear AP1. A render never sets it.

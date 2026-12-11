@@ -471,7 +471,18 @@ TEST_F(VulkanDrtTest, ExportColorOverrideAndRegionRenderFiniteValues) {
     ExpectFiniteRender(name + ", export override Rec.2020 ST 2084", document, input, plan);
     const auto region = Compile(document, input, RegionRequest(kWidth, kHeight));
     ASSERT_EQ(region.geometry.render_extent.width, kWidth / 2);
-    ExpectFiniteRender(name + ", region of interest", document, input, region);
+    ASSERT_TRUE(region.canvas_geometry);
+    VulkanRenderDevice device;
+    const auto         id = device.Execute(region, input, document, true);
+    device.WaitIdle();
+    const auto display = DownloadImage(device, id);
+    const auto label   = name + ", region of interest";
+    ExpectFiniteImage(label, display, region.geometry.render_extent.width,
+                      region.geometry.render_extent.height);
+    ExpectFiniteDisplay(label, display);
+    EXPECT_EQ(device.PassStats().drt_execute, 1U);
+    EXPECT_EQ(device.PassStats().diffusion_scatter_rebuild, 1U);
+    EXPECT_EQ(device.PassStats().diffusion_scatter_sample, 1U);
   }
 }
 

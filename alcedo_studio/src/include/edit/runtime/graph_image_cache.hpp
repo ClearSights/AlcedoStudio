@@ -83,6 +83,18 @@ class GraphImageCache {
     return &published->texture;
   }
 
+  /// A matching result recorded in this render and ordered before its next reader.
+  [[nodiscard]] auto FindRecordedResult(const GraphValueId& id, RuntimeRevision revision,
+                                        const ResultRepresentation& needed,
+                                        std::uint64_t submission) -> ResourceLease<Backend>* {
+    auto* slot = FindWrite(id);
+    return slot != nullptr && slot->has_revision && slot->revision == revision &&
+                   slot->last_writer == submission &&
+                   RepresentationSatisfies(slot->representation, needed)
+               ? &slot->texture
+               : nullptr;
+  }
+
   /**
    * @brief Allocate or reuse a texture for an unpublished write of @p id.
    *

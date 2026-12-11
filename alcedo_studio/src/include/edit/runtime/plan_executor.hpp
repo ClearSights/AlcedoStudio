@@ -205,6 +205,9 @@ class PlanExecutor {
       if (plan.dehaze) {
         PrepareDehazeAnalysis(device, plan, input, document, persistence);
       }
+      if (plan.canvas_geometry) {
+        PrepareSceneCanvases(device, plan, input, document, persistence);
+      }
       const auto scene =
           EncodeScene(device, plan, input, document, exact_release, probe, histogram, point_sample,
                       report_group);
@@ -520,6 +523,50 @@ class PlanExecutor {
       }
     } else {
       throw std::runtime_error("PlanExecutor: Dehaze requires a Vulkan pass");
+    }
+  }
+
+  /// Build missing optical canvases from the same edited scene on its complete edit grid.
+  template <class Device>
+  static void PrepareSceneCanvases(Device& device, const ExecutionPlan& plan,
+                                   const PreparedRawInput& input, const PipelineDocument& document,
+                                   ResultPersistenceScope persistence) {
+    using Diffusion = PassEncoder<Backend, GpuPassKind::DiffusionFilter>;
+    using Drt       = PassEncoder<Backend, GpuPassKind::Drt>;
+    if constexpr (requires {
+                    Diffusion::HasCanvas(device, plan, *document.Drt());
+                    Drt::HasCanvases(device, plan, *document.Drt());
+                  }) {
+      const auto& drt = *document.Drt();
+      if (Diffusion::HasCanvas(device, plan, drt) && Drt::HasCanvases(device, plan, drt)) {
+        return;
+      }
+      auto full     = GraphCompiler::CompileStatic(document, input.CompileSource(),
+                                                   plan.static_key.backend_capability_version);
+      full.geometry = *plan.canvas_geometry;
+      full.encode_geometry_resample = !IsIdentityResample(full.geometry);
+      full.output_color_override    = plan.output_color_override;
+      if (plan.dehaze) {
+        GraphCompiler::BindDehaze(full, document, plan.dehaze->strength);
+      }
+      auto& workspace = device.Workspace();
+      workspace.SetResultPersistence(ResultPersistenceScope::SensorDevelopOnly,
+                                     plan.sensor_linear_output);
+      const auto       graded = EncodeScene(device, full, input, document, false, nullptr, nullptr,
+                                            nullptr, [](DevelopGroup, int, int = 0) {});
+      const auto       input_scene = full.dehaze ? ApplyDehaze(device, full, graded) : graded;
+      const std::array keep{plan.sensor_linear_output, DehazeTransmissionId(plan.drt.node_id),
+                            DehazeAtmosphereId(plan.drt.node_id), full.develop_output};
+      workspace.Images().ReleaseUnpublishedExcept(keep);
+      workspace.SetResultPersistence(persistence, plan.sensor_linear_output);
+      const auto scene = Diffusion::PrepareCanvas(device, full, document, input_scene);
+      Drt::PrepareCanvases(device, full, document, scene);
+      workspace.ReleaseConsumedImage(full.develop_output);
+      // The viewport may replace the scene-work storage and reuse the film scratch slabs.
+      workspace.Device().SynchronizeRecordedWork(device.CommandContext());
+      workspace.TransientBuffers().Reset();
+    } else {
+      throw std::runtime_error("PlanExecutor: full-frame canvases require Vulkan");
     }
   }
 

@@ -24,6 +24,7 @@
 #include <mutex>
 #include <numeric>
 #include <opencv2/core.hpp>
+#include <opencv2/imgcodecs.hpp>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -48,6 +49,7 @@
 #include "edit/runtime/vulkan/vulkan_submission_split.hpp"
 #include "image/image_buffer.hpp"
 #include "image/metadata_extractor.hpp"
+#include "image/raster_color_description.hpp"
 #include "io/image/export_color_profile_config.hpp"
 #include "vulkan/vulkan_context.hpp"
 #include "vulkan_workspace_test_support.hpp"
@@ -298,6 +300,127 @@ TEST_F(VulkanExportTest, MaskedTextureMatchesTheSameGridPreviewInSdrAndPq) {
       }
     }
   }
+}
+
+/// Encode a patterned raster through the usual image loader and export path.
+auto RasterExportInput() -> ExportInput {
+  cv::Mat pixels(360, 512, CV_8UC3);
+  for (int y = 0; y < pixels.rows; ++y) {
+    auto* row = pixels.ptr<cv::Vec3b>(y);
+    for (int x = 0; x < pixels.cols; ++x) {
+      const auto level = static_cast<unsigned char>(70 + 25 * ((x / 4 + y / 5) % 5));
+      row[x]           = {level, static_cast<unsigned char>(level + 20),
+                          static_cast<unsigned char>(level + 40)};
+    }
+  }
+  std::vector<std::uint8_t> encoded;
+  if (!cv::imencode(".png", pixels, encoded)) {
+    throw std::runtime_error("test raster PNG encoding failed");
+  }
+  const auto description =
+      ResolveRasterColorDescription(std::as_bytes(std::span(encoded)), RasterFileKind::Png);
+  auto document =
+      std::make_shared<PipelineDocument>(CreateDefaultRasterPipelineDocument(description));
+  return {std::make_shared<ImageBuffer>(std::move(encoded)), std::move(document)};
+}
+
+void SetMaskedExportDetail(ColorGradeNodeModel& grade, bool active) {
+  grade.RestoreDetailAdjustment(type_ids::Texture(), {{"texture", active ? 70.0f : 0.0f}});
+  grade.RestoreDetailAdjustment(type_ids::Clarity(), {{"clarity", active ? 52.0f : 0.0f}});
+  grade.RestoreDetailAdjustment(type_ids::Dehaze(), {{"strength", active ? -35.0f : 0.0f}});
+  grade.RestoreDetailAdjustment(
+      type_ids::Sharpen(),
+      {{"amount", active ? 64.0f : 0.0f}, {"radius", 2.4f}, {"threshold", 0.0f}});
+}
+
+void ExpectMaskedExportParity(ExportInput& input, DrtMethod method,
+                              const ExportColorProfileConfig& color, std::uint32_t max_edge = 320) {
+  auto& document = *input.document;
+  auto& grade    = *document.PrimaryGrade();
+  if (grade.Masks().empty()) {
+    LinearGradientMaskSource gradient;
+    gradient.origin_x            = 0.50f;
+    gradient.normal_x            = 1.0f;
+    gradient.normal_y            = 0.0f;
+    gradient.transition_distance = 0.40f;
+    grade.AddMask(grade_mask_test::MakeLinearGradientMask(MaskId{"export-detail"}, gradient), 0);
+  }
+  document.Geometry().SetRotationDegrees(9.0f);
+  document.Geometry().SetCropRect({0.15f, 0.12f, 0.68f, 0.72f});
+  DrtParameterUpdate drt_update;
+  drt_update.method = method;
+  document.Drt()->Params().ApplyUpdate(drt_update);
+  document.Drt()->Params().ApplyDiffusionStrength(0.40f);
+
+  auto batch_request                         = MakeExportRequest();
+  batch_request.geometry.resolution.max_edge = max_edge;
+  batch_request.output_color                 = color;
+  auto viewport                              = batch_request;
+  viewport.role                              = ExecutorRole::Interactive;
+  PipelineExecutor batch(ExecutorRole::Batch);
+  PipelineExecutor editor(ExecutorRole::Interactive);
+  batch.SetAcceleratorBackendPreference(AcceleratorBackendPreference::Vulkan);
+  editor.SetAcceleratorBackendPreference(AcceleratorBackendPreference::Vulkan);
+  SetMaskedExportDetail(grade, false);
+  const auto neutral = Render(editor, input, viewport);
+  SetMaskedExportDetail(grade, true);
+  const auto exported = Render(batch, input, batch_request);
+  const auto preview  = Render(editor, input, viewport);
+  ASSERT_EQ(exported.type(), CV_32FC4);
+  ASSERT_EQ(exported.size(), preview.size());
+  ASSERT_EQ(exported.size(), neutral.size());
+  if (max_edge != 0) {
+    EXPECT_EQ(std::max(exported.rows, exported.cols), max_edge);
+  } else {
+    EXPECT_GT(std::max(exported.rows, exported.cols), 320);
+  }
+  EXPECT_GT(LargestDifference(exported, neutral), 0.001);
+  EXPECT_LE(LargestDifference(exported, preview), 1e-4);
+
+  // Match an interior viewport's integer sample centers to the export grid.
+  const cv::Rect patch{exported.cols / 4, exported.rows / 4, exported.cols / 2, exported.rows / 2};
+  viewport.geometry.view.visible_rect_in_edit_space = {
+      static_cast<float>(patch.x) / exported.cols, static_cast<float>(patch.y) / exported.rows,
+      static_cast<float>(patch.width) / exported.cols,
+      static_cast<float>(patch.height) / exported.rows};
+  viewport.geometry.view.viewport_extent = {static_cast<std::uint32_t>(patch.width),
+                                            static_cast<std::uint32_t>(patch.height)};
+  PipelineExecutor cold(ExecutorRole::Interactive);
+  cold.SetAcceleratorBackendPreference(AcceleratorBackendPreference::Vulkan);
+  const auto detail = Render(cold, input, viewport);
+  ASSERT_EQ(detail.size(), patch.size());
+  // Film's existing per-view spread and inhibitor kernels have their own edge handling.
+  const int      margin = method == DrtMethod::FilmPrint ? 12 : 0;
+  const cv::Rect compared{margin, margin, patch.width - 2 * margin, patch.height - 2 * margin};
+  const auto     difference = LargestDifference(detail(compared), exported(patch)(compared));
+  ::testing::Test::RecordProperty("viewport_max_error", std::to_string(difference));
+  EXPECT_LE(difference, 5e-4);
+}
+
+TEST_F(VulkanExportTest, MaskedDetailExportMatchesSameGridRender) {
+  const ExportColorProfileConfig sdr{ColorUtils::ColorSpace::REC709, ColorUtils::EOTF::GAMMA_2_2,
+                                     100.0f};
+  const ExportColorProfileConfig pq{ColorUtils::ColorSpace::REC2020, ColorUtils::EOTF::ST2084,
+                                    600.0f};
+  auto raw = LoadExportInput("ci_rawfiles/credit @ryanbreitkreutz _DSC0027.ARW");
+  SetDemosaicMethod(*raw.document, "lmmse");
+  for (const auto& color : {sdr, pq}) {
+    SCOPED_TRACE(static_cast<int>(color.encoding_eotf));
+    ExpectMaskedExportParity(raw, DrtMethod::Aldrt, color);
+  }
+  auto raster = RasterExportInput();
+  ExpectMaskedExportParity(raster, DrtMethod::Aldrt, sdr);
+  ExpectMaskedExportParity(raster, DrtMethod::Aldrt, sdr, 0);
+}
+
+TEST_F(VulkanExportTest, MaskedDetailFilmPrintRasterExportMatchesSameGridRender) {
+#if defined(ALCEDO_TEST_FILM_PRINT)
+  auto raster = RasterExportInput();
+  ExpectMaskedExportParity(raster, DrtMethod::FilmPrint,
+                           {ColorUtils::ColorSpace::REC709, ColorUtils::EOTF::GAMMA_2_2, 100.0f});
+#else
+  GTEST_SKIP() << "Film Print resources were not configured";
+#endif
 }
 
 TEST_F(VulkanExportTest, BayerExportWithoutASavedMethodUsesLmmse) {

@@ -21,6 +21,7 @@
 #include "edit/runtime/texture_format.hpp"
 #include "edit/runtime/texture_pool.hpp"
 #include "edit/runtime/vulkan/vulkan_kernel_dispatch.hpp"
+#include "edit/runtime/vulkan/vulkan_scene_canvas.hpp"
 #include "edit/runtime/vulkan/vulkan_scene_view.hpp"
 #include "vulkan/vulkan_diffusion_filter_kernels.hpp"
 
@@ -220,9 +221,22 @@ auto DecodeVulkanSceneToLinear(VulkanRenderDevice& device, const FrameSceneBindi
   return output_binding;
 }
 
+auto HasVulkanDiffusionCanvas(VulkanRenderDevice& device, const ExecutionPlan& plan,
+                              const DrtNodeModel& drt) -> bool {
+  const auto strength = drt.Params().DiffusionStrength();
+  if (!IsDiffusionFilterActive(strength)) {
+    return true;
+  }
+  const auto layout =
+      MakeDiffusionFilterLayout(DiffusionCanvasExtent(plan.geometry.full_reference_extent),
+                                ResolveDiffusionFilterShape(strength));
+  return BindVulkanSceneCanvas(device, plan, DiffusionScatterId(drt.Id()), layout.extents[0]) !=
+         nullptr;
+}
+
 auto ExecuteVulkanDiffusionFilter(VulkanRenderDevice& device, const ExecutionPlan& plan,
-                                  const PipelineDocument& document, const FrameSceneBinding& scene)
-    -> FrameSceneBinding {
+                                  const PipelineDocument& document, const FrameSceneBinding& scene,
+                                  bool prepare_canvas) -> FrameSceneBinding {
   auto& workspace = device.Workspace();
   if (!workspace.IsRendering()) {
     Fail("BeginRender has not been called");
@@ -253,18 +267,16 @@ auto ExecuteVulkanDiffusionFilter(VulkanRenderDevice& device, const ExecutionPla
   const bool                    persist      = workspace.PersistsResult(scatter_id);
   const bool                    full_edit    = CoversFullEditSpace(geometry);
   const auto                    long_edge    = (std::max)(source.width, source.height);
-  ResourceLease<VulkanBackend>* canonical    = nullptr;
-  if (persist) {
-    const auto needed =
-        invalidation.MakeImageRepresentation(scatter_id, base, TextureFormat::Rgba32f,
-                                             DiffusionScatterRequiredDetail(full_edit, long_edge));
-    canonical =
-        workspace.Images().BindValidResult(scatter_id, invalidation.RequiredRevision(scatter_id),
-                                           needed, workspace.Device().CompletedSubmission());
-  } else {
+  auto*                         canonical = BindVulkanSceneCanvas(device, plan, scatter_id, base);
+  if (!persist) {
     ++device.PassStats().result_policy_bypass;
   }
-  const auto decision = DecideDiffusionScatter(persist, canonical != nullptr, full_edit, long_edge);
+  if (plan.canvas_geometry && !canonical) {
+    Fail("missing full-frame scatter");
+  }
+  const auto decision =
+      DecideDiffusionScatter(persist || prepare_canvas || plan.canvas_geometry.has_value(),
+                             canonical != nullptr, full_edit, long_edge);
 
   const Texture*                              scatter = nullptr;
   std::optional<ResourceLease<VulkanBackend>> transient_scatter;

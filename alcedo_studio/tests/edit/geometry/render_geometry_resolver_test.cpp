@@ -312,6 +312,26 @@ TEST(GpuDagGeometry, RoiLargerThanViewportIsDownsampledToPhysicalTarget) {
   EXPECT_EQ(geometry.filter, TextureFilter::Bilinear);
 }
 
+TEST(GpuDagGeometry, FractionalNativeViewportBoundsPreserveTheResizedFrameGrid) {
+  const Extent2D          source_extent{348, 259};
+  const auto              source = MakeSourceGeometry(source_extent, source_extent);
+  const ResolutionRequest resolution{.max_edge = 320, .quality = RenderQuality::Export};
+  const auto              full = ResolveSimple(source, {}, {}, resolution);
+  ASSERT_EQ(full.render_extent, (Extent2D{320, 238}));
+  constexpr int     left = 80;
+  constexpr int     top  = 59;
+  const ViewRequest view{.visible_rect_in_edit_space = {0.25f, float(top) / 238, 0.5f, 0.5f},
+                         .viewport_extent            = {160, 119}};
+  const auto        patch = ResolveSimple(source, {}, view, resolution);
+  ASSERT_EQ(patch.render_extent, view.viewport_extent);
+  for (const auto pixel : {PixelCenter(0, 0), PixelCenter(159, 118)}) {
+    const auto expected = TransformPoint(full.render_to_reference, {pixel.x + left, pixel.y + top});
+    const auto actual   = TransformPoint(patch.render_to_reference, pixel);
+    EXPECT_NEAR(actual.x, expected.x, kPxEps);
+    EXPECT_NEAR(actual.y, expected.y, kPxEps);
+  }
+}
+
 TEST(GpuDagGeometry, RoiSmallerThanViewportKeepsNativePixelsForNearestViewerExpansion) {
   ViewRequest view;
   view.visible_rect_in_edit_space = NormalizedRect{0.25f, 0.25f, 0.125f, 0.125f};

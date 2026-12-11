@@ -30,6 +30,7 @@
 #include "edit/runtime/vulkan/vulkan_film_grain_pass.hpp"
 #include "edit/runtime/vulkan/vulkan_film_print_layout.h"
 #include "edit/runtime/vulkan/vulkan_kernel_dispatch.hpp"
+#include "edit/runtime/vulkan/vulkan_scene_canvas.hpp"
 #include "edit/runtime/vulkan/vulkan_scene_view.hpp"
 #include "vulkan/vulkan_film_print_kernels.hpp"
 #include "vulkan/vulkan_film_print_scan_kernels.hpp"
@@ -246,21 +247,22 @@ void BoxReduce(const Recording& r, const vulkan::VulkanKernelDescriptor& kernel,
 template <class Build>
 auto ReadOrBuildCanvasResult(VulkanRenderDevice& device, const ExecutionPlan& plan,
                              const GraphValueId& id, ImageExtent extent, std::uint32_t long_edge,
-                             std::optional<Lease>& temporary, Build&& build) -> const Texture* {
+                             bool prepare_canvases, std::optional<Lease>& temporary, Build&& build)
+    -> const Texture* {
   auto&      workspace    = device.Workspace();
   auto&      invalidation = workspace.ResultInvalidation();
   const bool persist      = workspace.PersistsResult(id);
   const bool full_edit    = CoversFullEditSpace(plan.geometry);
-  Lease*     canonical    = nullptr;
-  if (persist) {
-    const auto needed = invalidation.MakeImageRepresentation(
-        id, extent, TextureFormat::Rgba32f, DiffusionScatterRequiredDetail(full_edit, long_edge));
-    canonical = workspace.Images().BindValidResult(id, invalidation.RequiredRevision(id), needed,
-                                                   workspace.Device().CompletedSubmission());
-  } else {
+  auto*      canonical    = BindVulkanSceneCanvas(device, plan, id, extent);
+  if (!persist) {
     ++device.PassStats().result_policy_bypass;
   }
-  const auto decision = DecideDiffusionScatter(persist, canonical != nullptr, full_edit, long_edge);
+  if (plan.canvas_geometry && !canonical) {
+    Fail("missing full-frame canvas: " + std::string(id.output_port.Value()));
+  }
+  const auto decision =
+      DecideDiffusionScatter(persist || prepare_canvases || plan.canvas_geometry.has_value(),
+                             canonical != nullptr, full_edit, long_edge);
   if (decision.action == DiffusionScatterAction::SampleCanonical) {
     const auto& texture = canonical->Texture();
     if (texture.Format() != TextureFormat::Rgba32f || texture.Width() != extent.width ||
@@ -327,11 +329,26 @@ static_assert(offsetof(FilmScanDeviceData, drt) == scan_kernels::kScanTermsBytes
 
 }  // namespace
 
-void RecordVulkanFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan,
-                           const DrtNodeModel& drt, std::optional<FilmRawWhite> raw_white,
-                           const FrameSceneBinding& scene, const FrameSceneBinding& display,
-                           std::uint32_t width, std::uint32_t height, float grain_strength,
-                           std::vector<std::string>* pass_names, bool separate_narrow_spread) {
+namespace {
+
+/// The flare image for a print or a colour reversal film on the light table.
+auto FlareCanvasId(const DrtNodeModel& drt, const FilmPrintParams& film) -> GraphValueId {
+  return IsFilmReversalIdentifier(film.negative) ? FilmLoupeFlareResultId(drt.Id())
+                                                 : FilmFlareResultId(drt.Id());
+}
+
+/// Both the preflight and the recording use a whole-frame prescan for auto colour.
+auto UsesFilmPrescan(const FilmPrintParams& film) -> bool {
+  return IsFilmNegativeScan(film.negative, film.print_material) &&
+         film.scan.auto_colour != kFilmScanAutoIds[0];
+}
+
+/// Run the film stages until the required canvases or the display have been recorded.
+void RecordFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan, const DrtNodeModel& drt,
+                     std::optional<FilmRawWhite> raw_white, const FrameSceneBinding& scene,
+                     const FrameSceneBinding* display, std::uint32_t width, std::uint32_t height,
+                     float grain_strength, std::vector<std::string>* pass_names,
+                     bool separate_narrow_spread) {
   auto& workspace = device.Workspace();
   if (!workspace.IsRendering()) {
     Fail("BeginRender has not been called");
@@ -344,10 +361,11 @@ void RecordVulkanFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan
   if (grain_strength != 0.0f) {
     grain = MakeDrtFilmPrintGrainPlan(drt, grain_strength, plan.geometry);
   }
-  const auto scene_view   = VulkanBindScene(device, scene);
-  const auto display_view = VulkanBindScene(device, display);
-  if (scene_view.width != width || scene_view.height != height || display_view.width != width ||
-      display_view.height != height) {
+  const auto scene_view       = VulkanBindScene(device, scene);
+  const bool prepare_canvases = display == nullptr;
+  const auto display_view     = display ? VulkanBindScene(device, *display) : VulkanSceneView{};
+  if (scene_view.width != width || scene_view.height != height ||
+      (display && (display_view.width != width || display_view.height != height))) {
     Fail("the scene and the display output differ in size from the render");
   }
 
@@ -369,7 +387,7 @@ void RecordVulkanFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan
            : tables_data->negative_scan;
   // With auto colour off the terms are known now, so a black at or above the grey stops the render
   // before any GPU work.
-  const bool auto_colour = is_scan && film.scan.auto_colour != kFilmScanAutoIds[0];
+  const bool                                     auto_colour = UsesFilmPrescan(film);
   std::optional<film_negative_scan::RenderTerms> scan_terms;
   if (is_scan && !auto_colour) {
     scan_terms = film_negative_scan::MakeRenderTerms(scan_values, film.scan, {});
@@ -484,8 +502,8 @@ void RecordVulkanFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan
   const Texture*       halation = &unused_image;
   if (image.halation_active) {
     halation = ReadOrBuildCanvasResult(
-        device, plan, FilmHalationResultId(plan.drt.node_id), canvas, long_edge, temporary_halation,
-        [&](const Texture& target) {
+        device, plan, FilmHalationResultId(plan.drt.node_id), canvas, long_edge, prepare_canvases,
+        temporary_halation, [&](const Texture& target) {
           const Plane reduced = AllocatePlane(device, canvas.width, canvas.height);
           const Plane middle  = AllocatePlane(device, canvas.width, canvas.height);
           CanvasReduce(recording, q, width, height, reduced, canvas, image.canvas_to_render,
@@ -624,7 +642,7 @@ void RecordVulkanFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan
 
   // Rule 'negative_show_grade': the blurred amounts, before the flare of FP6.
   std::optional<Plane> soft;
-  if (image.image_plane && params.negative_grade != 0U) {
+  if (display && image.image_plane && params.negative_grade != 0U) {
     const auto extent = image.inhibitor_extent;
     Plane      source = a;
     if (image.inhibitor_half_size) {
@@ -649,10 +667,10 @@ void RecordVulkanFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan
   const bool           light_table = params.light_table != 0U;
   if (image.flare_active) {
     const auto extent = image.flare_extent;
-    const auto id     = light_table ? FilmLoupeFlareResultId(plan.drt.node_id)
-                                    : FilmFlareResultId(plan.drt.node_id);
+    const auto id     = FlareCanvasId(drt, film);
     flare             = ReadOrBuildCanvasResult(
-        device, plan, id, extent, long_edge, temporary_flare, [&](const Texture& target) {
+        device, plan, id, extent, long_edge, prepare_canvases, temporary_flare,
+        [&](const Texture& target) {
           const Plane reduced = AllocatePlane(device, canvas.width, canvas.height);
           CanvasReduce(
               recording, a, width, height, reduced, canvas, image.canvas_to_render,
@@ -673,6 +691,9 @@ void RecordVulkanFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan
                                           offsetof(FilmPrintDeviceData, flare_y));
         });
     names.Mark("FP6 flare canvas");
+  }
+  if (prepare_canvases && !auto_colour) {
+    return;
   }
   // Phase G6: the grain of the negative, the rules of RecordOpenClFilmPrint. The FP6 kernel adds it
   // to the record of each pixel, before the flare amounts and the table read. The blurred amounts,
@@ -697,7 +718,7 @@ void RecordVulkanFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan
       std::optional<Lease> temporary_prescan;
       const Texture*       prescan = ReadOrBuildCanvasResult(
           device, plan, FilmScanPrescanResultId(plan.drt.node_id), extent, long_edge,
-          temporary_prescan, [&](const Texture& target) {
+          prepare_canvases, temporary_prescan, [&](const Texture& target) {
             const auto windows = backend.AcquireKeyedBuffer(
                 prescan_plan.windows_key, std::as_bytes(std::span(prescan_plan.windows)), context);
             const Plane middle = AllocatePlane(device, extent.width, height);
@@ -728,6 +749,9 @@ void RecordVulkanFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan
                          VulkanImageBinding{scan_kernels::kPrescanBinding, &target}});
           });
       names.Mark("FP6 prescan");
+      if (prepare_canvases) {
+        return;
+      }
       // The host reads the prescan: a submission of the recording and a wait, as the blocking read
       // of the OpenCL pass. The render records on after it.
       std::vector<float> texels(static_cast<std::size_t>(extent.width) * extent.height * 4U);
@@ -819,6 +843,50 @@ void RecordVulkanFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan
       names.Mark("FP6 display");
     }
   }
+}
+
+}  // namespace
+
+auto HasVulkanFilmPrintCanvases(VulkanRenderDevice& device, const ExecutionPlan& plan,
+                                const DrtNodeModel& drt) -> bool {
+  const auto  film   = drt.Params().FilmPrint();
+  const auto& bundle = SharedFilmPrintTables().Bundle();
+  const auto  image = MakeFilmPrintImagePlan(plan.geometry, bundle.ImagePlaneConstants(), {}, false,
+                                             film, drt.Params().FilmFormat());
+  if (image.halation_active &&
+      !BindVulkanSceneCanvas(device, plan, FilmHalationResultId(drt.Id()), image.canvas_extent)) {
+    return false;
+  }
+  if (image.flare_active &&
+      !BindVulkanSceneCanvas(device, plan, FlareCanvasId(drt, film), image.flare_extent)) {
+    return false;
+  }
+  if (UsesFilmPrescan(film)) {
+    const auto        frame = plan.geometry.edit_extent;
+    const auto        shape = film_negative_scan::PrescanShape(frame.height, frame.width);
+    const ImageExtent extent{static_cast<std::uint32_t>(shape[1]),
+                             static_cast<std::uint32_t>(shape[0])};
+    return BindVulkanSceneCanvas(device, plan, FilmScanPrescanResultId(drt.Id()), extent) !=
+           nullptr;
+  }
+  return true;
+}
+
+void PrepareVulkanFilmPrintCanvases(VulkanRenderDevice& device, const ExecutionPlan& plan,
+                                    const DrtNodeModel& drt, std::optional<FilmRawWhite> raw_white,
+                                    const FrameSceneBinding& scene) {
+  const auto extent = plan.geometry.render_extent;
+  RecordFilmPrint(device, plan, drt, raw_white, scene, nullptr, extent.width, extent.height, 0.0f,
+                  nullptr, false);
+}
+
+void RecordVulkanFilmPrint(VulkanRenderDevice& device, const ExecutionPlan& plan,
+                           const DrtNodeModel& drt, std::optional<FilmRawWhite> raw_white,
+                           const FrameSceneBinding& scene, const FrameSceneBinding& display,
+                           std::uint32_t width, std::uint32_t height, float grain_strength,
+                           std::vector<std::string>* pass_names, bool separate_narrow_spread) {
+  RecordFilmPrint(device, plan, drt, raw_white, scene, &display, width, height, grain_strength,
+                  pass_names, separate_narrow_spread);
 }
 
 }  // namespace alcedo

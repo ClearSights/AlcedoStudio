@@ -1,7 +1,7 @@
 # Masked Detail adjustments
 
 - Date 2026-12-10
-- Status MD1–MD4 complete. MD5–MD6 planned.
+- Status MD1–MD5 complete. MD6 planned.
 - Source audit `dev` at `01c109d361c43272fbeb92a46f934b6b3e81d4c8`
 
 ## Product decisions
@@ -223,7 +223,7 @@ editor users until all four effects render and replay.
 | MD2 | Mask lifetime, post scheduling, geometry, masked Clarity and Sharpen | Compiler, workspace, geometry, Vulkan | MD1 | 950–1,750 lines | Complete |
 | MD3 | Masked Texture and encoding checks | Vulkan Texture, DRT executor | MD2 | 400–850 lines | Complete |
 | MD4 | Masked Dehaze with shared analysis | Scene executor, Dehaze, result keys | MD2 | 650–1,250 lines | Complete |
-| MD5 | Downstream canvas and export qualification | Diffusion, Film Print, export, cache | MD3, MD4 | 500–1,300 lines | Planned |
+| MD5 | Downstream canvas and export qualification | Diffusion, Film Print, export, cache | MD3, MD4 | 500–1,300 lines | Complete |
 | MD6 | Selection-aware Detail section and end-to-end qualification | Editor service, QML, UI tests | MD1–MD5 | 600–1,250 lines | Planned |
 
 ### MD1 — Grade ownership and replay
@@ -525,6 +525,71 @@ ctest --test-dir build/debug -j 1 --output-on-failure --no-tests=error -R $md4Te
 A canonical render error reaches the user through the existing render or export path.
 
 **Completion.** Record cold and warm cache evidence and the aligned pixel comparisons.
+
+#### MD5 completion record (2026-12-11)
+
+**Status.** Complete on `design/masked-detail-adjustments` after `07da82766`.
+A compiled viewport with Diffusion or Film Print carries full-edit geometry
+at the requested sampling density. The full-edit replay retains the requested
+crop, orientation, resampling filter, Develop source, ordinary grades, and
+scene-linear Dehaze sequence. A neutral Dehaze edit uses the same canvas
+preparation, so moving through zero cannot change the canvas coverage.
+
+**Success.** Viewport request → probe the required Diffusion and Film Print
+results → replay the full edit scene when an input is missing → build missing
+canvases → sample those canvases during the viewport render. The Film Print
+preparation records the required halation, flare, or Negative Scan prescan
+through the existing stages and stops before the display write. A current
+recording can consume its own qualified canvas writes. The existing revision,
+representation, and render-role rules govern published results. Frames scoped
+to sensor and analysis persistence can consume unpublished optical canvases.
+
+**Failure.** A canvas error cancels the recording before either the new canvas
+or the display publishes. The caller receives the native render error.
+The failure test rejects a Film Print HDR request after the full-frame scatter
+is recorded, and the next SDR request rebuilds both effects and succeeds.
+
+**Verification.** All five focused cases passed on Windows Debug with an
+RTX 3080. For print, colour reversal, and Negative Scan, the cold viewport's
+Diffusion and Film Print canvases matched the independently rendered full
+frame exactly. A cold detail render built one scatter image and two Film Print
+results. Once warm it built none. A local Dehaze strength edit rebuilt the
+dependent canvases and reused the Dehaze estimate. A local Clarity edit changed
+the visible pixels while preserving the canvas revisions and reuse. The
+Negative Scan viewport read its prescan once, and the sensor-and-analysis scope
+test published neither scatter nor Film Print halation. The existing DRT region
+case now runs through the production executor so it builds and samples the
+scatter before checking its display pixels.
+
+The export tests used a rotated, cropped RAW in SDR and PQ HDR and an
+encoded raster in SDR with ALDRT and Film Print. They compared full-edit
+viewport and export on the same sampling grid within 1e−4, including a native
+raster export and a 320-pixel resized export. Cold viewport patches matched
+the corresponding export pixels within 5e−4. The Film Print patch comparison
+used its interior to account for the existing per-view spread and inhibitor
+edge handling. The raster fixture uses the same document factory and source
+colour description as a raster import. In the resized raster case the
+viewport had been narrowed by one pixel because the affine resolver rounded
+both native axes before scaling. It now scales the continuous bounds before
+rounding, matching the projective resolver. The geometry regression checks
+both the viewport extent and its pixel centers. [Viewport sizing report #1480](https://github.com/zidage/AlcedoStudio/issues/1480)
+
+All 142 available targeted cases passed in 140.41 seconds.
+Seven existing export cases require the unavailable RAW files `_DSC0155.NEF`
+and `DSC_2230.NEF`. The host did not have the Khronos Vulkan validation layer.
+UI tests requiring computer use were skipped.
+
+```powershell
+$env:VCToolsVersion = '14.44.35207'
+$vcpkgDebugBin = 'C:/Users/Haidong/Data/Photography/AlcedoStudio/vcpkg/installed/x64-windows/debug/bin'
+$env:PATH = "$vcpkgDebugBin;$env:CUDA_PATH\bin;$env:PATH"
+cmd /c scripts\msvc_env.cmd --build --preset win_debug --parallel 4 --target VulkanDrtTest VulkanDehazeTest VulkanFilmPrintTest VulkanExportTest GpuDagGeometryTest
+$focused = 'LocalDehazeInvalidatesTheDiffusionAndFilmCanvases|CanonicalCanvasFailureDoesNotPublish|FractionalNativeViewportBoundsPreserve|MaskedDetail.*ExportMatchesSameGridRender'
+$md5Tests = '^(VulkanDehazeTest|VulkanDrtTest|VulkanFilmPrintTest|VulkanExportTest|GpuDagGeometryTest)\.'
+$missingRaw = '\.(BayerExportWithoutASavedMethodUsesLmmse|FullResolutionExportStaysInTheSubmissionBudget|ThumbnailRenderIsNotSplit|ExportKeepsItsMemoryForTheNextExportUntilTheBindingIsReleased|RenderWithASinkWithoutAVulkanFrameImageFails|PreviewThatReusesTheDevelopCreatesNoBuffer|DevelopRewriteGivesBackTheOldDevelopResultFirst)$'
+ctest --test-dir build/debug -j 1 --output-on-failure --no-tests=error -R $focused
+ctest --test-dir build/debug -j 1 --output-on-failure --no-tests=error -R $md5Tests -E $missingRaw
+```
 
 ### MD6 — Detail controls
 
