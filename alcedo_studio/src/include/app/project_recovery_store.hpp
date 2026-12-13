@@ -5,6 +5,7 @@
 
 #include <QByteArray>
 #include <QString>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -30,6 +31,8 @@ enum class ProjectRecoveryOperation : uint8_t {
   kLibrary          = 2,
   kEditorCheckpoint = 3,
   kMaskAsset        = 4,
+  kCatalogue        = 5,
+  kSemantic         = 6,
 };
 
 struct ProjectRecoveryRecord {
@@ -76,6 +79,29 @@ class ProjectRecoveryStore {
   using ReplayRating = std::function<void(ProjectRatingRecoveryRecord)>;
   using ReplayRecord = std::function<void(const ProjectRecoveryRecord&)>;
   using CommittedRecord = std::function<std::optional<ProjectRecoveryRecord>()>;
+
+  /// Holds package preparation while an import may have roots or cached elements without links.
+  /// The submission worker takes this lease and the finalizer releases it after storage settles.
+  class ImportLease {
+   public:
+    ~ImportLease();
+    ImportLease(const ImportLease&)                    = delete;
+    auto operator=(const ImportLease&) -> ImportLease& = delete;
+    void Finish(bool storage_settled);
+
+   private:
+    friend class ProjectRecoveryStore;
+    explicit ImportLease(std::shared_ptr<ProjectRecoveryStore> owner);
+    const std::shared_ptr<ProjectRecoveryStore> owner_;
+    bool                                        finished_ = false;
+  };
+
+  /// Called before the import worker can create any roots or placeholders.
+  [[nodiscard]] static auto BeginImport(std::shared_ptr<ProjectRecoveryStore> owner)
+      -> std::shared_ptr<ImportLease>;
+  /// Waits for admitted imports, then excludes new imports for preparation and capture.
+  /// Throws if an import stopped before storage settled. Call from the package writer.
+  void                      WithImportsSettled(const Mutation& prepare_and_capture);
 
   [[nodiscard]] static auto DefaultRoot() -> std::filesystem::path;
   /// A fresh local entry takes ownership of a verified private package already on the root volume.
@@ -140,6 +166,10 @@ class ProjectRecoveryStore {
   mutable std::mutex                 mutex_;
   uint64_t                           durable_offset_ = 0;
   QByteArray                         pending_;
+  std::mutex                         import_mutex_;
+  std::condition_variable            imports_finished_;
+  std::size_t                        imports_in_progress_ = 0;
+  bool                               import_incomplete_   = false;
 };
 
 }  // namespace alcedo

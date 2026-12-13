@@ -14,6 +14,7 @@
 
 #include "app/mask_thumbnail_service.hpp"
 #include "app/project_package_service.hpp"
+#include "app/project_semantic_recovery.hpp"
 #include "app/raw_import_look_settings.hpp"
 #include "image/image.hpp"
 #include "ui/alcedo_main/album_backend/path_utils.hpp"
@@ -37,6 +38,22 @@ void RetireProjectRecovery(ProjectService& project, bool discard = false) {
     recovery->Retire(discard);
   } catch (const std::exception& error) {
     qCWarning(alcedo::diag::appLog) << error.what();
+  }
+}
+
+/// Keep maintenance on the existing checked replacement path, after queued package saves.
+void RunPackageMaintenance(const std::shared_ptr<ProjectPackageWriter>& writer,
+                           ProjectPackageWriter::Prepare                operation) {
+  if (!writer) {
+    throw std::runtime_error("The project package writer is unavailable.");
+  }
+  const auto result =
+      writer->SaveAndWait(ProjectPackageWriter::Publication::kSkip, std::move(operation));
+  if (result.package_conflict) {
+    std::rethrow_exception(result.package_conflict);
+  }
+  if (!result.succeeded()) {
+    throw std::runtime_error(result.error.toStdString());
   }
 }
 
@@ -216,7 +233,8 @@ bool ProjectHandler::StartProjectLoad(
       // RAW imports take the look of the Import defaults settings (#918).
       result->import_ = std::make_unique<ImportServiceImpl>(
           result->project_->GetSleeveService(), result->project_->GetImagePoolService(),
-          result->pipeline_, std::make_shared<const RawImportLookSettings>());
+          result->pipeline_, std::make_shared<const RawImportLookSettings>(),
+          result->project_->GetRecoveryStore());
       result->export_ = std::make_shared<ExportService>(result->project_->GetSleeveService(),
                                                         result->project_->GetImagePoolService(),
                                                         result->pipeline_);
@@ -420,7 +438,7 @@ bool ProjectHandler::PurgeUninstalledSemanticModels() {
     // active row; the runtime child process (if still holding it in memory)
     // self-cleans on the next activation. Nothing queries the runtime with the
     // stale key between now and then.
-    if (semantic.PurgeModel(model.model_key_, &err)) {
+    if (PurgeSemanticModel(project_->GetRecoveryStore().get(), semantic, model.model_key_, &err)) {
       changed = true;
     }
   }
@@ -588,19 +606,26 @@ auto ProjectHandler::MakeMaintenanceJob(std::shared_ptr<ProjectMaintenancePackag
                                         std::vector<MaintenanceRemoval>            removals,
                                         std::filesystem::path backup_directory) const
     -> std::function<void()> {
-  return [project = project_, path = project_package_path_, mutex = package_mutex_,
+  return [project = project_, path = project_package_path_, writer = std::weak_ptr(package_writer_),
           operation = std::move(operation), removals = std::move(removals),
           journal_directory = editor_journal_directory(),
           backup_directory  = std::move(backup_directory)] {
-    std::lock_guard lock(*mutex);
-    operation->Apply(project, path, removals, journal_directory, backup_directory);
+    RunPackageMaintenance(writer.lock(), [&] {
+      operation->Apply(project, path, removals, journal_directory, backup_directory);
+    });
   };
 }
 
 auto ProjectHandler::MakeMaintenanceRestoreJob(
     std::shared_ptr<ProjectMaintenancePackage> operation) const -> std::function<void()> {
-  return [operation = std::move(operation), mutex = package_mutex_] {
-    std::lock_guard lock(*mutex);
+  return [operation = std::move(operation), writer = std::weak_ptr(package_writer_),
+          mutex = package_mutex_] {
+    if (const auto active = writer.lock()) {
+      RunPackageMaintenance(active, [&] { operation->Restore(); });
+      return;
+    }
+    // When no project is active, restoration still shares the package lock with retirement.
+    const std::lock_guard lock(*mutex);
     operation->Restore();
   };
 }

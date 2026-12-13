@@ -174,6 +174,8 @@ class ProjectModule final : public QObject, public IUiStatusSink {
   Q_INVOKABLE void   StartAcceleratorPreparation();
   Q_INVOKABLE void   AcknowledgeAcceleratorWarning();
   Q_INVOKABLE bool   LoadProject(const QString& metaFileUrlOrPath);
+  /// Open the checked maintenance result with a fresh recovery session.
+  bool               LoadVerifiedMaintenanceProject(const QString& path);
   /// Used by Maintenance after a package conflict and explicit discard confirmation.
   /// The current workspace stays open until the saved package loads. UI thread only.
   bool               ReloadAfterMaintenanceConflict();
@@ -265,6 +267,7 @@ class ProjectModule final : public QObject, public IUiStatusSink {
  private:
   [[nodiscard]] auto FinalProjectCloseBlockReason() const -> QString;
   void CompleteProjectClose(bool discard_recovery = false);
+  bool               LoadProject(const QString& path, ProjectRecoveryOpenRequest recovery);
   void SaveOnWriter(bool closing, SaveCompletion completion);
   void ReportSaveFailure(const QString& error);
   std::function<void(QString)> editor_checkpoint_completion_;

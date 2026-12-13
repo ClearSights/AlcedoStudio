@@ -7,12 +7,15 @@
 
 #include <QDir>
 #include <QElapsedTimer>
+#include <QImage>
 #include <QProcess>
 #include <QScopeGuard>
 #include <QTemporaryDir>
 #include <array>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -21,16 +24,21 @@
 #include <string>
 #include <vector>
 
+#include "app/import_service.hpp"
 #include "app/pipeline_history_applier.hpp"
+#include "app/pipeline_service.hpp"
 #include "app/project_editor_recovery.hpp"
 #include "app/project_library_mutations.hpp"
 #include "app/project_package_writer.hpp"
 #include "app/project_recovery_open.hpp"
+#include "app/project_semantic_recovery.hpp"
 #include "app/project_service.hpp"
 #include "app/sleeve_service.hpp"
 #include "edit/graph/grade_owned_mask_support.hpp"
 #include "edit/history/pipeline_document_checkpoint.hpp"
 #include "edit/mask/ai_mask_asset_references.hpp"
+#include "sleeve/sleeve_filter/filter_factory.hpp"
+#include "storage/query/filter_compiler.hpp"
 #include "storage/store/storage_session.hpp"
 #include "support/editor_mini_git_project_fixture.hpp"
 #include "support/test_temp_directory.hpp"
@@ -64,6 +72,291 @@ auto RecoveryFixture(const std::filesystem::path& root) -> std::shared_ptr<Proje
     throw std::runtime_error("Cannot persist the Library files for the recovery fixture");
   }
   return project;
+}
+
+TEST_F(ProjectRecoveryStoreTest, ImportInProgressDefersPackageCapture) {
+  using namespace std::chrono_literals;
+  QTemporaryDir directory(QDir::tempPath() + QStringLiteral("/ic-XXXXXX"));
+  ASSERT_TRUE(directory.isValid());
+  const auto fixture  = std::filesystem::path(directory.path().toStdWString());
+  const auto recovery = fixture / "recovery";
+  const auto package  = fixture / "project.alcd";
+  const auto editing  = fixture / "editing";
+  const auto saved    = fixture / "saved";
+  const auto photo    = fixture / "photo.png";
+  ASSERT_TRUE(std::filesystem::create_directory(editing));
+  ASSERT_TRUE(std::filesystem::create_directory(saved));
+  QImage pixels(16, 12, QImage::Format_RGB32);
+  pixels.fill(Qt::yellow);
+  ASSERT_TRUE(pixels.save(QString::fromStdWString(photo.wstring())));
+
+  const auto base   = RecoveryFixture(fixture);
+  const auto folder = base->GetSleeveService()->CreateFolder(L"/", L"Imported");
+  ASSERT_TRUE(folder.second.success_);
+  const auto folder_id = folder.first->element_id_;
+  {
+    ProjectPackageWriter writer(base, base->GetMetaPath(), package, std::make_shared<std::mutex>());
+    ASSERT_TRUE(writer.SaveAndWait(ProjectPackageWriter::Publication::kReplace).succeeded());
+  }
+  const auto before = ReadAll(package);
+  const auto opened =
+      OpenProjectWithRecovery(recovery, package, editing, QStringLiteral("editing"));
+  ASSERT_TRUE(opened.project) << opened.recovery_error.toStdString();
+  auto& project   = *opened.project;
+  auto  pipelines = std::make_shared<PipelineMgmtService>(project.GetStorage(),
+                                                          AcceleratorBackendPreference::Vulkan);
+  ImportServiceImpl importer(project.GetSleeveService(), project.GetImagePoolService(), pipelines,
+                             std::make_shared<ProductDefaultRawImportLookSource>(),
+                             project.GetRecoveryStore());
+  auto              job = std::make_shared<ImportJob>();
+  std::promise<ImportResult> finished;
+  auto                       produced = finished.get_future();
+  job->on_finished_ = [&finished](const ImportResult& result) { finished.set_value(result); };
+  importer.ImportToFolder({photo}, L"/Imported", {}, job);
+  ASSERT_EQ(produced.wait_for(15s), std::future_status::ready);
+  ASSERT_EQ(produced.get().imported_, 1u);
+  const auto log = job->import_log_->Snapshot();
+  ASSERT_EQ(log.created_.size(), 1u);
+  const auto& entry = log.created_.front();
+  ASSERT_TRUE(project.GetStorage()->OpenSession().CommitGraph().LoadGraph(entry.element_id_));
+  ASSERT_FALSE(project.GetStorage()->GetImageStore().GetImageById(entry.image_id_));
+
+  std::promise<void>              prepared;
+  auto                            started = prepared.get_future();
+  std::promise<ProjectSaveResult> completion;
+  auto                            result = completion.get_future();
+  ProjectPackageWriter            writer(opened.project, project.GetMetaPath(), package,
+                                         std::make_shared<std::mutex>());
+  ASSERT_TRUE(log.finish_storage);
+  const auto release_on_failure = qScopeGuard([&] { log.finish_storage(false); });
+  writer.RequestSave(
+      ProjectPackageWriter::Publication::kReplace, [&] { prepared.set_value(); },
+      [&](ProjectSaveResult value) { completion.set_value(std::move(value)); });
+  EXPECT_EQ(started.wait_for(250ms), std::future_status::timeout);
+  EXPECT_EQ(ReadAll(package), before);
+  importer.SyncImports(log, L"/Imported");
+  ASSERT_EQ(result.wait_for(15s), std::future_status::ready);
+  const auto published = result.get();
+  ASSERT_TRUE(published.succeeded()) << published.error.toStdString();
+  ASSERT_EQ(started.wait_for(0ms), std::future_status::ready);
+
+  const auto packaged = OpenProjectWithRecovery(recovery, package, saved, QStringLiteral("saved"),
+                                                {ProjectRecoveryOpenMode::kOpenSaved});
+  ASSERT_TRUE(packaged.project);
+  const auto stored = packaged.project->GetStorage();
+  EXPECT_TRUE(stored->GetImageStore().GetImageById(entry.image_id_));
+  EXPECT_TRUE(stored->OpenSession().CommitGraph().LoadGraph(entry.element_id_));
+  EXPECT_EQ(packaged.project->GetSleeveService()->Read<std::vector<sl_element_id_t>>(
+                [folder_id](FileSystem& fs) { return fs.ListFileIds(folder_id); }),
+            std::vector<sl_element_id_t>{entry.element_id_});
+}
+
+TEST_F(ProjectRecoveryStoreTest, RecoveredMountKeepsAssignedPhotoIds) {
+  QTemporaryDir directory(QDir::tempPath() + QStringLiteral("/rc-XXXXXX"));
+  ASSERT_TRUE(directory.isValid());
+  const auto           fixture = std::filesystem::path(directory.path().toStdWString());
+  const auto           root    = fixture / "recovery";
+  const auto           package = fixture / "project.alcd";
+  auto                 live    = RecoveryFixture(fixture);
+  ProjectPackageWriter writer(live, live->GetMetaPath(), package, std::make_shared<std::mutex>());
+  ASSERT_TRUE(writer.SaveAndWait(ProjectPackageWriter::Publication::kReplace).succeeded());
+  const auto editing  = fixture / "editing";
+  const auto reopened = fixture / "reopened";
+  const auto source   = fixture / "source";
+  const auto photo    = source / "nested" / "photo.png";
+  std::filesystem::create_directories(editing);
+  std::filesystem::create_directory(reopened);
+  std::filesystem::create_directories(photo.parent_path());
+  QImage pixels(16, 12, QImage::Format_RGB32);
+  pixels.fill(Qt::yellow);
+  ASSERT_TRUE(pixels.save(QString::fromStdWString(photo.wstring())));
+
+  const auto broken = photo.parent_path() / "broken.png";
+  {
+    std::ofstream(broken, std::ios::binary) << "Invalid PNG";
+  }
+
+  mount_id_t                      mount     = 0;
+  sl_element_id_t                 folder_id = 0;
+  sl_element_id_t                 file_id   = 0;
+  image_id_t                      image_id  = 0;
+  root_id_t                       stored_root;
+  std::optional<SourceFileRecord> stored_source;
+  std::optional<std::time_t>      stored_scan_time;
+  std::string                     stored_metadata;
+  {
+    const auto opened = OpenProjectWithRecovery(root, package, editing, QStringLiteral("editing"));
+    ASSERT_TRUE(opened.project);
+    auto& project  = *opened.project;
+    auto  pipeline = std::make_shared<PipelineMgmtService>(project.GetStorage(),
+                                                           AcceleratorBackendPreference::Vulkan);
+    ImportServiceImpl importer(project.GetSleeveService(), project.GetImagePoolService(), pipeline,
+                               std::make_shared<ProductDefaultRawImportLookSource>(),
+                               project.GetRecoveryStore());
+    auto              mounts = project.GetMountService();
+    mount                    = mounts->CreateMount(source);
+    // A process can end after the importer completes and before the scan resumes. Verify the
+    // source lookup at that boundary, while the scan has yet to write its completion time.
+    class VerifyImportedSource final : public MountFileImporter {
+     public:
+      VerifyImportedSource(MountFileImporter& importer, Storage& storage)
+          : importer_(importer), storage_(storage) {}
+
+      auto ImportMountedFiles(std::span<const MountFileImportRequest> requests)
+          -> std::vector<MountFileImportOutcome> override {
+        auto outcomes = importer_.ImportMountedFiles(requests);
+        for (const auto& outcome : outcomes) {
+          if (outcome.element_id) {
+            EXPECT_TRUE(storage_.GetMountStore().ReadSourceFile(*outcome.element_id));
+          }
+        }
+        return outcomes;
+      }
+
+     private:
+      MountFileImporter& importer_;
+      Storage&           storage_;
+    } verify_source(importer, *project.GetStorage());
+    const auto scan = mounts->ScanMount({.mount_id = mount, .importer = &verify_source});
+    ASSERT_EQ(scan.status, MountScanStatus::kComplete) << scan.error;
+    ASSERT_EQ(scan.imported_count, 1u);
+    EXPECT_EQ(scan.import_failed_count, 1u);
+    const auto summaries = mounts->ListMounts();
+    ASSERT_EQ(summaries.size(), 1u);
+    ASSERT_EQ(summaries.front().present_element_ids.size(), 1u);
+    file_id          = summaries.front().present_element_ids.front();
+    stored_scan_time = summaries.front().record.last_scan_at;
+    ASSERT_TRUE(stored_scan_time);
+    stored_source = project.GetStorage()->GetMountStore().ReadSourceFile(file_id);
+    ASSERT_TRUE(stored_source);
+    const auto folders = project.GetSleeveService()->ReadMountFolders(
+        summaries.front().record.root_folder_id, mount);
+    ASSERT_EQ(folders.size(), 1u);
+    folder_id          = folders.front().folder_id;
+    auto       storage = project.GetStorage();
+    const auto file =
+        std::dynamic_pointer_cast<SleeveFile>(storage->GetElementStore().GetElementById(file_id));
+    ASSERT_TRUE(file);
+    image_id         = file->image_id_;
+    const auto image = storage->GetImageStore().GetImageById(image_id);
+    ASSERT_TRUE(image);
+    const auto metadata = ImageMapper::ToParams(image);
+    ASSERT_TRUE(metadata.metadata);
+    stored_metadata  = *metadata.metadata;
+    const auto label = storage->OpenSession().CommitGraph().GetMaterializedHistoryLabel(file_id);
+    ASSERT_TRUE(label);
+    stored_root = label->root_id;
+  }
+
+  std::filesystem::rename(source, fixture / "offline");
+  const auto restored =
+      OpenProjectWithRecovery(root, package, reopened, QStringLiteral("reopened"));
+  ASSERT_TRUE(restored.project);
+  const auto summaries = restored.project->GetMountService()->ListMounts();
+  ASSERT_EQ(summaries.size(), 1u);
+  EXPECT_EQ(summaries.front().record.id, mount);
+  EXPECT_EQ(summaries.front().record.last_scan_at, stored_scan_time);
+  EXPECT_EQ(restored.project->GetStorage()->GetMountStore().ReadSourceFile(file_id), stored_source);
+  EXPECT_EQ(summaries.front().present_element_ids, std::vector<sl_element_id_t>{file_id});
+  auto       sleeve  = restored.project->GetSleeveService();
+  const auto folders = sleeve->ReadMountFolders(summaries.front().record.root_folder_id, mount);
+  ASSERT_EQ(folders.size(), 1u);
+  EXPECT_EQ(folders.front().folder_id, folder_id);
+  EXPECT_EQ(sleeve->Read<std::vector<sl_element_id_t>>(
+                [folder_id](FileSystem& fs) { return fs.ListFileIds(folder_id); }),
+            std::vector<sl_element_id_t>{file_id});
+  auto       storage = restored.project->GetStorage();
+  const auto image   = storage->GetImageStore().GetImageById(image_id);
+  ASSERT_TRUE(image);
+  EXPECT_EQ(image->image_path_, photo);
+  const auto metadata = ImageMapper::ToParams(image);
+  ASSERT_TRUE(metadata.metadata);
+  EXPECT_EQ(*metadata.metadata, stored_metadata);
+  const auto label = storage->OpenSession().CommitGraph().GetMaterializedHistoryLabel(file_id);
+  ASSERT_TRUE(label);
+  EXPECT_EQ(label->root_id, stored_root);
+}
+
+TEST_F(ProjectRecoveryStoreTest, RecoveredSemanticResultsMatchCommittedRows) {
+  QTemporaryDir directory(QDir::tempPath() + QStringLiteral("/rc-XXXXXX"));
+  ASSERT_TRUE(directory.isValid());
+  const auto           fixture = std::filesystem::path(directory.path().toStdWString());
+  const auto           root    = fixture / "recovery";
+  const auto           package = fixture / "project.alcd";
+  auto                 live    = RecoveryFixture(fixture);
+  ProjectPackageWriter writer(live, live->GetMetaPath(), package, std::make_shared<std::mutex>());
+  ASSERT_TRUE(writer.SaveAndWait(ProjectPackageWriter::Publication::kReplace).succeeded());
+  const auto editing  = fixture / "editing";
+  const auto reopened = fixture / "reopened";
+  std::filesystem::create_directories(editing);
+  std::filesystem::create_directory(reopened);
+
+  const std::string  key     = "recovery-local-test";
+  const std::string  prompts = "test-prompts";
+  std::vector<float> landscape(kSemanticEmbeddingDim);
+  std::vector<float> portrait(kSemanticEmbeddingDim);
+  landscape[0] = 1.0F;
+  portrait[1]  = 1.0F;
+  std::string                           error;
+  std::vector<SemanticImageLabelRecord> assigned;
+  {
+    const auto opened = OpenProjectWithRecovery(root, package, editing, QStringLiteral("editing"));
+    ASSERT_TRUE(opened.project);
+    auto  storage  = opened.project->GetStorage();
+    auto* recorder = opened.project->GetRecoveryStore().get();
+    ASSERT_TRUE(CommitSemanticModel(recorder, storage->GetSemanticModelRegistry(),
+                                    {.model_key_          = key,
+                                     .model_id_           = "test",
+                                     .revision_           = "1",
+                                     .prompt_config_hash_ = prompts,
+                                     .active_             = false},
+                                    &error))
+        << error;
+    ASSERT_TRUE(ActivateSemanticModel(recorder, storage->GetSemanticModelRegistry(), key, &error))
+        << error;
+    const std::array<SemanticLabelPrototypeRecord, 2> prototypes{
+        SemanticLabelPrototypeRecord{key, "landscape", prompts, landscape},
+        SemanticLabelPrototypeRecord{key, "portrait", prompts, portrait}};
+    ASSERT_TRUE(
+        CommitSemanticPrototypes(recorder, storage->GetSemanticLabelStore(), prototypes, &error))
+        << error;
+    const std::array<SemanticImageEmbeddingRecord, 1> embeddings{
+        SemanticImageEmbeddingRecord{1, 1, key, landscape}};
+    ASSERT_TRUE(CommitSemanticEmbeddings(recorder, storage->GetSemanticEmbeddingStore(), embeddings,
+                                         {.prompt_config_hash_ = prompts}, &assigned, &error))
+        << error;
+    const auto journal          = recorder->journal_path();
+    const auto before_rejection = std::filesystem::file_size(journal);
+    const std::array<SemanticImageEmbeddingRecord, 1> invalid{
+        SemanticImageEmbeddingRecord{2, 2, key, {0.25f}}};
+    EXPECT_FALSE(CommitSemanticEmbeddings(recorder, storage->GetSemanticEmbeddingStore(), invalid,
+                                          {.prompt_config_hash_ = prompts}, nullptr, &error));
+    EXPECT_EQ(std::filesystem::file_size(journal), before_rejection);
+    ASSERT_EQ(assigned.size(), 1u);
+    ASSERT_EQ(assigned.front().label_, "landscape");
+  }
+
+  const auto restored =
+      OpenProjectWithRecovery(root, package, reopened, QStringLiteral("reopened"));
+  ASSERT_TRUE(restored.project);
+  const auto storage = restored.project->GetStorage();
+  EXPECT_EQ(storage->GetSemanticLabelStore().CountLabelPrototypes(key, prompts), 2u);
+  EXPECT_EQ(storage->GetSemanticEmbeddingStore().CountImageEmbeddingsForFile(1, key), 1u);
+  EXPECT_EQ(storage->GetSemanticEmbeddingStore().CountImageEmbeddingsForFile(2, key), 0u);
+  const auto label = storage->GetSemanticLabelStore().GetImageLabelForFile(1, key, &error);
+  ASSERT_TRUE(label) << error;
+  EXPECT_EQ(label->label_, assigned.front().label_);
+  EXPECT_EQ(label->second_label_, assigned.front().second_label_);
+  EXPECT_DOUBLE_EQ(label->score_, assigned.front().score_);
+  EXPECT_EQ(label->top_scores_json_, assigned.front().top_scores_json_);
+  const auto active_key = storage->GetSemanticModelRegistry().ActiveModelKey();
+  ASSERT_EQ(active_key, key);
+  const auto where = CompileFilterPredicate(
+      sleeve_filter::BuildSemanticLabelBucketFilter(active_key, "landscape"));
+  ASSERT_TRUE(where);
+  const auto matches = storage->GetElementStore().ListFilesInFolderPage(0, 0, 0, where);
+  ASSERT_EQ(matches.size(), 1u);
+  EXPECT_EQ(matches.front().file_id_, 1u);
 }
 
 void TerminateRecoveryProcess(const std::filesystem::path& root,

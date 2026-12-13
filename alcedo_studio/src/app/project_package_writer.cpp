@@ -84,13 +84,22 @@ auto ProjectPackageWriter::Save(const Request& request) -> ProjectSaveResult {
   auto            step = ProjectSaveStep::kPrepare;
   std::lock_guard lock(*publication_mutex_);
   try {
-    if (request.prepare) {
-      request.prepare();
-    }
+    const auto& recovery             = project_->GetRecoveryStore();
+    const auto  prepare_live_project = [&] {
+      if (request.prepare) {
+        request.prepare();
+      }
+    };
     if (request.publication == Publication::kSkip || meta_path_.empty()) {
+      if (recovery && request.prepare) {
+        recovery->WithImportsSettled(prepare_live_project);
+      } else {
+        prepare_live_project();
+      }
       return {};
     }
     if (package_path_.empty()) {
+      prepare_live_project();
       step = ProjectSaveStep::kMetadata;
       project_->SaveProject(meta_path_);
       return {};
@@ -109,17 +118,26 @@ auto ProjectPackageWriter::Save(const Request& request) -> ProjectSaveResult {
     const auto staged   = ui::album_util::QStringToFsPath(staging.path());
     const auto snapshot = staged / "project.db";
     const auto metadata = staged / "project.json";
-    const auto& recovery = project_->GetRecoveryStore();
     const auto capture = [&] {
       if (!packages->CreateLiveDbSnapshot(project_, snapshot, &error)) {
         throw std::runtime_error(error.toStdString());
       }
     };
     uint64_t offset = 0;
+    const auto prepare_and_capture = [&] {
+      step = ProjectSaveStep::kPrepare;
+      prepare_live_project();
+      step = ProjectSaveStep::kCapture;
+      if (recovery) {
+        offset = recovery->Capture(capture);
+      } else {
+        capture();
+      }
+    };
     if (recovery) {
-      offset = recovery->Capture(capture);
+      recovery->WithImportsSettled(prepare_and_capture);
     } else {
-      capture();
+      prepare_and_capture();
     }
 
     step = ProjectSaveStep::kMetadata;

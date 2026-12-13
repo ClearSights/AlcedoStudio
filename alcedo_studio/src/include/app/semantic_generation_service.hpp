@@ -17,6 +17,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "app/project_recovery_store.hpp"
 #include "app/ai_sidecar_runtime_service.hpp"
 #include "app/semantic_input_image_service.hpp"
 #include "sidecar_client/dto/semantic_embedding.hpp"
@@ -84,6 +85,7 @@ struct SemanticGenerationPersistenceOptions {
   double                     confidence_score_threshold  = kDefaultSemanticLabelConfidenceThreshold;
   double                     confidence_margin_threshold = kDefaultSemanticLabelMarginThreshold;
   size_t                     top_score_count             = kDefaultSemanticLabelTopScoreCount;
+  std::shared_ptr<ProjectRecoveryStore> recovery;
 };
 
 struct SemanticGenerationOptions {

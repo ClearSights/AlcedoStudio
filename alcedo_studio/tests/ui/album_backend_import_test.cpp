@@ -15,9 +15,11 @@
 #include <QUrl>
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 #include "type/supported_file_type.hpp"
 #include "ui/album_backend_test_fixture.hpp"
@@ -579,6 +581,16 @@ void WaitForScanFinished(FolderImportScanModel& scan, int timeoutMs = 30000) {
   }
 }
 
+/// The checked-in CI pair supplies distinct RAW contents for folder import tests.
+auto FolderImportRawFixtures(std::size_t count) -> std::vector<std::filesystem::path> {
+  const auto                         root = std::filesystem::path(TEST_IMG_PATH) / "ci_rawfiles";
+  std::vector<std::filesystem::path> files{
+      root / "tag @ryanbreitkreutz - free raws from @signatureeditsco - DSC06683.dng",
+      root / "tag @ryanbreitkreutz - free raws from @signatureeditsco - DSC06780.dng"};
+  files.resize(std::min(count, files.size()));
+  return files;
+}
+
 TEST_F(ImportTests, FolderScanListsNestedFilesAndFolderImportTakesOnlySelectedTypes) {
   ApplicationModuleHost backend;
   ASSERT_TRUE(CreateTestProject(backend));
@@ -589,7 +601,7 @@ TEST_F(ImportTests, FolderScanListsNestedFilesAndFolderImportTakesOnlySelectedTy
   WriteTextFiles(source / "b" / "c", "c_", 60);
   constexpr int kTextFiles = 120;
   int           raw_files  = 0;
-  for (const auto& raw : CollectRawTestImages("airplane", 2)) {
+  for (const auto& raw : FolderImportRawFixtures(2)) {
     std::filesystem::copy_file(raw, source / "b" / raw.filename());
     ++raw_files;
   }
@@ -687,7 +699,7 @@ TEST_F(ImportTests, FolderImportWithoutTheDialogImportsAfterTheScan) {
   WriteTextFiles(source / "a", "a_", 2);
   WriteTextFiles(source / "b" / "c", "c_", 2);
   int raw_files = 0;
-  for (const auto& raw : CollectRawTestImages("airplane", 2)) {
+  for (const auto& raw : FolderImportRawFixtures(2)) {
     std::filesystem::copy_file(raw, source / "b" / raw.filename());
     ++raw_files;
   }
@@ -748,7 +760,7 @@ TEST_F(ImportTests, FolderImportWithoutTheDialogEndsWhenAnotherScanStarts) {
 auto WriteRawFolder(const std::filesystem::path& dir, size_t count) -> int {
   std::filesystem::create_directories(dir);
   int copied = 0;
-  for (const auto& raw : CollectRawTestImages("airplane", count)) {
+  for (const auto& raw : FolderImportRawFixtures(count)) {
     std::filesystem::copy_file(raw, dir / raw.filename());
     ++copied;
   }

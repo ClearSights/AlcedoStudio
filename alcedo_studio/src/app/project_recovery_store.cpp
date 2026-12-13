@@ -170,6 +170,8 @@ auto EncodeRecord(const ProjectRecoveryRecord& record) -> QByteArray {
     case ProjectRecoveryOperation::kLibrary:
     case ProjectRecoveryOperation::kEditorCheckpoint:
     case ProjectRecoveryOperation::kMaskAsset:
+    case ProjectRecoveryOperation::kCatalogue:
+    case ProjectRecoveryOperation::kSemantic:
       break;
     default:
       throw std::invalid_argument("Unknown project recovery operation");
@@ -223,6 +225,8 @@ auto ReadJournal(const std::filesystem::path& path, uint64_t offset,
       case ProjectRecoveryOperation::kLibrary:
       case ProjectRecoveryOperation::kEditorCheckpoint:
       case ProjectRecoveryOperation::kMaskAsset:
+      case ProjectRecoveryOperation::kCatalogue:
+      case ProjectRecoveryOperation::kSemantic:
         break;
       default:
         throw std::runtime_error("Unknown project recovery operation");
@@ -400,6 +404,43 @@ auto ProjectRecoveryStore::journal_path() const -> std::filesystem::path {
 
 auto ProjectRecoveryStore::editor_journal_directory() const -> std::filesystem::path {
   return entry_.directory / "editor-journal";
+}
+
+ProjectRecoveryStore::ImportLease::ImportLease(std::shared_ptr<ProjectRecoveryStore> owner)
+    : owner_(std::move(owner)) {
+  std::lock_guard lock(owner_->import_mutex_);
+  ++owner_->imports_in_progress_;
+}
+
+ProjectRecoveryStore::ImportLease::~ImportLease() { Finish(false); }
+
+void ProjectRecoveryStore::ImportLease::Finish(bool storage_settled) {
+  {
+    std::lock_guard lock(owner_->import_mutex_);
+    if (finished_) {
+      return;
+    }
+    finished_ = true;
+    owner_->import_incomplete_ |= !storage_settled;
+    --owner_->imports_in_progress_;
+  }
+  owner_->imports_finished_.notify_all();
+}
+
+auto ProjectRecoveryStore::BeginImport(std::shared_ptr<ProjectRecoveryStore> owner)
+    -> std::shared_ptr<ImportLease> {
+  return std::shared_ptr<ImportLease>(new ImportLease(std::move(owner)));
+}
+
+void ProjectRecoveryStore::WithImportsSettled(const Mutation& prepare_and_capture) {
+  std::unique_lock lock(import_mutex_);
+  imports_finished_.wait(lock, [this] { return imports_in_progress_ == 0; });
+  if (import_incomplete_) {
+    throw std::runtime_error(
+        "An import did not finish writing to storage. Reopen the project to recover its saved "
+        "changes.");
+  }
+  prepare_and_capture();
 }
 
 void ProjectRecoveryStore::RequireReady() const {

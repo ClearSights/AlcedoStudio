@@ -9,16 +9,18 @@
 #include <string>
 #include <vector>
 
+#include "type/source_file_record.hpp"
 #include "type/type.hpp"
 
 namespace alcedo {
 
 /// One new file of a mount scan: the file, the mounted folder that becomes its home link, and
-/// the mount.
+/// the mount. The measured source has no element id until the importer assigns one.
 struct MountFileImportRequest {
   image_path_t    path;
   sl_element_id_t home_folder_id = 0;
   mount_id_t      mount_id       = 0;
+  SourceFileRecord source;
 };
 
 /// The result of one MountFileImportRequest, in the order of the requests.
@@ -44,7 +46,7 @@ class MountFileImporter {
    * @brief Import each file of @p requests, and return when each one is stored or failed.
    *
    * An imported file is an element of the library with the mount id of its request, a link to
-   * its home folder, an Image row, and a history root, all synced to storage before the call
+   * its home folder, an Image row, a history root, and a source record, all synced before the call
    * returns. A file that is not imported leaves no element and no Image row.
    *
    * Thread safety: call from a worker thread; the call blocks until the import ends.

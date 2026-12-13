@@ -1,7 +1,7 @@
 # Background project save scheduling
 
 - Draft dated 2026-12-11.
-- Implementation status as of 2026-12-12. BS1 through BS4 are complete.
+- Implementation status as of 2026-12-12. BS1 through BS5 are complete.
 - Source audit at upstream `main` revision `e75eb6b56a73ddfdde6ba36cf420a8131eae90ee`.
 - Parent [development roadmap](../../README.md).
 
@@ -150,7 +150,7 @@ build registration, and documentation.
 | BS2 | Exact recovery base and durable replay infrastructure | App, loader, package backend | BS1 | 1,600–1,950 | Complete |
 | BS3 | Replayable Library operations and responsive rating input | Library, image pool, image and folder stores | BS2 | 1,300–1,800 | Complete |
 | BS4 | Replayable editor checkpoints and assets | Editor, pipeline history, mask storage | BS2 | 750–1,200 | Complete |
-| BS5 | Replayable import, mount, and semantic work | Import, mounts, semantic results | BS2–BS4 | 1,300–1,850 | Planned |
+| BS5 | Replayable import, mount, and semantic work | Import, mounts, semantic results | BS2–BS4 | 1,300–1,850 | Complete |
 | BS6 | Timed publication and paced verification | Writer, project status, rating and lifecycle tests | BS1–BS5 | 1,200–1,750 | Planned |
 
 BS1–BS5 preserve each route's immediate publication or checkpoint behavior while the
@@ -515,6 +515,76 @@ owners. Keep scans and imports on their current executors.
 Exercise a failing producer and verify that replay does not claim its incomplete work.
 Use the BS5 targets below.
 
+#### BS5 completion record (2026-12-12)
+
+Implemented from BS4 revision `832b00faa`. The import submission worker starts a
+project recovery lease before it creates placeholders or editor roots. The import log
+carries that lease to the existing finalizer. Package preparation and capture wait for
+admitted imports and exclude new ones until the snapshot is ready. Import admission
+resumes before package streaming begins. A rejected source leaves no successful
+photo entry in the replay journal. A journal flush error keeps its pending record for
+Retry. A storage failure that leaves an import incomplete prevents package capture.
+
+The import record keeps the IDs for the photo, its Library element, the initial editor
+root, and the album links. Mounted imports include measured source information in the
+same record, so a reopened scan can identify a photo even if the original scan stopped
+as soon as the import finished. Mount changes record assigned directory IDs, source
+state, and scan completion. Semantic replay restores the committed model, prototypes,
+embeddings, and assigned labels without running inference again.
+
+Maintenance queues its package work behind earlier saves. It verifies the backup
+and checks the replacement against the opened package. It opens the verified result
+and retires the superseded recovery entry after checking the result. Restore retains
+the checked backup path when project activation fails.
+
+```text
+Import worker → create placeholders and editor roots → import finalizer commits photo,
+  links, and source records → append replay record → release waiting package capture
+
+Mount scan → stored photo IDs and source changes → replay records → same IDs on reopen
+Semantic worker → commit embeddings and assigned labels → replay records → same rows on reopen
+
+Earlier package save → maintenance backup and checked replacement → verified reopen
+  → retire superseded recovery entry
+
+Producer fails storage validation → omit rejected records → replay only committed results
+```
+
+| Verification | Test |
+| --- | --- |
+| A save waits after editor roots are written, then publishes the bound image, root, and album link. | `ImportInProgressDefersPackageCapture` |
+| A mounted photo has its source record before the scan resumes. Its IDs and metadata survive reopening with the source offline. The rejected photo stays out. | `RecoveredMountKeepsAssignedPhotoIds` |
+| Reopen restores the committed label scores and active model. A rejected embedding leaves the journal and the recovered rows untouched. | `RecoveredSemanticResultsMatchCommittedRows` |
+| Maintenance creates its backup after a previously queued save finishes. | `MaintenanceWaitsForAnEarlierPackageSave` |
+| Reopening verified maintenance output starts recovery from the cleaned package. | `VerifiedActivationStartsARecoveryEntryAtTheCleanedPackage` |
+
+```powershell
+$coreTargets = @('ProjectRecoveryStoreTest', 'ProjectPackageWriterTest', 'MountServiceTest', 'ImportServiceTest', 'SemanticGenerationServiceTest')
+$projectTargets = @('AlbumBackendImportTest', 'MountScanCoordinatorTest', 'FolderControllerMountTest', 'ProjectMaintenanceControllerTest', 'ProjectMaintenanceApplyTest')
+cmd /c scripts\msvc_env.cmd --build --preset win_release --parallel 4 --target $coreTargets $projectTargets
+$coreTests = '^(ProjectRecoveryStoreTest|ProjectPackageWriterTest|MountServiceTest|ImportServiceTest|SemanticGenerationServiceTest)\.'
+$projectTests = '^(AlbumBackendImportTest|MountScanCoordinatorTest|FolderControllerMountTest|ProjectMaintenanceControllerTest|ProjectMaintenanceApplyTest)\.'
+ctest --test-dir build/release -N -R $coreTests
+ctest --test-dir build/release -N -R $projectTests
+ctest --test-dir build/release --output-on-failure --timeout 250 --parallel 1 -R $coreTests
+ctest --test-dir build/release --output-on-failure --timeout 250 --parallel 1 -R $projectTests
+$importTests = 'ImportFilesFailedRecordTest.*:ImportServiceTests.ImportEmptyTest:ImportServiceTests.ImportWithNonExistentFiles:ImportServiceTests.ImportIntoAMountedFolderIsRefusedBeforeAnySourceRead'
+& 'build/release/alcedo_studio/tests/app/ImportServiceTest_runtime/ImportServiceTest.exe' "--gtest_filter=$importTests"
+```
+
+The Windows Release build succeeded. The recovery, writer, mount service, and semantic
+suites passed 62 cases. The existing 10,000-file mount timing case was disabled. The
+direct import service selection passed all four cases. The offscreen project suites
+passed 105 of 116 cases. Eleven import cases skipped because optional image fixtures
+were unavailable. Several folder import cases use the checked-in RAW pair. The
+maintenance queue, checked replacement, and backup restoration tests
+passed. The storage boundary and thread checks passed. Interactive UI verification was
+skipped by request. The paced catalog benchmark belongs to BS6.
+
+The phase changed 46 source, build, and test files with 1,623 insertions and 138 deletions.
+Import, mount, and semantic recovery have separate modules. The edits to larger existing
+controllers wire these owners into their current worker and project lifecycle paths.
+
 ### BS6 — Timing defaults and status
 
 **Work and result.** Add the timed request path to the proposed writer. Use the existing
@@ -556,7 +626,7 @@ Use the installed vcpkg runtime path for the selected build. Keep evidence in
 | BS2 | Proposed `ProjectRecoveryStoreTest`. Existing `ProjectPackageBackendTest` and `ProjectLaunchCoordinatorTest`. |
 | BS3 | `AlbumBackendRatingTest`, `AlbumBackendLibraryMarksTest`, `AlbumBackendImageDetailsTest`, `AlbumBackendImageDeleteTest`, `AlbumBackendFolderTest`, and `AutomationHeadlessSessionTest`. |
 | BS4 | `EditorSaveCheckpointServiceTest`, `EditorMiniGitMaterializerTest`, `ProjectRecoveryStoreTest`, `EditorSessionCheckpointStoreTest`, `EditorSessionHistoryPortTest`, `CommitGraphTest`, `ProjectPackageWriterTest`, `PipelineMapperTest`, `MaskAssetStoreTest`, `ApplicationCloseCoordinatorTest`, and `AlbumBackendProjectTest`. |
-| BS5 | `AlbumBackendImportTest`, `MountScanCoordinatorTest`, `FolderControllerMountTest`, `ProjectMaintenanceControllerTest`, and `ProjectMaintenanceApplyTest`. |
+| BS5 | `ProjectRecoveryStoreTest`, `ProjectPackageWriterTest`, `ImportServiceTest`, `MountServiceTest`, `SemanticGenerationServiceTest`, `AlbumBackendImportTest`, `MountScanCoordinatorTest`, `FolderControllerMountTest`, `ProjectMaintenanceControllerTest`, and `ProjectMaintenanceApplyTest`. |
 | BS6 | `ProjectPackageWriterTest`, `AlbumBackendRatingTest`, `ProjectModuleTest`, `ApplicationCloseCoordinatorTest`, and `AutomationHeadlessSessionTest`. |
 
 Run automation session tests headlessly with Vulkan where available. Record unavailable

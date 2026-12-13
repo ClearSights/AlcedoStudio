@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "app/pipeline_service.hpp"
+#include "app/project_catalogue_recovery.hpp"
 #include "decoders/processor/raw_color_context.hpp"
 #include "edit/graph/pipeline_document.hpp"
 #include "image/image.hpp"
@@ -339,10 +340,7 @@ auto ImportServiceImpl::ImportMountedFiles(std::span<const MountFileImportReques
       ImportOptions{}, job);
   finished_future.wait();
 
-  const auto snapshot = job->import_log_->Snapshot();
-  SyncImports(snapshot, L"");
-
-  // SyncImports removed the element of each failed file; each other placeholder is stored.
+  auto snapshot = job->import_log_->Snapshot();
   std::unordered_map<image_path_t::string_type, std::string> failed;
   for (const auto& entry : snapshot.metadata_failed_) {
     failed.emplace(entry.source_path_.native(), entry.error_message_.empty()
@@ -351,20 +349,30 @@ auto ImportServiceImpl::ImportMountedFiles(std::span<const MountFileImportReques
   }
   std::unordered_map<image_path_t::string_type, sl_element_id_t> stored;
   for (const auto& entry : snapshot.created_) {
-    if (!failed.contains(entry.source_path_.native())) {
+    if (entry.metadata_ok_) {
       stored.emplace(entry.source_path_.native(), entry.element_id_);
     }
   }
+  std::vector<SourceFileRecord> source_records;
+  source_records.reserve(stored.size());
   for (std::size_t index = 0; index < requests.size(); ++index) {
     const auto& key = requests[index].path.native();
     if (const auto it = stored.find(key); it != stored.end()) {
       outcomes[index].element_id = it->second;
+      auto source                = requests[index].source;
+      source.element_id          = it->second;
+      source_records.push_back(std::move(source));
     } else if (const auto failure = failed.find(key); failure != failed.end()) {
       outcomes[index].error = failure->second;
     } else {
       outcomes[index].error = "the file is not a regular file, or its element was not created";
     }
   }
+  if (!source_records.empty()) {
+    snapshot.source_records =
+        std::make_shared<const std::vector<SourceFileRecord>>(std::move(source_records));
+  }
+  SyncImports(snapshot, L"");
   return outcomes;
 }
 
@@ -397,6 +405,12 @@ void ImportServiceImpl::StartImport(const std::vector<image_path_t>& paths, File
                              progress_ptr, options = std::move(options),
                              sources         = std::move(sources),
                              raw_import_look = std::move(raw_import_look)]() {
+    if (recovery_) {
+      import_log->SetStorageCompletion(
+          [lease = ProjectRecoveryStore::BeginImport(recovery_)](bool storage_settled) {
+            lease->Finish(storage_settled);
+          });
+    }
     CreatePlaceholdersAndSubmit(paths, placement, job, import_log, progress_ptr, options, sources,
                                 raw_import_look);
   });
@@ -632,6 +646,32 @@ void ImportServiceImpl::CreatePlaceholdersAndSubmit(
 void ImportServiceImpl::SyncImports(const ImportLogSnapshot& log_snapshot,
                                     const image_path_t&      dest) {
   (void)dest;
+  const auto finish = [&](bool storage_settled) {
+    if (log_snapshot.finish_storage) {
+      log_snapshot.finish_storage(storage_settled);
+    }
+  };
+  if (recovery_) {
+    try {
+      recovery_->CommitGenerated([&] {
+        StoreImports(log_snapshot);
+        return EncodeImportedFiles(*fs_service_->GetStorage(), log_snapshot);
+      });
+    } catch (const ProjectRecoveryWriteFailed&) {
+      // Storage is complete. The project journal already prevents capture until Retry.
+      finish(true);
+      throw;
+    } catch (...) {
+      finish(false);
+      throw;
+    }
+  } else {
+    StoreImports(log_snapshot);
+  }
+  finish(true);
+}
+
+void ImportServiceImpl::StoreImports(const ImportLogSnapshot& log_snapshot) {
   if (!image_pool_service_) {
     return;
   }

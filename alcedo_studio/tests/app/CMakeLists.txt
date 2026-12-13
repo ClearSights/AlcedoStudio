@@ -1021,7 +1021,7 @@ target_compile_definitions(ProjectRecoveryStoreTest PRIVATE
 add_dependencies(ProjectRecoveryStoreTest ProjectRecoveryProcessFixture)
 target_include_directories(ProjectRecoveryStoreTest PRIVATE ${ALCEDO_INCLUDE_DIR} ${ALCEDO_TEST_DIR})
 target_link_libraries(ProjectRecoveryStoreTest PRIVATE ProjectService EditorSessionTestSupport
-  EditorMiniGitMaterializer EditorSaveCheckpointCoordinator GTest::gtest_main)
+  EditorMiniGitMaterializer EditorSaveCheckpointCoordinator ImportService Qt6::Gui GTest::gtest_main)
 gtest_discover_tests(ProjectRecoveryStoreTest TEST_PREFIX "ProjectRecoveryStoreTest."
   PROPERTIES LABELS "ci_core_flow")
 alcedo_register_test_target(ProjectRecoveryStoreTest app ci_core)

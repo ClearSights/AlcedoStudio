@@ -4,6 +4,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -35,10 +36,18 @@ struct ImportLogSnapshot {
   std::vector<ImportLogEntry> unsupported_nikon_he_{};
   /// Completed measurements shared with the save worker. Null if no source was measured.
   std::shared_ptr<const std::vector<SourceFileRecord>> source_records;
+  /// Ends the producing job's storage activity after finalization on either import executor.
+  std::function<void(bool)>                            finish_storage;
 };
 
 class ImportLog {
  public:
+  /// Bind the storage activity before publishing any import entries.
+  void SetStorageCompletion(std::function<void(bool)> finish) {
+    std::lock_guard lock(mtx_);
+    finish_storage_ = std::move(finish);
+  }
+
   /// Publish immutable measurements once the workers finish. Snapshots keep them alive for save.
   void PublishSourceRecords(std::vector<SourceFileRecord> records) {
     if (records.empty()) {
@@ -91,6 +100,7 @@ class ImportLog {
     snapshot.metadata_failed_.reserve(entries_.size());
     snapshot.unsupported_nikon_he_.reserve(entries_.size());
     snapshot.source_records = source_records_;
+    snapshot.finish_storage = finish_storage_;
 
     for (const auto& [id, entry] : entries_) {
       snapshot.created_.push_back(entry);
@@ -110,6 +120,7 @@ class ImportLog {
   std::unordered_map<image_id_t, ImportLogEntry> entries_{};
   std::unordered_set<image_id_t>                 metadata_ok_{};
   std::shared_ptr<const std::vector<SourceFileRecord>> source_records_;
+  std::function<void(bool)>                            finish_storage_;
 };
 
 }  // namespace alcedo

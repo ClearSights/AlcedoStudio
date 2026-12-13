@@ -302,6 +302,15 @@ bool ProjectModule::PromptAndCreateProject() {
 }
 
 bool ProjectModule::LoadProject(const QString& metaFileUrlOrPath) {
+  return LoadProject(metaFileUrlOrPath, {});
+}
+
+bool ProjectModule::LoadVerifiedMaintenanceProject(const QString& path) {
+  return LoadProject(path, {.mode = ProjectRecoveryOpenMode::kOpenSaved});
+}
+
+bool ProjectModule::LoadProject(const QString&             metaFileUrlOrPath,
+                                ProjectRecoveryOpenRequest recovery) {
   if (handler_.project_loading()) {
     SetServiceMessageForCurrentProject(PL_TEXT("A project load is already in progress."));
     return false;
@@ -315,8 +324,8 @@ bool ProjectModule::LoadProject(const QString& metaFileUrlOrPath) {
 
   i18n::LocalizedText error;
   bool                file_rejected = false;
-  if (StartPackedProjectLoad(*project_path_opt, ProjectEntryMode::kEnter, &error,
-                             &file_rejected)) {
+  if (StartPackedProjectLoad(*project_path_opt, ProjectEntryMode::kEnter, &error, &file_rejected,
+                             true, std::move(recovery))) {
     return true;
   }
   if (file_rejected) {

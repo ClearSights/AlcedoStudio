@@ -1142,7 +1142,8 @@ void ApplicationModuleHost::ShutdownModules() {
     }
     // A project that the user did not enter (welcome surface preview) has no user changes; its
     // package stays as it is on disk and only the thumbnail cache index is flushed.
-    if (project_) {
+    // An import still awaiting its UI finalizer cannot progress during a synchronous save.
+    if (project_ && (!import_export_ || !import_export_->ImportRunning())) {
       QString ignored_error;
       (void)project_->handler().PersistProjectForClose(&ignored_error);
     }

@@ -1,6 +1,7 @@
 // Copyright 2026 Yurun Zi
 // SPDX-License-Identifier: Apache-2.0
 #include <QFile>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTest>
 #include <QUrl>
@@ -11,6 +12,7 @@
 #include "../automation/automation_in_process_session.hpp"
 #include "../support/project_maintenance_fixture.hpp"
 #include "app/mount_service.hpp"
+#include "app/project_maintenance_service.hpp"
 #include "app/project_package_service.hpp"
 #include "sleeve/storage.hpp"
 #include "storage/mapper/sleeve/element/file_mapper.hpp"
@@ -321,6 +323,58 @@ TEST_F(ProjectMaintenanceControllerTest, ApplyWaitsForMountWorkerAndRestartsScan
   EXPECT_TRUE(finished.front().front().toBool()) << host.maintenance()->Error().toStdString();
   EXPECT_TRUE(package_started);
   EXPECT_TRUE(scans.IsStarted());
+}
+
+TEST_F(ProjectMaintenanceControllerTest, MaintenanceWaitsForAnEarlierPackageSave) {
+  using namespace std::chrono_literals;
+  ApplicationModuleHost host;
+  ASSERT_NO_FATAL_FAILURE(Open(host));
+  ASSERT_NO_FATAL_FAILURE(ImportDuplicates(host));
+  const auto id = ScanAndSelect(host);
+  ASSERT_NE(id, 0u);
+  auto&                     handler = host.project()->handler();
+  ProjectMaintenanceService review;
+  ASSERT_TRUE(review.Scan(handler.project()->GetStorage()->GetProjectMaintenanceStore(),
+                          handler.editor_journal_directory()));
+  const std::vector<sl_element_id_t> ids{id};
+  auto                               removals = review.Selection(ids);
+
+  std::promise<void>                 let_writer_continue;
+  const auto                         continuation       = let_writer_continue.get_future().share();
+  bool                               writer_released    = false;
+  const auto                         release_on_failure = qScopeGuard([&] {
+    if (!writer_released) {
+      let_writer_continue.set_value();
+    }
+  });
+  auto                               first = std::make_shared<std::promise<ProjectSaveResult>>();
+  auto                               first_result = first->get_future();
+  handler.RequestSave(false, [first, continuation](ProjectSaveResult result) {
+    first->set_value(std::move(result));
+    continuation.wait();
+  });
+  ASSERT_EQ(first_result.wait_for(15s), std::future_status::ready);
+  ASSERT_TRUE(first_result.get().succeeded());
+
+  auto       second        = std::make_shared<std::promise<ProjectSaveResult>>();
+  const auto second_result = second->get_future().share();
+  handler.RequestSave(false,
+                      [second](ProjectSaveResult result) { second->set_value(std::move(result)); });
+  auto maintenance = std::make_shared<ProjectMaintenancePackage>([second_result](auto stage) {
+    if (stage == MaintenancePackageStage::Backup) {
+      EXPECT_EQ(second_result.wait_for(0ms), std::future_status::ready);
+    }
+  });
+  auto apply       = std::async(std::launch::async,
+                                handler.MakeMaintenanceJob(maintenance, std::move(removals), {}));
+  EXPECT_EQ(apply.wait_for(250ms), std::future_status::timeout);
+  let_writer_continue.set_value();
+  writer_released = true;
+  ASSERT_EQ(apply.wait_for(30s), std::future_status::ready);
+  ASSERT_NO_THROW(apply.get());
+  ASSERT_EQ(second_result.wait_for(0ms), std::future_status::ready);
+  EXPECT_TRUE(second_result.get().succeeded());
+  EXPECT_TRUE(maintenance->BackupVerified());
 }
 
 TEST_F(ProjectMaintenanceControllerTest, MountsStayPausedAfterConflictUntilTheNewerSaveLoads) {
