@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "app/editor_session_ports.hpp"
+#include "app/project_recovery_store.hpp"
 #include "type/type.hpp"
 
 namespace alcedo {
@@ -40,6 +41,8 @@ class EditorSessionCheckpointStore final : public alcedo::IEditorCheckpointStore
     std::function<std::filesystem::path(sl_element_id_t)>    mini_git_journal_path;
     /// Project-owned global save lock shared with EditorSaveCheckpointService.
     std::shared_ptr<alcedo::EditorSaveCheckpointCoordinator> save_coordinator;
+    /// The active runtime's recovery store, paired with its storage service by the host.
+    std::function<std::shared_ptr<alcedo::ProjectRecoveryStore>()> recovery_service;
   };
 
   /// Construct an unconfigured checkpoint store.

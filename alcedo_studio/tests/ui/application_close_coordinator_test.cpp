@@ -420,6 +420,48 @@ TEST_F(ApplicationCloseCoordinatorTest, SaveWaitsForAnAcceptedLibraryWrite) {
   EXPECT_TRUE(std::filesystem::exists(package));
 }
 
+TEST_F(ApplicationCloseCoordinatorTest, FailedCheckpointPreventsExplicitSaveCompletion) {
+  ApplicationModuleHost host;
+  ASSERT_TRUE(CreateTestProject(host));
+  auto* project = host.project();
+  ASSERT_TRUE(SaveProjectAndWait(*project));
+  QFile package(PathToQString(project->handler().package_path()));
+  ASSERT_TRUE(package.open(QIODevice::ReadOnly));
+  const auto before = package.readAll();
+  ASSERT_FALSE(before.isEmpty());
+  package.close();
+
+  const auto pending =
+      project->handler().project()->GetSleeveService()->CreateFolder(L"/", L"Pending edit");
+  ASSERT_TRUE(pending.second.success_);
+
+  DeferredCloseBackend    backend;
+  EditorSessionController editor(&backend);
+  editor.Open(4, 7);
+  const auto            reset_hooks = qScopeGuard([project] { project->SetLifecycleHooks({}); });
+  ProjectLifecycleHooks hooks;
+  hooks.finalize_editor_session = [&] { editor.Finalize(true); };
+  hooks.editor_work_pending     = [&] { return editor.close_in_flight(); };
+  hooks.editor_checkpoint_error = [&] { return editor.last_error(); };
+  project->SetLifecycleHooks(std::move(hooks));
+  QObject::connect(&editor, &EditorSessionController::StateChanged, project,
+                   &ProjectModule::EvaluateEditorCheckpoint, Qt::QueuedConnection);
+  QSignalSpy finished(project, &ProjectModule::projectSaveFinished);
+
+  ASSERT_TRUE(project->SaveProject());
+  ASSERT_EQ(backend.close_count_, 1);
+  EXPECT_EQ(finished.count(), 0);
+  backend.FailClose("The project recovery journal could not be written.");
+  ASSERT_TRUE(WaitForSignal(finished, 15000));
+  ASSERT_EQ(finished.count(), 1);
+  EXPECT_FALSE(finished.first().first().toBool());
+  EXPECT_TRUE(finished.first().at(1).toString().contains(QStringLiteral("recovery journal")));
+  EXPECT_FALSE(project->project_save_pending());
+  EXPECT_TRUE(project->ProjectEntered());
+  ASSERT_TRUE(package.open(QIODevice::ReadOnly));
+  EXPECT_EQ(package.readAll(), before);
+}
+
 TEST_F(ApplicationCloseCoordinatorTest, FailedFinalSaveKeepsProjectAvailableForRetry) {
   ApplicationModuleHost host;
   ASSERT_TRUE(CreateTestProject(host));

@@ -9,6 +9,7 @@
 #include <optional>
 #include <stdexcept>
 
+#include "app/project_editor_recovery.hpp"
 #include "app/project_library_mutations.hpp"
 #include "app/project_package_service.hpp"
 #include "app/project_package_writer.hpp"
@@ -52,6 +53,12 @@ void ApplyJournal(ProjectService& project, const ProjectRecoveryStore& store, ui
         break;
       case ProjectRecoveryOperation::kLibrary:
         ReplayLibraryRecord(project, record.payload);
+        break;
+      case ProjectRecoveryOperation::kEditorCheckpoint:
+        ReplayEditorCheckpoint(*project.GetStorage(), record.payload);
+        break;
+      case ProjectRecoveryOperation::kMaskAsset:
+        ReplayEditorMaskAsset(*project.GetStorage(), record.payload);
         break;
     }
   });
@@ -97,6 +104,7 @@ auto OpenProjectWithRecovery(const std::filesystem::path& root,
       throw std::runtime_error("The pinned recovery base failed its checksum check");
     }
     ApplyJournal(*project, *source, 0);
+    RecoverEditorJournals(*project->GetStorage(), *source, false);
     ProjectPackageWriter writer(project, project->GetMetaPath(), request.copy_path,
                                 std::make_shared<std::mutex>());
     const auto published = writer.SaveAndWait(ProjectPackageWriter::Publication::kRequireCurrent);
@@ -148,6 +156,7 @@ auto OpenProjectWithRecovery(const std::filesystem::path& root,
       }
       ApplyJournal(*project, *recovery, input.offset);
       recovery->AdoptVerifiedPublication(disk_checksum);
+      RecoverEditorJournals(*project->GetStorage(), *recovery, true);
       project->SetRecoveryStore(std::move(recovery));
     } catch (const std::exception& failure) {
       // Retain the damaged journal and require a choice before opening the saved package.

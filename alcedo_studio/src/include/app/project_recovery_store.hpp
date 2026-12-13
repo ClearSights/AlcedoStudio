@@ -25,9 +25,15 @@ struct ProjectRatingRecoveryRecord {
   uint8_t  rating;
 };
 
-enum class ProjectRecoveryOperation : uint8_t { kRating = 1, kLibrary = 2 };
+enum class ProjectRecoveryOperation : uint8_t {
+  kRating           = 1,
+  kLibrary          = 2,
+  kEditorCheckpoint = 3,
+  kMaskAsset        = 4,
+};
 
 struct ProjectRecoveryRecord {
+  static constexpr qsizetype kMaxPayloadBytes = 256 * 1024 * 1024 - 1;
   ProjectRecoveryOperation operation;
   QByteArray               payload;
 };
@@ -97,6 +103,8 @@ class ProjectRecoveryStore {
   void               AdoptVerifiedPublication(std::optional<uint64_t> checksum);
   [[nodiscard]] auto project_uuid() const -> const std::string& { return entry_.project_uuid; }
   [[nodiscard]] auto journal_path() const -> std::filesystem::path;
+  /// Directory for the per-image Mini-Git journals owned by this runtime.
+  [[nodiscard]] auto editor_journal_directory() const -> std::filesystem::path;
 
   /// Run the storage owner operation, then append and flush its validated recovery record.
   /// Every later mutation and capture fails until a failed append is retried successfully.

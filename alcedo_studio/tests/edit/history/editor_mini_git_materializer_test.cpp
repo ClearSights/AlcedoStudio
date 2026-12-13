@@ -5,6 +5,9 @@
 
 #include <gtest/gtest.h>
 
+#include <QDir>
+#include <QTemporaryDir>
+
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -27,6 +30,77 @@ class EditorMiniGitMaterializerTest : public ::testing::Test {
 
   test::EditorMiniGitProjectFixture project_;
 };
+
+TEST_F(EditorMiniGitMaterializerTest, FailedProjectAppendPreservesEditorJournalUntilRetry) {
+  QTemporaryDir recovery_dir(QDir::tempPath() + QStringLiteral("/er-XXXXXX"));
+  ASSERT_TRUE(recovery_dir.isValid());
+  const auto root     = std::filesystem::path(recovery_dir.path().toStdWString());
+  auto       recovery = ProjectRecoveryStore::Create(root, project_.root_dir() / "project.alcd",
+                                                     project_.project().GetProjectUUID());
+  const auto journal  = recovery->journal_path();
+  const auto backup   = root / "untouched.journal";
+  std::filesystem::rename(journal, backup);
+  ASSERT_TRUE(std::filesystem::create_directory(journal));
+  const auto element = test::EditorMiniGitProjectFixture::kElementA;
+  ASSERT_TRUE(project_.AppendExposureEdit(element, 0.0f, 1.25f));
+  const auto                capture      = project_.CaptureWorkingState(element, 1.25f);
+  const auto                editor_bytes = std::filesystem::file_size(capture.journal_path);
+
+  auto                      coordinator  = std::make_shared<EditorSaveCheckpointCoordinator>();
+  EditorMiniGitMaterializer writer(project_.storage(), coordinator, recovery);
+  auto                      lock = coordinator->AcquireBlocking(element);
+  ASSERT_TRUE(lock.owns_lock());
+  std::string error;
+  const auto  failed = writer.Materialize(capture, &error);
+  ASSERT_TRUE(failed.database_committed) << error;
+  EXPECT_FALSE(failed.materialized);
+  EXPECT_NE(error.find("local journal write"), std::string::npos);
+  EXPECT_EQ(std::filesystem::file_size(capture.journal_path), editor_bytes);
+  EXPECT_THROW((void)recovery->Capture([] {}), std::runtime_error);
+
+  ASSERT_TRUE(std::filesystem::remove(journal));
+  std::filesystem::rename(backup, journal);
+  error.clear();
+  ASSERT_TRUE(writer.Materialize(capture, &error).materialized) << error;
+  ASSERT_TRUE(
+      project_.journal(element).TruncateThroughSequence(*capture.last_journal_sequence, &error))
+      << error;
+  EXPECT_EQ(std::filesystem::file_size(capture.journal_path), 0u);
+  EXPECT_EQ(project_.CountStoredCommits(element), 1u);
+}
+
+TEST_F(EditorMiniGitMaterializerTest, FailedEditorJournalReplacementKeepsEditsAfterTheCheckpoint) {
+  const auto element = test::EditorMiniGitProjectFixture::kElementA;
+  ASSERT_TRUE(project_.AppendExposureEdit(element, 0.0f, 1.25f));
+  const auto capture = project_.CaptureWorkingState(element, 1.25f);
+  ASSERT_TRUE(capture.last_journal_sequence);
+  ASSERT_TRUE(project_.AppendExposureEdit(element, 1.25f, 0.5f));
+
+  auto&      journal        = project_.journal(element);
+  const auto newer_sequence = journal.Snapshot().last_sequence;
+  ASSERT_TRUE(newer_sequence);
+  ASSERT_GT(*newer_sequence, *capture.last_journal_sequence);
+  const auto backup = project_.root_dir() / "before-replacement.wal";
+  std::filesystem::rename(capture.journal_path, backup);
+  ASSERT_TRUE(std::filesystem::create_directory(capture.journal_path));
+
+  std::string error;
+  EXPECT_FALSE(journal.TruncateThroughSequence(*capture.last_journal_sequence, &error));
+  EXPECT_FALSE(error.empty());
+  EXPECT_EQ(journal.Snapshot().records.size(), 2u);
+  MiniGitJournal untouched(backup);
+  ASSERT_TRUE(untouched.Load(&error)) << error;
+  EXPECT_EQ(untouched.Snapshot().records.size(), 2u);
+
+  ASSERT_TRUE(std::filesystem::remove(capture.journal_path));
+  std::filesystem::rename(backup, capture.journal_path);
+  ASSERT_TRUE(journal.TruncateThroughSequence(*capture.last_journal_sequence, &error)) << error;
+  MiniGitJournal reopened(capture.journal_path);
+  ASSERT_TRUE(reopened.Load(&error)) << error;
+  const auto suffix = reopened.Snapshot();
+  ASSERT_EQ(suffix.records.size(), 1u);
+  EXPECT_EQ(suffix.records.front().sequence, *newer_sequence);
+}
 
 /// Verifies that saving an empty journal does not move the Version head, and
 /// the durable state (chain hash, serialized pipeline state) survives a project

@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -120,7 +121,8 @@ class MiniGitJournal final : public IMiniGitJournalAppender {
   [[nodiscard]] auto next_sequence() const -> std::uint64_t;
 
  private:
-  auto RewriteFileUnlocked(std::string* error) -> bool;
+  auto RewriteFileUnlocked(std::span<const MiniGitJournalRecord> records, std::string* error)
+      -> bool;
   auto AppendUnlocked(const MiniGitJournalRecord& record, std::string* error) -> bool;
 
   mutable std::mutex                mutex_;

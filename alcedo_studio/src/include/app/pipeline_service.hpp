@@ -17,6 +17,7 @@
 #include "app/committed_snapshot_cache.hpp"
 #include "app/pipeline_root_state.hpp"
 #include "app/project_mask_asset_reader.hpp"
+#include "app/project_recovery_store.hpp"
 #include "decoders/processor/raw_color_context.hpp"
 #include "edit/graph/pipeline_document.hpp"
 #include "edit/graph/pipeline_graph_snapshot.hpp"
@@ -122,6 +123,7 @@ struct EditorHistoryLease {
 class PipelineMgmtService final {
  private:
   std::shared_ptr<Storage>            storage_;
+  std::shared_ptr<ProjectRecoveryStore>            recovery_;
 
   /// Guards editor_leases_ and editor_pipeline_history_rebuild_count_.
   std::mutex                          lock_;
@@ -161,11 +163,13 @@ class PipelineMgmtService final {
    * @param lut_resources LUT resolver that the executors of this project use (the application
    *        LUT library); null selects the file-path-only DefaultLutResourceResolver.
    */
-  explicit PipelineMgmtService(
-      std::shared_ptr<Storage>     storage_service,
-      AcceleratorBackendPreference accelerator_preference      = AcceleratorBackendPreference::TestDefault,
-      std::shared_ptr<const LutResourceResolver> lut_resources = nullptr)
+  explicit PipelineMgmtService(std::shared_ptr<Storage>     storage_service,
+                               AcceleratorBackendPreference accelerator_preference =
+                                   AcceleratorBackendPreference::TestDefault,
+                               std::shared_ptr<const LutResourceResolver> lut_resources = nullptr,
+                               std::shared_ptr<ProjectRecoveryStore>      recovery      = {})
       : storage_(storage_service),
+        recovery_(std::move(recovery)),
         accelerator_preference_(accelerator_preference),
         lut_resources_(lut_resources ? std::move(lut_resources) : DefaultLutResourceResolver()),
         mask_assets_(std::make_shared<const ProjectMaskAssetReader>(storage_service)),
@@ -262,8 +266,10 @@ class PipelineMgmtService final {
    *
    * An image that the editor holds, or whose stored history no longer equals the materialized
    * state of its base, gets an error in its entry and is not written. A failed write of the
-   * transaction leaves storage unchanged and gives its error to every image of it. The entries
-   * follow the order of @p writes; the documents of @p writes move into the snapshots.
+   * transaction leaves storage unchanged and gives its error to every image of it. A failed
+   * recovery append retains the committed changes for Retry Save Project and reports an error
+   * before publishing their snapshots. The entries follow the order of @p writes; the
+   * documents of @p writes move into the snapshots.
    *
    * Thread: any thread; storage writes run on the calling thread.
    * @pre Each image appears in at most one write.
@@ -312,8 +318,8 @@ class PipelineMgmtService final {
    *
    * Thread: the editor session owner thread (the only writer of @p graph).
    * @return false with @p error set when the lease is not held, the graph belongs to another
-   *         image, the stored state changed, or the write failed. Storage and @p graph are
-   *         unchanged on failure.
+   *         image, the stored state changed, or the write failed. An append failure after the
+   *         DuckDB commit retains the pending recovery record for Retry Save Project.
    */
   auto PersistEditorHistory(CommitGraph& graph, const ImageEditState& expected_materialized_state,
                             const PipelineDocument& document, std::string* error = nullptr) -> bool;

@@ -380,7 +380,11 @@ ApplicationModuleHost::ApplicationModuleHost(QObject* parent, LifecycleObserver 
     auto save_coordinator   = std::make_shared<alcedo::EditorSaveCheckpointCoordinator>();
     auto session_checkpoint = std::make_shared<EditorSessionCheckpointStore>();
     session_checkpoint->SetServices(EditorSessionCheckpointStore::Services{
-        storage_service, mini_git_journal_path, save_coordinator});
+        storage_service, mini_git_journal_path, save_coordinator,
+        [this]() -> std::shared_ptr<alcedo::ProjectRecoveryStore> {
+          const auto project = project_ ? project_->handler().project() : nullptr;
+          return project ? project->GetRecoveryStore() : nullptr;
+        }});
     auto session_thumbnail =
         std::make_shared<EditorSessionThumbnailPort>(std::move(refresh_focused_thumbnail));
 

@@ -1,7 +1,7 @@
 # Background project save scheduling
 
 - Draft dated 2026-12-11.
-- Implementation status as of 2026-12-12. BS1 through BS3 are complete.
+- Implementation status as of 2026-12-12. BS1 through BS4 are complete.
 - Source audit at upstream `main` revision `e75eb6b56a73ddfdde6ba36cf420a8131eae90ee`.
 - Parent [development roadmap](../../README.md).
 
@@ -149,7 +149,7 @@ build registration, and documentation.
 | BS1 | One package writer and asynchronous explicit save | App, project lifecycle, package service, automation | Audited main | 1,500–1,850 | Complete |
 | BS2 | Exact recovery base and durable replay infrastructure | App, loader, package backend | BS1 | 1,600–1,950 | Complete |
 | BS3 | Replayable Library operations and responsive rating input | Library, image pool, image and folder stores | BS2 | 1,300–1,800 | Complete |
-| BS4 | Replayable editor checkpoints and assets | Editor, pipeline history, mask storage | BS2 | 750–1,200 | Planned |
+| BS4 | Replayable editor checkpoints and assets | Editor, pipeline history, mask storage | BS2 | 750–1,200 | Complete |
 | BS5 | Replayable import, mount, and semantic work | Import, mounts, semantic results | BS2–BS4 | 1,300–1,850 | Planned |
 | BS6 | Timed publication and paced verification | Writer, project status, rating and lifecycle tests | BS1–BS5 | 1,200–1,750 | Planned |
 
@@ -436,6 +436,68 @@ owners. Keep normal slider input on the editor session path.
 `FailedCheckpointPreventsExplicitSaveCompletion`. Verify history and assets after reopen.
 Use the BS4 targets below.
 
+#### BS4 completion record (2026-12-12)
+
+Implemented from BS3 revision `cbb928426`. The editor keeps its per-image journals in
+the project's private recovery directory. A checkpoint writes to working DuckDB and
+flushes a replay record containing the resulting image state, all Version refs, and the
+immutable commits and attribution absent from the stored history. The project recovery
+lock orders this work with package capture. The editor discards only the journal prefix
+covered by a successful checkpoint. It installs the remaining journal with an atomic file
+replacement so a crash during cleanup preserves newer edits.
+Direct Version writes and Library adjustment transfers use the same recovery record.
+
+The mask owner records each new content-addressed raster with its descriptor and
+compressed pixels before an edit can refer to it. On reopen, the loader applies the
+unpublished project records and then replays any remaining editor journal suffix against
+the recovered history. A verified package can already contain part of that journal.
+Recovering into a copy leaves the original journal available. If a replay append fails
+after DuckDB commits, the checkpoint returns an error, retains the editor journal, and
+blocks package capture until the pending record is flushed. An explicit Save reports the
+checkpoint error and leaves the previous `.alcd` available.
+
+```text
+Editor Ctrl+S or Editor → Library → capture the working history → checkpoint worker
+  → DuckDB commit → local replay append → remove the covered editor journal prefix
+
+Project reopen → verify the package and journal offset → replay project records
+  → replay the remaining editor journal → commit and flush the recovered checkpoint
+
+Append error → retain the pending record and editor journal → fail the explicit Save
+  → Retry flushes the pending record → checkpoint can complete
+```
+
+| Verification | Test |
+| --- | --- |
+| Both Version heads, immutable commits, and exact mask pixels survive recovery and a second reopen from the republished `.alcd`. | `EditorCheckpointRecoversHistoryAndMaskAssets` |
+| Reopen replays editor history with or without a prefix already in the saved package. | `UnfinishedEditorJournalReplaysAfterTheStoredPrefix` |
+| A failed append preserves the editor journal and prevents package capture until retry. | `FailedProjectAppendPreservesEditorJournalUntilRetry` |
+| A failed journal replacement preserves the live records and allows cleanup to be retried with later edits intact. | `FailedEditorJournalReplacementKeepsEditsAfterTheCheckpoint` |
+| Explicit Save reports the editor checkpoint failure and preserves the previous package bytes. | `FailedCheckpointPreventsExplicitSaveCompletion` |
+
+```powershell
+$storageTargets = @('ProjectRecoveryStoreTest', 'EditorMiniGitMaterializerTest', 'EditorSaveCheckpointServiceTest', 'EditorSessionCheckpointStoreTest', 'ProjectPackageWriterTest', 'PipelineMapperTest', 'MaskAssetStoreTest', 'CommitGraphTest', 'EditorSessionHistoryPortTest')
+$projectTargets = @('ApplicationCloseCoordinatorTest', 'AlbumBackendProjectTest')
+cmd /c scripts\msvc_env.cmd --build --preset win_release --parallel 4 --target $storageTargets $projectTargets
+$storageTests = '^(ProjectRecoveryStoreTest|EditorMiniGitMaterializerTest|EditorSaveCheckpointServiceTest|EditorSessionCheckpointStoreTest|ProjectPackageWriterTest|PipelineMapperTest|MaskAssetStoreTest|CommitGraphTest|EditorSessionHistoryPortTest)\.'
+$projectTests = '^(ApplicationCloseCoordinatorTest|AlbumBackendProjectTest)\.'
+ctest --test-dir build/release -N -R $storageTests
+ctest --test-dir build/release -N -R $projectTests
+ctest --test-dir build/release --output-on-failure --timeout 200 -R $storageTests
+ctest --test-dir build/release --output-on-failure --timeout 200 --parallel 1 -R $projectTests
+```
+
+The Windows Release targets built successfully. All five BS4 regression tests passed.
+Storage and editor suites passed 294 of 295. `CheckoutAndPasteHashesAreUnchanged` reproduced
+the [previously documented paste hash mismatch](../raw-processing/dcp_camera_profile_plan.md)
+tracked by #555. Project lifecycle suites passed 52 of 55. The three external-catalog cases
+skipped because `ALCEDO_TEST_PACKED_PROJECT_PATH` was unset. The lifecycle tests used
+offscreen C++ controllers and normal Windows access to their per-user recovery directories.
+The storage boundary and thread checks passed. Interactive UI verification was skipped by
+request. Timed publication and the paced catalog benchmark belong to BS6.
+
+The phase changed 23 source, build, and test files with 878 insertions and 106 deletions.
+
 ### BS5 — Import, mounts, and semantic results
 
 **Work and result.** Update import/export, folder mount, mount scan, and semantic completion
@@ -493,7 +555,7 @@ Use the installed vcpkg runtime path for the selected build. Keep evidence in
 | BS1 | Proposed `ProjectPackageWriterTest`. Existing `ProjectPackageBackendTest`, `StorageMaintenanceTest`, `ProjectModuleTest`, `ApplicationCloseCoordinatorTest`, and `AutomationHeadlessSessionTest`. |
 | BS2 | Proposed `ProjectRecoveryStoreTest`. Existing `ProjectPackageBackendTest` and `ProjectLaunchCoordinatorTest`. |
 | BS3 | `AlbumBackendRatingTest`, `AlbumBackendLibraryMarksTest`, `AlbumBackendImageDetailsTest`, `AlbumBackendImageDeleteTest`, `AlbumBackendFolderTest`, and `AutomationHeadlessSessionTest`. |
-| BS4 | `EditorSaveCheckpointServiceTest` and `EditorMiniGitMaterializerTest`. Add replay coverage to `ProjectRecoveryStoreTest`. |
+| BS4 | `EditorSaveCheckpointServiceTest`, `EditorMiniGitMaterializerTest`, `ProjectRecoveryStoreTest`, `EditorSessionCheckpointStoreTest`, `EditorSessionHistoryPortTest`, `CommitGraphTest`, `ProjectPackageWriterTest`, `PipelineMapperTest`, `MaskAssetStoreTest`, `ApplicationCloseCoordinatorTest`, and `AlbumBackendProjectTest`. |
 | BS5 | `AlbumBackendImportTest`, `MountScanCoordinatorTest`, `FolderControllerMountTest`, `ProjectMaintenanceControllerTest`, and `ProjectMaintenanceApplyTest`. |
 | BS6 | `ProjectPackageWriterTest`, `AlbumBackendRatingTest`, `ProjectModuleTest`, `ApplicationCloseCoordinatorTest`, and `AutomationHeadlessSessionTest`. |
 

@@ -12,6 +12,7 @@
 
 #include "app/editor_mini_git_commit_writer.hpp"
 #include "app/editor_mini_git_journal_recovery.hpp"
+#include "app/project_recovery_store.hpp"
 #include "edit/graph/pipeline_document.hpp"
 #include "edit/history/commit_graph.hpp"
 #include "edit/history/mini_git_working_history.hpp"
@@ -25,8 +26,8 @@ class EditorSaveCheckpointCoordinator;
 
 /// Immutable capture taken at save-checkpoint start from the unique live history
 /// and pipeline. Normal materialization never folds WAL records into DuckDB; it
-/// persists the already-built materialization, verifies HEAD agreement, then
-/// clears the entire WAL.
+/// persists the already-built materialization and verifies HEAD agreement.
+/// The editor owner can discard captured records once the project replay record is durable.
 ///
 /// Identity model (single source): `materialization` is built once from the live
 /// CommitGraph active Version (logical head). `working_head`,
@@ -70,14 +71,13 @@ struct EditorMiniGitSaveCapture {
 ///
 /// - accepted: the capture was structurally valid and reached the DuckDB write
 ///   step. False means validation rejected before any durable write.
-/// - database_committed: the DuckDB transaction committed successfully. True
-///   does not guarantee the journal was cleared; check materialized for that.
-/// - materialized: full checkpoint completed — database committed AND WAL
-///   cleared. False after DuckDB success means recovery is needed.
+/// - database_committed: the DuckDB transaction committed successfully.
+/// - materialized: the checkpoint is durable and the editor owner can discard the captured prefix.
+///   Without a project recovery store the materializer clears the file itself.
 /// - head_moved: the checked-out Version head advanced relative to the prior
 ///   durable head (false for an empty journal or a no-op recovery that only
 ///   cleared leftover bytes).
-/// - error: human-readable failure detail when accepted/database_committed is false.
+/// - error: human-readable failure detail when the checkpoint cannot complete.
 struct EditorMiniGitMaterializeResult {
   bool        accepted            = false;
   bool        database_committed  = false;
@@ -111,10 +111,10 @@ class IJournalTruncationHook {
 
 /// Thin facade for mini-Git normal save and crash-window recovery.
 /// Normal Materialize writes capture.materialization (history + pipeline
-/// checkpoint), verifies HEAD, then clears the entire WAL. It never folds WAL
-/// records into DuckDB. RecoverAndMaterialize validates non-empty WAL against
-/// DB HEAD; fully-covered WAL is cleared; contiguous missing suffixes are left
-/// for EnsureWorkingState to apply on the unique history + live pipeline.
+/// checkpoint), verifies HEAD, and makes the replay record durable. It does not fold
+/// editor records into DuckDB during a normal save. RecoverAndMaterialize validates non-empty WAL
+/// against DB HEAD; fully-covered WAL is cleared; contiguous missing suffixes are left for
+/// EnsureWorkingState to apply on the unique history + live pipeline.
 ///
 /// Thread context: call Materialize from the save worker while the
 /// project-owned SaveCheckpointLock is already held by
@@ -126,17 +126,18 @@ class EditorMiniGitMaterializer final {
   /// @param storage      Non-null Storage used by the composed types.
   /// @param coordinator  Project-owned save lock. Required; materialization and
   ///                     recovery share one coordinator per open project.
-  EditorMiniGitMaterializer(std::shared_ptr<Storage>                  storage,
-                            std::shared_ptr<EditorSaveCheckpointCoordinator> coordinator);
+  EditorMiniGitMaterializer(std::shared_ptr<Storage>                         storage,
+                            std::shared_ptr<EditorSaveCheckpointCoordinator> coordinator,
+                            std::shared_ptr<ProjectRecoveryStore>            recovery = {});
 
   /// Persist history commits/Version/HEAD and the pipeline JSON checkpoint from
   /// the capture, verify DB HEAD == checkpoint HEAD == memory logical HEAD, then
-  /// clear the entire WAL. Does not decode or fold WAL records into DuckDB.
+  /// make the project replay record durable. The live journal owner can then discard only
+  /// the captured prefix. Without a project recovery store this call clears the file directly.
   ///
   /// Caller thread: the save worker. Precondition: the project-owned
-  /// SaveCheckpointLock for capture.element_id is already held. On return the
-  /// journal file is cleared iff materialized is true; on any failure the
-  /// journal is left untouched.
+  /// SaveCheckpointLock for capture.element_id is already held. A failed write or append
+  /// leaves the editor journal available.
   auto Materialize(const EditorMiniGitSaveCapture& capture, std::string* error = nullptr)
       -> EditorMiniGitMaterializeResult;
 
@@ -162,6 +163,7 @@ class EditorMiniGitMaterializer final {
  private:
   std::shared_ptr<Storage>                  storage_;
   std::shared_ptr<EditorSaveCheckpointCoordinator> coordinator_;
+  std::shared_ptr<ProjectRecoveryStore>            project_recovery_;
   std::unique_ptr<EditorMiniGitCommitWriter>       writer_;
   std::unique_ptr<EditorMiniGitJournalRecovery>    recovery_;
   IJournalTruncationHook*                          truncation_hook_ = nullptr;
