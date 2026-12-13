@@ -19,6 +19,7 @@
 #include "app/project_maintenance_package.hpp"
 #include "app/project_package_backend.hpp"
 #include "app/project_package_writer.hpp"
+#include "app/project_recovery_open.hpp"
 #include "app/project_service.hpp"
 #include "app/thumbnail_service.hpp"
 #include "concurrency/thread_pool.hpp"
@@ -61,7 +62,8 @@ class ProjectHandler {
                                        const std::filesystem::path&       workspaceDir,
                                        project_pack::ProjectWorkspaceLock workspaceLock,
                                        const QString& projectName, ProjectEntryMode entryMode,
-                                       bool persistPrevious = true);
+                                       bool persistPrevious = true,
+                                       ProjectRecoveryOpenRequest recovery = {});
   /// Enters the previewed project. UI thread only.
   /// - Loaded, unentered project and no running load: sets the entered state and registers the
   ///   recent entry.
@@ -77,7 +79,7 @@ class ProjectHandler {
   /// Closes the loaded project without saving it: clears the project UI state and the project
   /// paths, and retires the services and the unpacked workspace. Call PersistProjectForClose
   /// first to keep the changes. Does nothing when no project is loaded. UI thread only.
-  void CloseProject();
+  void CloseProject(bool discard_recovery = false);
   bool PackageCurrentProjectFiles(QString* errorOut = nullptr) const;
   /// Existing immediate callers can await the runtime writer from their own worker or UI
   /// entry point. Maintenance can require that the package checksum still matches.
@@ -156,6 +158,7 @@ class ProjectHandler {
 
   /// Services of a project that a load replaced, and its unpacked workspace to remove.
   struct RetiredProject {
+    bool discard_recovery_ = false;
     std::shared_ptr<ProjectPackageWriter> package_writer_{};
     std::shared_ptr<ProjectService>       project_{};
     std::shared_ptr<PipelineMgmtService>  pipeline_service_{};
@@ -180,7 +183,7 @@ class ProjectHandler {
                         project_pack::ProjectWorkspaceLock workspaceLock,
                         const std::filesystem::path&       recentProjectPath,
                         std::optional<QString> unpackProjectName, ProjectEntryMode entryMode,
-                        bool persistPrevious);
+                        bool persistPrevious, ProjectRecoveryOpenRequest recovery = {});
 
   ProjectModule& project_module_;
 

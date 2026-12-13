@@ -73,17 +73,19 @@ void ProjectPackageService::SetOpenedPackageChecksum(uint64_t checksum) {
 auto ProjectPackageService::SaveProjectPackage(const std::filesystem::path& packed_path,
                                                const std::filesystem::path& meta_path,
                                                const std::filesystem::path& db_path,
-                                               QString*                     error_out) -> bool {
+                                               QString* error_out,
+                                               const project_pack::BeforePackageReplace& before_replace) -> bool {
   return project_pack::WritePackedProject(packed_path, meta_path, db_path, error_out,
-                                          &saved_package_checksum_);
+                                          &saved_package_checksum_, before_replace);
 }
 
 auto ProjectPackageService::SaveMaintenanceMarks(const std::filesystem::path& packed_path,
                                                  const std::filesystem::path& meta_path,
                                                  const std::filesystem::path& db_path,
-                                                 QString*                     error_out) -> bool {
+                                                 QString* error_out,
+                                               const project_pack::BeforePackageReplace& before_replace) -> bool {
   return project_pack::WritePackedProjectIfCurrent(packed_path, meta_path, db_path, error_out,
-                                                   saved_package_checksum_);
+                                                   saved_package_checksum_, before_replace);
 }
 
 auto ProjectPackageService::LockCurrentProjectPackage(const std::filesystem::path& packed_path,

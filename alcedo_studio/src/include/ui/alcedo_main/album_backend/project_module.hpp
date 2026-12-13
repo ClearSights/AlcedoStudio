@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QString>
+#include <QStringList>
 #include <QVariantList>
 #include <QVariantMap>
 #include <cstdint>
@@ -86,6 +87,9 @@ class ProjectModule final : public QObject, public IUiStatusSink {
   /// The error record of the last failed preview load (`project_file_unreadable`, or the
   /// category of a known text; ErrorRecordVariant, #1304); empty without one.
   Q_PROPERTY(QVariantMap previewError READ PreviewError NOTIFY WelcomeProjectChanged)
+  Q_PROPERTY(QStringList recoveryChoices READ RecoveryChoices NOTIFY projectRecoveryChanged)
+  Q_PROPERTY(bool recoveryCanOpenSaved READ RecoveryCanOpenSaved NOTIFY projectRecoveryChanged)
+  Q_PROPERTY(QString recoveryError READ RecoveryError NOTIFY projectRecoveryChanged)
   Q_PROPERTY(QString taskStatus READ TaskStatus NOTIFY TaskStateChanged)
   Q_PROPERTY(int taskProgress READ TaskProgress NOTIFY TaskStateChanged)
   Q_PROPERTY(bool taskCancelVisible READ TaskCancelVisible NOTIFY TaskStateChanged)
@@ -181,6 +185,23 @@ class ProjectModule final : public QObject, public IUiStatusSink {
   using SaveCompletion = std::function<void(bool, QString)>;
   /// Start the same save for a caller that needs a reply tied to this request.
   bool RequestSaveProject(SaveCompletion completion);
+  [[nodiscard]] auto RecoveryChoices() const -> QStringList;
+  [[nodiscard]] bool RecoveryCanOpenSaved() const;
+  [[nodiscard]] auto RecoveryError() const -> QString { return recovery_error_; }
+  /// Choose the disk version while retaining its abandoned local recovery entries.
+  Q_INVOKABLE bool OpenSavedProject();
+  /// Prompt for an unused package path and recover the selected entry as a copy.
+  Q_INVOKABLE bool RecoverProjectAsCopy(int index);
+  /// Start recovery to an explicitly selected package path.
+  bool RecoverProjectAsCopyTo(int index, const QString& destination);
+  /// Dismiss the active decision without changing either package or journal.
+  Q_INVOKABLE void CancelProjectRecovery();
+  /// Return to the decision when loading or publishing the chosen copy fails.
+  void ReportProjectRecoveryFailure(QString error);
+  /// Publish a recovery decision after the loader has released its load state.
+  void OfferProjectRecovery(std::filesystem::path package, ProjectEntryMode mode,
+                            bool persist_previous, std::vector<ProjectRecoveryEntry> entries,
+                            QString error);
   [[nodiscard]] auto project_save_pending() const -> bool { return project_save_pending_; }
   /// Loads the project at @p projectUrlOrPath in preview mode for the welcome surface.
   /// Returns false and changes nothing when a load runs or a project switch is blocked. When
@@ -227,6 +248,8 @@ class ProjectModule final : public QObject, public IUiStatusSink {
   [[nodiscard]] bool ShouldKeepSemanticModelData(const QString& profileId) const;
 
  signals:
+  void projectRecoveryChanged();
+  void projectRecoveryRequested();
   void projectSaveFinished(bool saved, const QString& message);
   void ServiceStateChanged();
   void RecentProjectsChanged();
@@ -240,7 +263,8 @@ class ProjectModule final : public QObject, public IUiStatusSink {
   void WelcomeProjectChanged();
 
  private:
-  void CompleteProjectClose();
+  [[nodiscard]] auto FinalProjectCloseBlockReason() const -> QString;
+  void CompleteProjectClose(bool discard_recovery = false);
   void SaveOnWriter(bool closing, SaveCompletion completion);
   void ReportSaveFailure(const QString& error);
   std::function<void(QString)> editor_checkpoint_completion_;
@@ -256,7 +280,14 @@ class ProjectModule final : public QObject, public IUiStatusSink {
   // @p error empty; the handler already set the service message.
   bool StartPackedProjectLoad(const std::filesystem::path& projectPath, ProjectEntryMode entryMode,
                               i18n::LocalizedText* error, bool* fileRejected,
-                              bool persistPrevious = true);
+                              bool persistPrevious = true, ProjectRecoveryOpenRequest recovery = {});
+  bool ContinueProjectRecovery(ProjectRecoveryOpenRequest request);
+
+  std::filesystem::path recovery_package_;
+  ProjectEntryMode recovery_entry_mode_ = ProjectEntryMode::kEnter;
+  bool recovery_persist_previous_ = true;
+  std::vector<ProjectRecoveryEntry> recovery_choices_;
+  QString recovery_error_;
 
   ProjectHandler handler_;
 
