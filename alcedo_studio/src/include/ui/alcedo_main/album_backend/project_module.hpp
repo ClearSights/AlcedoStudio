@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QString>
+#include <QStringList>
 #include <QVariantList>
 #include <QVariantMap>
 #include <cstdint>
@@ -20,6 +21,7 @@
 #include "app/semantic_generation_service.hpp"
 #include "edit/pipeline/pipeline_accelerator.hpp"
 #include "edit/runtime/lut_resource_resolver.hpp"
+#include "ui/alcedo_main/album_backend/background_task_controller.hpp"
 #include "ui/alcedo_main/album_backend/error_record_service.hpp"
 #include "ui/alcedo_main/album_backend/project_handler.hpp"
 #include "ui/alcedo_main/album_backend/ui_status_sink.hpp"
@@ -39,15 +41,18 @@ struct ProjectLifecycleHooks {
   std::function<bool()>               lightroom_import_busy;
   /// True while the editor session has an image or runs a close or a persist.
   std::function<bool()>               editor_session_busy;
+  /// True only while the editor is completing an asynchronous command.
+  std::function<bool()>               editor_work_pending;
+  /// True while an earlier library job can still commit project changes.
+  std::function<bool()>               library_writes_pending;
+  /// The editor error after a checkpoint ends, empty on success.
+  std::function<QString()>            editor_checkpoint_error;
   std::function<void()>               clear_project_ui_state;
   std::function<void()>               project_opened;
   std::function<bool(const QString&)> should_keep_semantic_model_data;
   std::function<void()>               refresh_semantic_state;
   std::function<bool()>               export_inflight;
   std::function<void()>               refresh_translations;
-  /// Stop the scans of the mounted folders before the services of the project close; the call
-  /// waits for the worker of the running scan (MountScanCoordinator::Stop).
-  std::function<void()>               stop_mount_scans;
   /// Request the stop of the scans of the mounted folders without a wait
   /// (MountScanCoordinator::BeginStop). The result is ready when the worker of the running scan
   /// has ended; it is invalid when no worker runs.
@@ -90,6 +95,10 @@ class ProjectModule final : public QObject, public IUiStatusSink {
   /// The error record of the last failed preview load (`project_file_unreadable`, or the
   /// category of a known text; ErrorRecordVariant, #1304); empty without one.
   Q_PROPERTY(QVariantMap previewError READ PreviewError NOTIFY WelcomeProjectChanged)
+  Q_PROPERTY(QStringList recoveryChoices READ RecoveryChoices NOTIFY projectRecoveryChanged)
+  Q_PROPERTY(bool recoveryCanOpenSaved READ RecoveryCanOpenSaved NOTIFY projectRecoveryChanged)
+  Q_PROPERTY(QString recoveryError READ RecoveryError NOTIFY projectRecoveryChanged)
+  Q_PROPERTY(QString autosaveError READ AutosaveError NOTIFY AutosaveErrorChanged)
   Q_PROPERTY(QString taskStatus READ TaskStatus NOTIFY TaskStateChanged)
   Q_PROPERTY(int taskProgress READ TaskProgress NOTIFY TaskStateChanged)
   Q_PROPERTY(bool taskCancelVisible READ TaskCancelVisible NOTIFY TaskStateChanged)
@@ -99,6 +108,9 @@ class ProjectModule final : public QObject, public IUiStatusSink {
   ~ProjectModule() override;
 
   void               SetLifecycleHooks(ProjectLifecycleHooks hooks);
+  void               SetAutosaveTasks(BackgroundTaskController* tasks) { autosave_tasks_ = tasks; }
+  void               OnAutosaveStatus(const ProjectAutosaveStatus& status);
+  [[nodiscard]] auto AutosaveError() const -> QString { return autosave_status_.error; }
 
   // ── Core accessors ─────────────────────────────────────────────────────
   [[nodiscard]] auto handler() -> ProjectHandler& { return handler_; }
@@ -174,12 +186,15 @@ class ProjectModule final : public QObject, public IUiStatusSink {
   Q_INVOKABLE void   StartAcceleratorPreparation();
   Q_INVOKABLE void   AcknowledgeAcceleratorWarning();
   Q_INVOKABLE bool   LoadProject(const QString& metaFileUrlOrPath);
+  /// Open the checked maintenance result with a fresh recovery session.
+  bool               LoadVerifiedMaintenanceProject(const QString& path);
   /// Used by Maintenance after a package conflict and explicit discard confirmation.
   /// The current workspace stays open until the saved package loads. UI thread only.
   bool               ReloadAfterMaintenanceConflict();
   Q_INVOKABLE bool   CreateProjectInFolder(const QString& folderUrlOrPath);
   Q_INVOKABLE bool   CreateProjectInFolderNamed(const QString& folderUrlOrPath,
                                                 const QString& projectName);
+  /// Start Save Project on the UI thread. The signal reports publication, including failure.
   Q_INVOKABLE bool   SaveProject();
   /// GUI-thread retry of persistence only. Refuses during a stack command; failure keeps pending.
   Q_INVOKABLE bool      RetryStackSave();
@@ -189,18 +204,36 @@ class ProjectModule final : public QObject, public IUiStatusSink {
     return unsaved_stack_changes_ || unsaved_lightroom_import_;
   }
   [[nodiscard]] bool    LightroomImportBusy() const;
-  /// The working database has committed. Keep the import pending until Save Project succeeds.
-  void                  MarkLightroomImportUnsaved();
-  /// Saves pending catalog changes or retries the existing stack package save.
-  bool                  SavePendingProjectChanges();
+  /// Keep a committed import pending until Save Project succeeds.
+  void                  FinishLightroomImportWrite(bool committed);
   [[nodiscard]] QString StackSaveError() const { return stack_save_error_; }
   [[nodiscard]] bool    StackCommandBusy() const;
   /// Consume a committed command outcome, or a successful project save. GUI thread only.
   void                  SetStackSaveState(bool pending, const QString& diagnostic = {});
-  /// Explicit application discard closes the working project without writing its package.
-  bool                  DiscardUnsavedProject();
   /// GUI completion of a successful package save. A live stack command publishes its own result.
   void                  NoteProjectSaved();
+
+  using SaveCompletion = std::function<void(bool, QString)>;
+  /// Start the same save for a caller that needs a reply tied to this request.
+  bool RequestSaveProject(SaveCompletion completion);
+  [[nodiscard]] auto RecoveryChoices() const -> QStringList;
+  [[nodiscard]] bool RecoveryCanOpenSaved() const;
+  [[nodiscard]] auto RecoveryError() const -> QString { return recovery_error_; }
+  /// Choose the disk version while retaining its abandoned local recovery entries.
+  Q_INVOKABLE bool OpenSavedProject();
+  /// Prompt for an unused package path and recover the selected entry as a copy.
+  Q_INVOKABLE bool RecoverProjectAsCopy(int index);
+  /// Start recovery to an explicitly selected package path.
+  bool RecoverProjectAsCopyTo(int index, const QString& destination);
+  /// Dismiss the active decision without changing either package or journal.
+  Q_INVOKABLE void CancelProjectRecovery();
+  /// Return to the decision when loading or publishing the chosen copy fails.
+  void ReportProjectRecoveryFailure(QString error);
+  /// Publish a recovery decision after the loader has released its load state.
+  void OfferProjectRecovery(std::filesystem::path package, ProjectEntryMode mode,
+                            bool persist_previous, std::vector<ProjectRecoveryEntry> entries,
+                            QString error);
+  [[nodiscard]] auto project_save_pending() const -> bool { return project_save_pending_; }
   /// Loads the project at @p projectUrlOrPath in preview mode for the welcome surface.
   /// Returns false and changes nothing when a load runs or a project switch is blocked. When
   /// the project is already loaded and not entered, only sets the welcome project path.
@@ -213,13 +246,12 @@ class ProjectModule final : public QObject, public IUiStatusSink {
   /// an import or an export runs. Empty when the project can close. The editor session rule of
   /// CloseProject is not part of it.
   [[nodiscard]] auto ProjectCloseBlockReason() const -> QString;
-  /// Closes the loaded project. With @p persist, saves and packs it first
-  /// (ProjectHandler::PersistProjectForClose); without it, the changes since the last save are
-  /// discarded. Returns false, sets the service message, and keeps the project open when
-  /// ProjectCloseBlockReason is not empty, the editor session still has an image or runs a
-  /// close or a persist, or the save fails. On success no project is loaded, and ProjectChanged
-  /// and ProjectEnteredChanged are emitted.
-  bool               CloseProject(bool persist);
+  /// Called after the editor and mount worker finish. A failed save keeps the runtime.
+  void RequestCloseProject(bool persist, SaveCompletion completion);
+  /// Discard a workspace after Maintenance finishes its guarded replacement.
+  bool CloseProjectWithoutSaving();
+  /// Close directly after the editor has settled, optionally saving first.
+  bool CloseProject(bool persist);
 
   // ── Internals used by ProjectHandler / host ────────────────────────────
   void               RefreshTranslations();
@@ -237,8 +269,10 @@ class ProjectModule final : public QObject, public IUiStatusSink {
   void               ClearProjectUiState();
   [[nodiscard]] auto ProjectSwitchBlockReason() const -> QString;
   void               FinalizeEditorSession();
-  /// Calls ProjectLifecycleHooks::stop_mount_scans.
-  void               StopMountScans();
+  /// Seal the editor image and settle prior library writes before completing on the UI thread.
+  void SettleEditorSession(std::function<void(QString)> completion);
+  /// Resume the checkpoint when the editor reports a state change.
+  void EvaluateEditorCheckpoint();
   /// Calls ProjectLifecycleHooks::begin_stop_mount_scans. An invalid future when the hook is
   /// empty.
   auto               BeginStopMountScans() -> std::shared_future<void>;
@@ -250,6 +284,10 @@ class ProjectModule final : public QObject, public IUiStatusSink {
   void StackSaveStateChanged();
   void UnsavedProjectChangesChanged();
   void stackSaveStateChanged();
+  void projectRecoveryChanged();
+  void projectRecoveryRequested();
+  void projectSaveFinished(bool saved, const QString& message);
+  void AutosaveErrorChanged();
   void ServiceStateChanged();
   void RecentProjectsChanged();
   void AcceleratorStateChanged();
@@ -263,6 +301,15 @@ class ProjectModule final : public QObject, public IUiStatusSink {
 
  private:
   void           ClearLightroomImportUnsaved();
+
+  [[nodiscard]] auto FinalProjectCloseBlockReason() const -> QString;
+  void CompleteProjectClose(bool discard_recovery = false);
+  bool               LoadProject(const QString& path, ProjectRecoveryOpenRequest recovery);
+  void SaveOnWriter(bool closing, SaveCompletion completion);
+  void ReportSaveFailure(const QString& error);
+  std::function<void(QString)> editor_checkpoint_completion_;
+  bool editor_finalize_requested_ = false;
+  bool project_save_pending_ = false;
   void           SetAcceleratorPreparationState(bool preparing, const i18n::LocalizedText& status);
   bool           IsAcceleratorWarningAcknowledged() const;
   void           PersistAcceleratorWarningAcknowledgement() const;
@@ -273,7 +320,17 @@ class ProjectModule final : public QObject, public IUiStatusSink {
   // @p error empty; the handler already set the service message.
   bool StartPackedProjectLoad(const std::filesystem::path& projectPath, ProjectEntryMode entryMode,
                               i18n::LocalizedText* error, bool* fileRejected,
-                              bool persistPrevious = true);
+                              bool persistPrevious = true, ProjectRecoveryOpenRequest recovery = {});
+  bool ContinueProjectRecovery(ProjectRecoveryOpenRequest request);
+
+  std::filesystem::path recovery_package_;
+  ProjectEntryMode recovery_entry_mode_ = ProjectEntryMode::kEnter;
+  bool recovery_persist_previous_ = true;
+  std::vector<ProjectRecoveryEntry> recovery_choices_;
+  QString recovery_error_;
+  QPointer<BackgroundTaskController> autosave_tasks_;
+  ProjectAutosaveStatus              autosave_status_;
+  QString                            autosave_task_id_;
 
   ProjectHandler handler_;
   bool           unsaved_stack_changes_ = false;

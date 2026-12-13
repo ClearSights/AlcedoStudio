@@ -1372,25 +1372,38 @@ auto RegisterAutomationLibraryCommands(AutomationCommandRegistry& registry,
     if (!rows.has_value()) {
       return;
     }
-    const int         rating = params.value("rating").toInt();
-    const QVariantMap result = host->library_mutations()->RateTargets(TargetEntries(*rows), rating);
-    const QString     message = result.value(QStringLiteral("message")).toString();
-    if (result.value(QStringLiteral("batch")).toBool()) {
-      if (!result.value(QStringLiteral("started")).toBool()) {
-        SendAutomationOwnerError(reply, AutomationErrorCode::Rejected, message);
-        return;
+    const int rating = params.value("rating").toInt();
+    const auto targets = TargetEntries(*rows);
+    if (targets.size() == 1) {
+      QPointer<AutomationCommandWait> wait = new AutomationCommandWait(std::move(reply), host);
+      const auto start = host->library_mutations()->RequestRatings(
+          targets, rating, [wait](const QVariantMap& result) {
+            if (!wait) {
+              return;
+            }
+            if (result.value(QStringLiteral("success")).toBool()) {
+              wait->SendResult(QJsonObject{{"applied_count", 1},
+                                           {"rating", result.value(QStringLiteral("rating")).toInt()}});
+            } else {
+              wait->SendOwnerError(AutomationErrorCode::Rejected,
+                                   result.value(QStringLiteral("message")).toString());
+            }
+          });
+      if (!start.value(QStringLiteral("started")).toBool()) {
+        wait->SendOwnerError(AutomationErrorCode::Rejected,
+                             start.value(QStringLiteral("message")).toString());
       }
-      reply.SendResult(QJsonObject{{"task_id", result.value(QStringLiteral("taskId")).toString()},
-                                         {"rated_count", static_cast<int>(rows->size())},
-                                         {"rating", rating}});
       return;
     }
-    if (!result.value(QStringLiteral("success")).toBool()) {
+    const QVariantMap result = host->library_mutations()->RequestRatings(targets, rating);
+    const QString     message = result.value(QStringLiteral("message")).toString();
+    if (!result.value(QStringLiteral("started")).toBool()) {
       SendAutomationOwnerError(reply, AutomationErrorCode::Rejected, message);
       return;
     }
-    reply.SendResult(QJsonObject{{"applied_count", 1},
-                                       {"rating", result.value(QStringLiteral("rating")).toInt()}});
+    reply.SendResult(QJsonObject{{"task_id", result.value(QStringLiteral("taskId")).toString()},
+                                 {"rated_count", static_cast<int>(rows->size())},
+                                 {"rating", rating}});
   };
   RegisterOrFail(registry, std::move(rate), &ok, error);
 

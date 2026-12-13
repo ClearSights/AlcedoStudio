@@ -3,6 +3,8 @@
 
 #include "app/project_service.hpp"
 
+#include <limits>
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QMetaObject>
@@ -312,9 +314,9 @@ auto MakeAiSidecarRuntimeService() -> std::shared_ptr<AiSidecarRuntimeService> {
 // Diagnostic summary of the project database: per-table row counts and min/max key ranges
 // (StorageMaintenance::ReadDataSummary). This is NOT a strong integrity check: a mismatch
 // produces a warning, not a load failure. Use data_fingerprint (L3) for semantic verification.
-auto ComputeProjectDataSummary(Storage& storage_service) -> nlohmann::json {
+auto ComputeProjectDataSummary(StorageMaintenance& maintenance) -> nlohmann::json {
   nlohmann::json tables = nlohmann::json::object();
-  for (const auto& table : storage_service.Maintenance().ReadDataSummary()) {
+  for (const auto& table : maintenance.ReadDataSummary()) {
     nlohmann::json entry;
     entry["rows"] = table.rows;
     if (table.min_key.has_value() && table.max_key.has_value()) {
@@ -329,6 +331,24 @@ auto ComputeProjectDataSummary(Storage& storage_service) -> nlohmann::json {
   summary["tables"]  = tables;
   return summary;
 }
+
+/// Build the common metadata from the database that the reader will open.
+auto ProjectMetadata(const std::filesystem::path& db_path,
+                     const std::filesystem::path& meta_path, const std::string& project_uuid,
+                     sl_element_id_t element_id, image_id_t image_id, StorageMaintenance& maintenance)
+    -> nlohmann::json {
+  nlohmann::json metadata = {
+      {"db_path", conv::ToBytes(db_path.wstring())},
+      {"meta_path", conv::ToBytes(meta_path.wstring())},
+      {"project_uuid", project_uuid},
+      {"start_id", element_id},
+      {"image_pool_start_id", image_id},
+      {"data_summary", ComputeProjectDataSummary(maintenance)},
+  };
+  SetProjectMetadataVersion(metadata);
+  return metadata;
+}
+
 
 }  // namespace
 
@@ -399,6 +419,63 @@ ProjectService::~ProjectService() {
   storage_.reset();
 }
 
+void ProjectService::UseRecoveryIdentity(const std::string& uuid) {
+  if (!project_uuid_from_metadata_) {
+    project_uuid_ = uuid;
+  }
+  if (project_uuid_ != uuid) {
+    throw std::runtime_error("The recovery journal has a different project identity");
+  }
+}
+
+void ProjectService::ReplayRecoveryRating(ProjectRatingRecoveryRecord record) {
+  if (record.image_id == 0 || record.image_id > std::numeric_limits<image_id_t>::max() ||
+      record.rating > 5) {
+    throw std::runtime_error("Invalid rating in the project recovery journal");
+  }
+  pool_service_->ApplyStoredFieldEdit(static_cast<image_id_t>(record.image_id),
+                                      [rating = record.rating](Image& image) {
+    if (!image.has_exif_display_.load()) {
+      ExifDisplayMetaData metadata;
+      if (image.has_exif_json_.load()) {
+        metadata.FromJson(image.exif_json_);
+      }
+      metadata.rating_ = rating;
+      image.SetExifDisplayMetaData(std::move(metadata));
+      return;
+    }
+    image.exif_display_.rating_ = rating;
+    image.has_exif_json_ = false;
+  });
+}
+
+void ProjectService::CommitLibraryRating(sl_element_id_t element, image_id_t image, int rating) {
+  if (image == 0 || rating < 0 || rating > 5) {
+    throw std::invalid_argument("Invalid Library rating");
+  }
+  const ProjectRatingRecoveryRecord record{image, static_cast<uint8_t>(rating)};
+  const auto commit = [&] {
+    RequireLibraryImage(element, image);
+    ReplayRecoveryRating(record);
+  };
+  if (recovery_store_) {
+    recovery_store_->CommitRating(record, commit);
+  } else {
+    commit();
+  }
+}
+
+void ProjectService::RequireLibraryImage(sl_element_id_t element, image_id_t image) {
+  if (element == 0) {
+    return;
+  }
+  const auto file = std::dynamic_pointer_cast<SleeveFile>(
+      storage_->GetElementStore().GetElementById(element));
+  if (!file || file->image_id_ != image) {
+    throw std::runtime_error("The Library element no longer refers to this image");
+  }
+}
+
 void ProjectService::SaveProject(const std::filesystem::path& meta_path) {
   if (!sleeve_service_) {
     throw std::runtime_error("SleeveService is not initialized");
@@ -407,16 +484,19 @@ void ProjectService::SaveProject(const std::filesystem::path& meta_path) {
   std::lock_guard lock(save_project_mutex_);
   meta_path_ = meta_path;
 
-  nlohmann::json metadata;
-  metadata["db_path"]              = conv::ToBytes(db_path_.wstring());
-  metadata["meta_path"]            = conv::ToBytes(meta_path_.wstring());
-  metadata["project_uuid"]         = project_uuid_;
-  SetProjectMetadataVersion(metadata);
-  metadata["start_id"]            = sleeve_service_->GetCurrentID();
-  metadata["image_pool_start_id"] = pool_service_->GetCurrentID();
-  metadata["data_summary"]        = ComputeProjectDataSummary(*storage_);
+  WriteProjectMetadata(meta_path_, ProjectMetadata(db_path_, meta_path_, project_uuid_,
+      sleeve_service_->GetCurrentID(), pool_service_->GetCurrentID(), storage_->Maintenance()));
+}
 
-  WriteProjectMetadata(meta_path_, metadata);
+void ProjectService::WritePackageMetadata(const std::filesystem::path& metadata_path,
+                                          const std::filesystem::path& snapshot_path) {
+  Database snapshot(snapshot_path, Database::Access::kReadOnly);
+  StorageMaintenance maintenance(snapshot);
+  // Allocation can continue after capture. A higher next ID is safe, and LoadProject also
+  // checks stored ID bounds before allocating anything.
+  std::lock_guard lock(save_project_mutex_);
+  WriteProjectMetadata(metadata_path, ProjectMetadata(db_path_, meta_path_, project_uuid_,
+      sleeve_service_->GetCurrentID(), pool_service_->GetCurrentID(), maintenance));
 }
 
 void ProjectService::RefreshPackageDataSummary(const std::filesystem::path& meta_path,
@@ -425,7 +505,7 @@ void ProjectService::RefreshPackageDataSummary(const std::filesystem::path& meta
   if (!input) throw std::runtime_error("Cannot read staged project metadata");
   auto metadata = nlohmann::json::parse(input);
   input.close();
-  metadata["data_summary"] = ComputeProjectDataSummary(storage);
+  metadata["data_summary"] = ComputeProjectDataSummary(storage.Maintenance());
   WriteProjectMetadata(meta_path, metadata);
 }
 
@@ -467,7 +547,9 @@ void ProjectService::LoadProject(const std::filesystem::path& meta_path) {
     }
   }
 
-  if (metadata.contains("project_uuid") && metadata.at("project_uuid").is_string()) {
+  project_uuid_from_metadata_ =
+      metadata.contains("project_uuid") && metadata.at("project_uuid").is_string();
+  if (project_uuid_from_metadata_) {
     project_uuid_ = metadata.at("project_uuid").get<std::string>();
   } else {
     project_uuid_ = GenerateProjectUUID();
@@ -546,7 +628,7 @@ void ProjectService::LoadProject(const std::filesystem::path& meta_path) {
 
   if (expected_summary.has_value()) {
     try {
-      nlohmann::json actual_summary = ComputeProjectDataSummary(*storage_);
+      nlohmann::json actual_summary = ComputeProjectDataSummary(storage_->Maintenance());
       if (actual_summary != *expected_summary) {
         qCWarning(diag::projectLog).noquote()
             << "Project data summary differs from saved metadata. This may indicate data "

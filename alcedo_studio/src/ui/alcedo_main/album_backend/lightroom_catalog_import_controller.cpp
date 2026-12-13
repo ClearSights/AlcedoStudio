@@ -152,9 +152,10 @@ void LightroomCatalogImportController::StartRead() {
 
 bool LightroomCatalogImportController::Apply() {
   if (!CanApply()) return false;
-  auto service = project_.handler().project()->GetLightroomCatalogImportService();
-  Run(Phase::Writing, [service = std::move(service), review = std::move(*review_)]() mutable {
-    auto result = service->Apply(review);
+  auto apply = project_.handler().MakeLightroomImportJob();
+  project_.handler().SetLightroomImportAwaitingSave(true);
+  Run(Phase::Writing, [apply = std::move(apply), review = std::move(*review_)]() mutable {
+    auto result = apply(review);
     return Completion{.review = std::move(review), .result = std::move(result)};
   });
   return true;
@@ -219,10 +220,13 @@ void LightroomCatalogImportController::Complete(Completion completion) {
     result_ = std::move(completion.result);
     phase_  = Phase::Result;
     if (result_->status == LightroomImportResult::Status::kApplied) {
-      project_.MarkLightroomImportUnsaved();
       if (!result_->created_folders.empty()) library_.ReloadFolderTree();
       if (!result_->changed_files.empty()) library_.RequestLibraryContentRefresh();
     }
+  }
+  if (writing) {
+    project_.FinishLightroomImportWrite(result_ &&
+                                        result_->status == LightroomImportResult::Status::kApplied);
   }
   tasks_.FinishTask(std::exchange(task_id_, {}),
                     review_ ? BackgroundTaskState::Succeeded : BackgroundTaskState::Failed, error_);

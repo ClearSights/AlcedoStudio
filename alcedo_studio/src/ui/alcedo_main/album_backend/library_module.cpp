@@ -871,6 +871,10 @@ void LibraryModule::NoteRatingsChanged() {
   ScheduleSelectionMarksRead();
 }
 
+void LibraryModule::SetPendingRatingReader(std::function<std::optional<int>(image_id_t)> reader) {
+  pending_rating_ = std::move(reader);
+}
+
 void LibraryModule::NoteMarksChanged(StatsDimensionId dimension) {
   RefreshAfterColumnWrite(PresentationReadsMarks(dimension));
   ScheduleSelectionMarksRead();
@@ -1152,7 +1156,8 @@ auto LibraryModule::ItemFromRow(const AlbumQueryRow& query_row, const AlbumItem&
   item.file_name    = QString::fromUtf8(row.file_name_.c_str());
   item.camera_model = QString::fromUtf8(row.camera_model_.c_str());
   item.lens         = QString::fromUtf8(row.lens_.c_str());
-  item.rating       = row.rating_;
+  item.rating       = pending_rating_ ? pending_rating_(row.image_id_).value_or(row.rating_)
+                                     : row.rating_;
   item.color_labels = row.color_labels_;
   item.photo_flag        = row.photo_flag_;
   item.edited_at_ns      = query_row.edited_at_ns_;

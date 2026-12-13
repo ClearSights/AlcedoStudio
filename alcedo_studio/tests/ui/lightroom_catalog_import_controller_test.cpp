@@ -165,7 +165,7 @@ TEST_F(LightroomCatalogImportControllerTest, ReportsActualCountsAfterCommit) {
   ASSERT_TRUE(Importer().CanShowCollections());
   ASSERT_TRUE(Importer().ShowCollections());
   EXPECT_EQ(host_->folders()->CurrentFolderFsPath().filename(), L"Field");
-  ASSERT_TRUE(host_->project()->SaveProject());
+  ASSERT_TRUE(SaveProjectAndWait(*host_->project()));
   EXPECT_FALSE(host_->project()->HasUnsavedProjectChanges());
   Importer().Dismiss();
   ASSERT_NO_FATAL_FAILURE(Inspect());

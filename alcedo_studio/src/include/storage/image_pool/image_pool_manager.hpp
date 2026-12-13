@@ -100,6 +100,11 @@ class ImagePoolManager {
   void ResizePool(const uint32_t new_capacity);
 
   auto GetCurrentID() -> image_id_t { return id_generator_.GetCurrentID(); }
+  void AdvanceIdPast(image_id_t id) {
+    if (id > id_generator_.GetCurrentID()) {
+      id_generator_.SetStartID(id);
+    }
+  }
 
   void Flush();
   void Clear();

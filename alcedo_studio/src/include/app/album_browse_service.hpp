@@ -225,8 +225,10 @@ class AlbumBrowseService {
 
   /// Creates a folder named @p name in the folder at @p parent_folder_path. A child folder of
   /// the parent that holds @p name refuses it with NameTaken (#1190).
-  [[nodiscard]] auto        CreateFolder(const std::filesystem::path& parent_folder_path,
-                                         const file_name_t&           name) -> AlbumFolderEditResult;
+  [[nodiscard]] auto CreateFolder(const std::filesystem::path& parent_folder_path,
+                                  const file_name_t& name,
+                                  std::optional<sl_element_id_t> recorded_id = {})
+      -> AlbumFolderEditResult;
   /// Removes the folder at @p folder_path and the child folders that no other parent holds; the
   /// photos stay in the library.
   [[nodiscard]] auto        DeleteFolder(const std::filesystem::path& folder_path)

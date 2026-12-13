@@ -109,11 +109,12 @@ auto ProgressDetail(const MountScanProgress& progress) -> QString {
 ProjectMountScanPort::ProjectMountScanPort(
     std::shared_ptr<MountService> mounts, MountFileImporter* importer,
     std::function<void(sl_element_id_t)> on_source_changed,
-    std::function<bool(QString*)>        save_project)
+    std::function<bool(QString*)> save_project, bool use_autosave_for_automatic_scans)
     : mounts_(std::move(mounts)),
       importer_(importer),
       on_source_changed_(std::move(on_source_changed)),
-      save_project_(std::move(save_project)) {
+      save_project_(std::move(save_project)),
+      use_autosave_for_automatic_scans_(use_autosave_for_automatic_scans) {
   if (!mounts_ || importer_ == nullptr || !save_project_) {
     throw std::invalid_argument(
         "ProjectMountScanPort: the mount service, the importer, and the save are required");
@@ -123,6 +124,10 @@ ProjectMountScanPort::ProjectMountScanPort(
 auto ProjectMountScanPort::SaveProject() -> bool {
   QString error;
   return save_project_(&error);
+}
+
+bool ProjectMountScanPort::RequiresImmediatePublication(MountScanTrigger trigger) const {
+  return !use_autosave_for_automatic_scans_ || trigger == MountScanTrigger::kSynchronize;
 }
 
 auto ProjectMountScanPort::ListMounts() -> std::vector<MountSummary> {
@@ -754,11 +759,12 @@ void MountScanCoordinator::StartNextScan() {
 
     // The coordinator joins the worker before it is destroyed (Stop), so `this` outlives the
     // worker. Qt drops a queued call whose receiver is gone.
-    running_->worker = std::thread(
-        [this, generation = generation_, mount_id, port = port_, stop = running_->stop_requested,
-         find_moved_volume = running_->trigger == MountScanTrigger::kProjectOpen ||
-                             running_->trigger == MountScanTrigger::kVolumeChange,
-         ended = std::move(ended)]() mutable {
+    running_->worker =
+        std::thread([this, generation = generation_, mount_id, port = port_,
+                     stop = running_->stop_requested, trigger = running_->trigger,
+                     find_moved_volume = running_->trigger == MountScanTrigger::kProjectOpen ||
+                                         running_->trigger == MountScanTrigger::kVolumeChange,
+                     ended             = std::move(ended)]() mutable {
           MountScanResult result;
           try {
             result = port->ScanMount(
@@ -781,10 +787,10 @@ void MountScanCoordinator::StartNextScan() {
             result.status = MountScanStatus::kStorageFailure;
             result.error  = "unknown error";
           }
-          // #1015: the stored changes reach the project file before the worker ends, so the
-          // close, the load, and the exit, which wait for the worker, never save next to it.
+          // An explicit synchronize replies after publication. A watched scan's durable records
+          // have already notified the timed writer.
           bool save_failed = false;
-          if (MountScanStoredChanges(result)) {
+          if (MountScanStoredChanges(result) && port->RequiresImmediatePublication(trigger)) {
             try {
               save_failed = !port->SaveProject();
             } catch (...) {

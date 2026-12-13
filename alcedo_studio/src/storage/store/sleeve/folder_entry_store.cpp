@@ -84,6 +84,19 @@ auto FolderEntryStore::ReadHeldFiles(sl_element_id_t                  folder_id,
   return ReadChildIds(folder_id, ElementType::FILE, std::move(condition));
 }
 
+auto FolderEntryStore::ReadImportedFileLinks(std::span<const sl_element_id_t> ids) const
+    -> std::vector<std::pair<sl_element_id_t, sl_element_id_t>> {
+  if (ids.empty()) {
+    return {};
+  }
+  auto guard = database_.GetConnectionGuard();
+  auto lock  = guard.Lock();
+  auto query =
+      duckorm::expr::raw("SELECT folder_id, element_id FROM FolderContent WHERE folder_id<>0 AND ");
+  query.append(duckorm::expr::in_list(duckorm::expr::col("element_id"), ids));
+  return FolderMapper(guard.conn_).GetByQuery(query);
+}
+
 auto FolderEntryStore::ReadMountFileFolders(mount_id_t mount_id) const
     -> std::vector<MountFileFolderRow> {
   duckorm::SqlFragment query{

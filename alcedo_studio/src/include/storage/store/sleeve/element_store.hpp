@@ -358,6 +358,8 @@ class ElementStore {
   static void StageNewFolders(duckdb_connection&                              connection,
                               std::span<const std::shared_ptr<SleeveElement>> folders,
                               std::span<const sl_element_id_t>                parents);
+  /// Check a recorded id without loading the element or its file bindings.
+  auto HasElement(sl_element_id_t id) -> bool;
   auto GetElementById(const sl_element_id_t id) -> std::shared_ptr<SleeveElement>;
   // Every element that FolderContent lists under @p folder_id, loaded as GetElementById loads
   // one element (SYNCED, file image binding read), with two queries for the whole folder.

@@ -13,9 +13,11 @@
 #include <memory>
 #include <optional>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "app/sleeve_error.hpp"
+#include "concurrency/thread_pool.hpp"
 #include "image/color_label.hpp"
 #include "image/photo_flag.hpp"
 #include "type/type.hpp"
@@ -117,14 +119,17 @@ class ImageController final : public QObject {
   Q_INVOKABLE QVariantMap GetFocusedImageInspection(uint elementId, uint imageId);
   Q_INVOKABLE QVariantMap GetImageRating(uint elementId, uint imageId);
   Q_INVOKABLE QVariantMap SetImageRating(uint elementId, uint imageId, int rating);
-  // Rates several images at once: one batched image-row update, one stats refresh,
-  // and one project save, instead of one full save per image. Runs on the caller's thread.
+  // Synchronous entry point that waits for the rating worker and portable package.
   Q_INVOKABLE QVariantMap SetImageRatings(const QVariantList& targetEntries, int rating);
   // Same batch as SetImageRatings, but the library shows the new stars at once and the
   // database write and project save run on a worker thread as a background task.
   // Returns {started, taskId, message}; taskId is the RatingUpdate background task.
   // ImageRatingsFinished carries the SetImageRatings result.
   Q_INVOKABLE QVariantMap StartSetImageRatings(const QVariantList& targetEntries, int rating);
+  using RatingCompletion = std::function<void(const QVariantMap&)>;
+  /// Admit a rating and deliver its result on the Qt thread after package publication finishes.
+  auto RequestRatings(const QVariantList& targets, int rating, RatingCompletion completion = {},
+                      bool publish_package = true) -> QVariantMap;
 
   /**
    * @brief Sets (@p on) or clears the color label @p code (0 to 6, see ColorLabel) on every
@@ -193,26 +198,28 @@ class ImageController final : public QObject {
   [[nodiscard]] static auto TargetElementIds(const std::vector<RatingTarget>& targets)
       -> std::vector<sl_element_id_t>;
 
-  // A validated rating batch. `previous_view_ratings_` holds, per target, the rating the
-  // library view showed before the batch (-1 when the view has no row for the target).
+  // A validated rating batch, owned by the request until its completion.
   struct RatingBatch {
     int                          rating_ = 0;
     std::vector<RatingTarget>    targets_{};
-    std::vector<int>             previous_view_ratings_{};
     std::vector<sl_element_id_t> unresolved_element_ids_{};
   };
 
   struct RatingBatchOutcome {
-    std::vector<bool> rated_{};  // per target
+    QString           error_;
+    enum class Write { kFailed, kDurable, kJournalPending };
+    std::vector<Write> writes_{};
     bool              save_ok_ = false;
+    [[nodiscard]] auto HasDurableWrites() const -> bool;
   };
 
   [[nodiscard]] auto PrepareRatingBatch(const QVariantList& targetEntries, int rating,
                                         QVariantMap* error_result) -> std::optional<RatingBatch>;
   [[nodiscard]] static auto PersistRatingBatch(const std::shared_ptr<ProjectService>& project,
-                                               const RatingBatch&                     batch,
-                                               const std::function<bool(QString*)>&   save_job)
+                                               const RatingBatch& batch)
       -> RatingBatchOutcome;
+  void ShowPendingRatings(const RatingBatch& batch);
+  void ReconcilePendingRatings(const RatingBatch& batch, const RatingBatchOutcome& outcome);
   [[nodiscard]] auto FinishRatingBatch(const RatingBatch&        batch,
                                        const RatingBatchOutcome& outcome) -> QVariantMap;
   // Shows ratings[i] for targets[i] in the library view state and the thumbnail model.
@@ -328,7 +335,12 @@ class ImageController final : public QObject {
   SemanticGenerationController* semantic_ = nullptr;
   InteractionPolicyController*  policy_   = nullptr;
   BackgroundTaskController*     background_tasks_ = nullptr;
-  QString                       rating_task_id_{};
+  struct PendingRating {
+    size_t count = 0;
+    int last_committed = -1;
+    int displayed = 0;
+  };
+  std::unordered_map<image_id_t, PendingRating> pending_ratings_;
   bool                          rating_batch_running_ = false;
   QString                       mark_task_id_{};
   std::thread                   mark_worker_{};
@@ -338,6 +350,8 @@ class ImageController final : public QObject {
   MountScanCoordinator*         mount_scans_    = nullptr;
   /// Held from the start of a delete of StartDeleteImages to its end (#1016).
   MountScanHold                 delete_scan_hold_;
+  // The joined worker drains before the controller releases state used by its completions.
+  ThreadPool                    rating_worker_{1};
 };
 
 }  // namespace alcedo::ui

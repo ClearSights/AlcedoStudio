@@ -23,6 +23,7 @@
 #include "app/photo_stack_service.hpp"
 #include "app/project_maintenance_package.hpp"
 #include "app/project_maintenance_service.hpp"
+#include "app/project_recovery_open.hpp"
 #include "storage/mapper/duckorm/duckdb_orm.hpp"
 #include "support/storage_test_access.hpp"
 
@@ -143,6 +144,44 @@ TEST_F(ProjectMaintenanceApplyTest, SuccessfulMaintenancePreservesCompleteHistor
   EXPECT_TRUE(repeat.Findings().empty());
   operation.Finish();
 }
+TEST_F(ProjectMaintenanceApplyTest, VerifiedActivationStartsARecoveryEntryAtTheCleanedPackage) {
+  const auto recovery  = root_ / "recovery";
+  const auto editing   = root_ / "editing";
+  const auto reopening = root_ / "reopening";
+  std::filesystem::create_directory(editing);
+  std::filesystem::create_directory(reopening);
+  const auto editing_result =
+      OpenProjectWithRecovery(recovery, original_, editing, QStringLiteral("editing"));
+  ASSERT_TRUE(editing_result.project);
+  const auto retained_file = *removals_.front().retained_id;
+  auto       element       = std::dynamic_pointer_cast<SleeveFile>(
+      editing_result.project->GetStorage()->GetElementStore().GetElementById(retained_file));
+  ASSERT_TRUE(element);
+  editing_result.project->CommitLibraryRating(retained_file, element->image_id_, 4);
+  const auto                previous = editing_result.project->GetRecoveryStore();
+
+  ProjectMaintenancePackage operation;
+  operation.Apply(editing_result.project, original_, removals_,
+                  previous->editor_journal_directory());
+  const auto activation =
+      OpenProjectWithRecovery(recovery, original_, reopening, QStringLiteral("cleaned"),
+                              {.mode = ProjectRecoveryOpenMode::kOpenSaved});
+  ASSERT_TRUE(activation.project);
+  ASSERT_NO_THROW(operation.VerifyActivatedProject(*activation.project));
+  const auto current = activation.project->GetRecoveryStore();
+  EXPECT_NE(current->journal_path(), previous->journal_path());
+  EXPECT_EQ(activation.project->GetStorage()
+                ->GetImageStore()
+                .GetImageById(element->image_id_)
+                ->exif_display_.rating_,
+            4);
+  EXPECT_EQ(activation.project->GetStorage()->GetElementStore().CountFilesInFolder(0), 1u);
+  previous->Retire(true);
+  EXPECT_FALSE(std::filesystem::exists(previous->journal_path()));
+  EXPECT_TRUE(std::filesystem::exists(current->journal_path()));
+  operation.Finish();
+}
+
 TEST_F(ProjectMaintenanceApplyTest, BackupFailurePerformsNoRemoval) {
   const auto                before = ProjectMaintenancePackage::Digest(original_);
   ProjectMaintenancePackage operation([](auto stage) {

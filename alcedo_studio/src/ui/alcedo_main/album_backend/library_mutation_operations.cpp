@@ -3,6 +3,8 @@
 
 #include "ui/alcedo_main/album_backend/library_mutation_operations.hpp"
 
+#include <utility>
+
 namespace alcedo::ui {
 
 LibraryMutationOperations::LibraryMutationOperations(
@@ -73,7 +75,24 @@ auto LibraryMutationOperations::RateTargetsAsUser(const QVariantList& targets, i
   if (const QString refusal = UserStateChangeRefusal(interaction_policy_); !refusal.isEmpty()) {
     return QVariantMap{{QStringLiteral("success"), false}, {QStringLiteral("message"), refusal}};
   }
-  return RateTargets(targets, rating);
+  if (images_ == nullptr || targets.isEmpty()) {
+    return RequestRatings(targets, rating);
+  }
+  auto result = images_->RequestRatings(targets, rating, {}, false);
+  result.insert(QStringLiteral("batch"), targets.size() > 1);
+  return result;
+}
+
+auto LibraryMutationOperations::RequestRatings(const QVariantList& targets, int rating,
+                                               std::function<void(const QVariantMap&)> completion)
+    -> QVariantMap {
+  if (images_ == nullptr || targets.isEmpty()) {
+    return QVariantMap{{QStringLiteral("started"), false},
+                       {QStringLiteral("message"), tr("No valid image was selected.")}};
+  }
+  QVariantMap result = images_->RequestRatings(targets, rating, std::move(completion));
+  result.insert(QStringLiteral("batch"), targets.size() > 1);
+  return result;
 }
 
 auto LibraryMutationOperations::RateSelectionAsUser(int rating) -> QVariantMap {

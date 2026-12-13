@@ -149,8 +149,13 @@ class ImagePoolService {
   /// @throws std::runtime_error when the pool manager is not initialized.
   auto Contains(image_id_t image_id) -> bool;
 
+  /// Change only the specified fields in storage, then mirror the committed values in a
+  /// resident image. The deterministic edit cannot call the pool or storage.
+  void ApplyStoredFieldEdit(image_id_t id, const std::function<void(Image&)>& edit);
   void Remove(image_id_t image_id);
   void RemoveBatch(std::span<const image_id_t> image_ids);
+  /// Drop cached images whose last persisted file binding was deleted in a Library transaction.
+  void EvictRemovedImages(std::span<const image_id_t> image_ids);
   auto SyncWithStorage() -> ImagePoolSyncStatus;
 
   /// Persist one flag under the pool lock, then publish it to the image.
@@ -173,5 +178,7 @@ class ImagePoolService {
   /// Borrow the mark owner under the pool lock. The operation must not call other pool methods.
   void WithPhotoMarks(const std::function<void(PhotoMarks&)>& operation);
   auto GetCurrentID() -> image_id_t;
+  /// Reserve restored ids before the project admits new imports.
+  void AdvanceIdPast(image_id_t id);
 };
 };  // namespace alcedo

@@ -1212,6 +1212,26 @@
     <message><source>A photo stack command is running.</source><translation>正在执行照片堆叠操作。</translation></message>
     <message><source>Save pending photo stack changes or explicitly close the project with Discard before replacing it.</source><translation>替换项目前，请保存待保存的照片堆叠更改，或明确选择放弃更改并关闭项目。</translation></message>
     <message>
+        <source>Choose how to open the project recovery.</source>
+        <translation>请选择项目恢复方式。</translation>
+    </message>
+    <message>
+        <source>Project recovery</source>
+        <translation>项目恢复</translation>
+    </message>
+    <message>
+        <source>Choose a new .alcd file for the recovery copy.</source>
+        <translation>请选择一个新的 .alcd 文件保存恢复副本。</translation>
+    </message>
+    <message>
+        <source>A project save is already in progress.</source>
+        <translation>项目正在保存。</translation>
+    </message>
+    <message>
+        <source>Saving project...</source>
+        <translation>正在保存项目...</translation>
+    </message>
+    <message>
         <source>The project package changed on disk.</source>
         <translation>磁盘上的项目包已更改。</translation>
     </message>
@@ -3572,6 +3592,26 @@ Original source files on disk will be kept.</source>
     <message><source>Unsaved Project Changes</source><translation>项目有未保存的更改</translation></message>
     <message><source>Save the project before quitting, or discard all changes since the last project save.</source><translation>退出前保存项目，或放弃自上次保存以来的全部项目更改。</translation></message>
     <message><source>Retry Save</source><translation>重试保存</translation></message>
+    <message>
+        <source>Could not save edits. Resolve the save error, then quit again.</source>
+        <translation>无法保存编辑。请先解决保存错误，然后再退出。</translation>
+    </message>
+    <message>
+        <source>Save Failed</source>
+        <translation>保存失败</translation>
+    </message>
+    <message>
+        <source>Saving Project</source>
+        <translation>正在保存项目</translation>
+    </message>
+    <message>
+        <source>Keep Project Open</source>
+        <translation>保持项目打开</translation>
+    </message>
+    <message>
+        <source>Retry</source>
+        <translation>重试</translation>
+    </message>
     <message>
         <location filename="../qml/EditorCloseConfirmDialog.qml" line="+86"/>
         <source>Unsaved Edits</source>
@@ -8419,6 +8459,14 @@ Create a new layer above it and draw the Mask there?</source>
 <context>
     <name>Main</name>
     <message>
+        <source>Automatic project save failed. %1</source>
+        <translation>项目自动保存失败。%1</translation>
+    </message>
+    <message>
+        <source>Retry Save</source>
+        <translation>重试保存</translation>
+    </message>
+    <message>
         <source>All Photos</source>
         <translation>全部图片</translation>
     </message>
@@ -10350,6 +10398,26 @@ CLIP / SigLIP 这类视觉语言模型会把图像和文字映射到同一语义
 <context>
     <name>alcedo::ui::ProjectModule</name>
     <message>
+        <source>Project autosave</source>
+        <translation>项目自动保存</translation>
+    </message>
+    <message>
+        <source>Project package saved</source>
+        <translation>项目文件已保存</translation>
+    </message>
+    <message>
+        <source>Writing the project package</source>
+        <translation>正在写入项目文件</translation>
+    </message>
+    <message>
+        <source>Project changes pending</source>
+        <translation>项目更改等待保存</translation>
+    </message>
+    <message>
+        <source>Recover Project as Copy</source>
+        <translation>将项目恢复为副本</translation>
+    </message>
+    <message>
         <location filename="../album_backend/project_module.cpp" line="+377"/>
         <source>Select Project Package</source>
         <translation>选择项目包</translation>
@@ -10506,6 +10574,10 @@ CLIP / SigLIP 这类视觉语言模型会把图像和文字映射到同一语义
     <message>
         <source>A photo stack command is running.</source>
         <translation>照片堆叠操作正在进行。</translation>
+    </message>
+    <message>
+        <source>Application close was canceled.</source>
+        <translation>已取消退出应用。</translation>
     </message>
     <message>
         <source>Another close is in progress.</source>
@@ -12174,6 +12246,33 @@ The verified backup was restored and reopened.</source>
     <message>
         <source>Darker Gray</source>
         <translation>更深灰色</translation>
+    </message>
+</context>
+<context>
+    <name>ProjectLaunchController</name>
+    <message>
+        <source>Project Recovery</source>
+        <translation>项目恢复</translation>
+    </message>
+    <message>
+        <source>A local recovery is available. Open the saved project or recover the local edits into a separate copy.</source>
+        <translation>发现可恢复的本地更改。可打开已保存的项目，或将本地更改恢复到单独的副本。</translation>
+    </message>
+    <message>
+        <source>Recovery entry</source>
+        <translation>恢复记录</translation>
+    </message>
+    <message>
+        <source>Open Saved Project</source>
+        <translation>打开已保存的项目</translation>
+    </message>
+    <message>
+        <source>Recover as Copy</source>
+        <translation>恢复为副本</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>取消</translation>
     </message>
 </context>
 </TS>

@@ -94,7 +94,7 @@ TEST_F(LibraryPhotoStackIntegrationTest,
   EXPECT_EQ(Cover(), files[0]);
   EXPECT_EQ(Members(), (std::vector{files[0], files[1], files[2]}));
   const auto package = host->project()->handler().package_path();
-  ASSERT_TRUE(host->project()->SaveProject());
+  ASSERT_TRUE(SaveProjectAndWait(*host->project()));
   ASSERT_TRUE(host->project()->CloseProject(false));
   ASSERT_TRUE(LoadPackedProject(*host, package));
   EXPECT_EQ(Cover(), files[0]);
@@ -286,7 +286,7 @@ TEST_F(LibraryPhotoStackIntegrationTest,
   ASSERT_TRUE(image.save(QString::fromStdWString(source.wstring())));
   ASSERT_TRUE(ImportAndWait(*host, {source}));
   EXPECT_EQ(Members(), (std::vector{files[1], files[3], files[2]}));
-  ASSERT_TRUE(host->project()->SaveProject());
+  ASSERT_TRUE(SaveProjectAndWait(*host->project()));
   ExpectSavedProjectInvariants(temp_dir_);
 }
 
@@ -443,7 +443,7 @@ TEST_F(ApplicationModuleHostTestFixture, ImportedRawPhotosCanBeGroupedSavedAndRe
         &label, &error))
         << error;
   }
-  ASSERT_TRUE(backend.project()->SaveProject());
+  ASSERT_TRUE(SaveProjectAndWait(*backend.project()));
   const auto package = backend.project()->handler().package_path();
   // Optional independent package for native visual review. It captures a completed project
   // save only; source RAWs remain the committed test fixtures and no live state is written back.

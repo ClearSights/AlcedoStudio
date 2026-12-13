@@ -1,9 +1,11 @@
 // Copyright 2026 Yurun Zi
 // SPDX-License-Identifier: Apache-2.0
 #include <QFile>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTest>
 #include <QUrl>
+#include <algorithm>
 #include <chrono>
 #include <fstream>
 #include <future>
@@ -11,10 +13,12 @@
 #include "../automation/automation_in_process_session.hpp"
 #include "../support/project_maintenance_fixture.hpp"
 #include "app/mount_service.hpp"
+#include "app/project_maintenance_service.hpp"
 #include "app/project_package_service.hpp"
 #include "sleeve/storage.hpp"
 #include "storage/mapper/sleeve/element/file_mapper.hpp"
 #include "support/storage_test_access.hpp"
+#include "ui/album_backend_test_fixture.hpp"
 #include "ui/alcedo_main/album_backend/application_module_host.hpp"
 #include "ui/alcedo_main/album_backend/folder_controller.hpp"
 #include "ui/alcedo_main/album_backend/mount_scan_coordinator.hpp"
@@ -36,9 +40,8 @@ class ProjectMaintenanceControllerTest : public ::testing::Test {
   }
   void ImportDuplicates(ApplicationModuleHost& host) {
     const auto source = std::filesystem::path(directory_.path().toStdWString()) / "photo.jpg";
-    std::filesystem::copy_file(std::filesystem::path(__FILE__).parent_path().parent_path() /
-                                   "resources/raster/adobe_rgb_exif_r03_no_icc.jpg",
-                               source);
+    const auto resources = std::filesystem::path(TEST_IMG_PATH).parent_path();
+    std::filesystem::copy_file(resources / "raster/adobe_rgb_exif_r03_no_icc.jpg", source);
     ASSERT_NO_FATAL_FAILURE(ImportPhotos(host, {source, source}));
   }
   void ImportPhotos(ApplicationModuleHost& host, const std::vector<image_path_t>& sources) {
@@ -134,7 +137,7 @@ TEST_F(ProjectMaintenanceControllerTest, ConflictingMarkSaveRequiresConfirmation
   ApplicationModuleHost earlier;
   ASSERT_NO_FATAL_FAILURE(Open(earlier));
   ASSERT_NO_FATAL_FAILURE(ImportDuplicates(earlier));
-  ASSERT_TRUE(earlier.project()->SaveProject());
+  ASSERT_TRUE(test::SaveProjectAndWait(*earlier.project()));
   auto& maintenance = *earlier.maintenance();
   EXPECT_FALSE(maintenance.ReopenAfterConflict(true));
   const auto            package    = earlier.project()->handler().package_path();
@@ -148,7 +151,7 @@ TEST_F(ProjectMaintenanceControllerTest, ConflictingMarkSaveRequiresConfirmation
   const auto newer_photo = directory / "newer-photo.jpg";
   std::filesystem::copy_file(directory / "photo.jpg", newer_photo);
   ASSERT_NO_FATAL_FAILURE(ImportPhotos(later, {newer_photo}));
-  ASSERT_TRUE(later.project()->SaveProject());
+  ASSERT_TRUE(test::SaveProjectAndWait(*later.project()));
   const auto newer_digest = ProjectMaintenancePackage::Digest(package);
 
   // An enabled source-change scan is also a Maintenance writer and cannot replace the package.
@@ -323,6 +326,58 @@ TEST_F(ProjectMaintenanceControllerTest, ApplyWaitsForMountWorkerAndRestartsScan
   EXPECT_TRUE(scans.IsStarted());
 }
 
+TEST_F(ProjectMaintenanceControllerTest, MaintenanceWaitsForAnEarlierPackageSave) {
+  using namespace std::chrono_literals;
+  ApplicationModuleHost host;
+  ASSERT_NO_FATAL_FAILURE(Open(host));
+  ASSERT_NO_FATAL_FAILURE(ImportDuplicates(host));
+  const auto id = ScanAndSelect(host);
+  ASSERT_NE(id, 0u);
+  auto&                     handler = host.project()->handler();
+  ProjectMaintenanceService review;
+  ASSERT_TRUE(review.Scan(handler.project()->GetStorage()->GetProjectMaintenanceStore(),
+                          handler.editor_journal_directory()));
+  const std::vector<sl_element_id_t> ids{id};
+  auto                               removals = review.Selection(ids);
+
+  std::promise<void>                 let_writer_continue;
+  const auto                         continuation       = let_writer_continue.get_future().share();
+  bool                               writer_released    = false;
+  const auto                         release_on_failure = qScopeGuard([&] {
+    if (!writer_released) {
+      let_writer_continue.set_value();
+    }
+  });
+  auto                               first = std::make_shared<std::promise<ProjectSaveResult>>();
+  auto                               first_result = first->get_future();
+  handler.RequestSave(false, [first, continuation](ProjectSaveResult result) {
+    first->set_value(std::move(result));
+    continuation.wait();
+  });
+  ASSERT_EQ(first_result.wait_for(15s), std::future_status::ready);
+  ASSERT_TRUE(first_result.get().succeeded());
+
+  auto       second        = std::make_shared<std::promise<ProjectSaveResult>>();
+  const auto second_result = second->get_future().share();
+  handler.RequestSave(false,
+                      [second](ProjectSaveResult result) { second->set_value(std::move(result)); });
+  auto maintenance = std::make_shared<ProjectMaintenancePackage>([second_result](auto stage) {
+    if (stage == MaintenancePackageStage::Backup) {
+      EXPECT_EQ(second_result.wait_for(0ms), std::future_status::ready);
+    }
+  });
+  auto apply       = std::async(std::launch::async,
+                                handler.MakeMaintenanceJob(maintenance, std::move(removals), {}));
+  EXPECT_EQ(apply.wait_for(250ms), std::future_status::timeout);
+  let_writer_continue.set_value();
+  writer_released = true;
+  ASSERT_EQ(apply.wait_for(30s), std::future_status::ready);
+  ASSERT_NO_THROW(apply.get());
+  ASSERT_EQ(second_result.wait_for(0ms), std::future_status::ready);
+  EXPECT_TRUE(second_result.get().succeeded());
+  EXPECT_TRUE(maintenance->BackupVerified());
+}
+
 TEST_F(ProjectMaintenanceControllerTest, MountsStayPausedAfterConflictUntilTheNewerSaveLoads) {
   // A directory notification cannot run the pending scan before Maintenance reaches its
   // stop/restart boundary. The actual mount coordinator still scans on project open.
@@ -337,7 +392,7 @@ TEST_F(ProjectMaintenanceControllerTest, MountsStayPausedAfterConflictUntilTheNe
   ASSERT_TRUE(QTest::qWaitFor(
       [&] { return earlier_mounts->ListMounts().size() == 1 && earlier.IsIdle(); }, 15000));
   const auto mount_folder_id = earlier_mounts->ListMounts().front().record.root_folder_id;
-  ASSERT_TRUE(earlier.project()->SaveProject());
+  ASSERT_TRUE(test::SaveProjectAndWait(*earlier.project()));
   const auto selected = ScanAndSelect(earlier);
   ASSERT_NE(selected, 0);
   auto&                 maintenance = *earlier.maintenance();
@@ -351,7 +406,7 @@ TEST_F(ProjectMaintenanceControllerTest, MountsStayPausedAfterConflictUntilTheNe
   const auto newer_photo = directory / "saved-by-later-session.jpg";
   std::filesystem::copy_file(directory / "photo.jpg", newer_photo);
   ASSERT_NO_FATAL_FAILURE(ImportPhotos(later, {newer_photo}));
-  ASSERT_TRUE(later.project()->SaveProject());
+  ASSERT_TRUE(test::SaveProjectAndWait(*later.project()));
   const auto newer_digest = ProjectMaintenancePackage::Digest(package);
   auto&      later_store =
       later.project()->handler().project()->GetStorage()->GetProjectMaintenanceStore();
@@ -377,11 +432,24 @@ TEST_F(ProjectMaintenanceControllerTest, MountsStayPausedAfterConflictUntilTheNe
   EXPECT_EQ(earlier_mounts->ListMounts().front().present_count, 0);
   ASSERT_EQ(ProjectMaintenancePackage::Digest(package), newer_digest);
 
+  const auto completed_autosaves = [&earlier] {
+    return std::ranges::count_if(earlier.background_tasks()->Tasks(), [](const QVariant& task) {
+      const auto fields = task.toMap();
+      return fields.value("kind") == QStringLiteral("projectAutosave") &&
+             fields.value("state") == QStringLiteral("succeeded");
+    });
+  };
+  const auto saves_before_reload = completed_autosaves();
   QSignalSpy reloaded(earlier.project(), &ProjectModule::ProjectChanged);
   ASSERT_TRUE(maintenance.ReopenAfterConflict(true));
   ASSERT_TRUE(reloaded.wait(15000));
   ASSERT_TRUE(QTest::qWaitFor(
       [&] { return earlier.mount_scans()->IsStarted() && earlier.IsIdle(); }, 15000));
+  ASSERT_EQ(
+      earlier.project()->handler().project()->GetStorage()->GetElementStore().CountFilesInFolder(
+          mount_folder_id),
+      1);
+  ASSERT_TRUE(QTest::qWaitFor([&] { return completed_autosaves() > saves_before_reload; }, 15000));
 
   ProjectPackageService packages;
   std::filesystem::path readback_db, readback_meta;

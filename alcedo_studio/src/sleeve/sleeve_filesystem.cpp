@@ -60,7 +60,8 @@ auto FileSystem::InitRoot() -> bool {
   return true;
 }
 
-auto FileSystem::Create(std::filesystem::path dest, std::wstring filename, ElementType type)
+auto FileSystem::Create(std::filesystem::path dest, std::wstring filename, ElementType type,
+                        std::optional<sl_element_id_t> recorded_id)
     -> std::shared_ptr<SleeveElement> {
   auto dest_element = resolver_.ResolveForWrite(dest);
   if (dest_element->type_ != ElementType::FOLDER) {
@@ -72,7 +73,7 @@ auto FileSystem::Create(std::filesystem::path dest, std::wstring filename, Eleme
       filename = filename + L"@";
     }
   }
-  auto new_id      = id_gen_.GenerateID();
+  auto new_id      = AllocateElementId(recorded_id);
   auto new_element = SleeveElementFactory::CreateElement(type, new_id, filename);
   nodes_.Insert(new_element);
   if (type == ElementType::FOLDER) {
@@ -90,8 +91,9 @@ auto FileSystem::Create(std::filesystem::path dest, std::wstring filename, Eleme
   return new_element;
 }
 
-auto FileSystem::CreateFileInLibrary(file_name_t name) -> std::shared_ptr<SleeveFile> {
-  auto element = Create(L"", std::move(name), ElementType::FILE);
+auto FileSystem::CreateFileInLibrary(file_name_t name, std::optional<sl_element_id_t> recorded_id)
+    -> std::shared_ptr<SleeveFile> {
+  auto element = Create(L"", std::move(name), ElementType::FILE, recorded_id);
   return std::static_pointer_cast<SleeveFile>(element);
 }
 
@@ -360,7 +362,22 @@ auto FileSystem::LiveFile(sl_element_id_t file_id) -> std::shared_ptr<SleeveElem
   return element;
 }
 
-auto FileSystem::CreateFolderIn(sl_element_id_t parent_id, const file_name_t& name)
+auto FileSystem::AllocateElementId(std::optional<sl_element_id_t> recorded_id) -> sl_element_id_t {
+  if (!recorded_id) {
+    return id_gen_.GenerateID();
+  }
+  if (*recorded_id == 0 || nodes_.Find(*recorded_id) ||
+      storage_service_.GetElementStore().HasElement(*recorded_id)) {
+    throw std::runtime_error("The recorded Library element id is already in use");
+  }
+  if (*recorded_id > id_gen_.GetCurrentID()) {
+    id_gen_.SetStartID(*recorded_id);
+  }
+  return *recorded_id;
+}
+
+auto FileSystem::CreateFolderIn(sl_element_id_t parent_id, const file_name_t& name,
+                                std::optional<sl_element_id_t> recorded_id)
     -> std::shared_ptr<SleeveFolder> {
   if (name.empty()) {
     throw std::runtime_error("Filesystem: folder name cannot be empty");
@@ -369,8 +386,8 @@ auto FileSystem::CreateFolderIn(sl_element_id_t parent_id, const file_name_t& na
   if (parent->Contains(name)) {
     throw std::runtime_error("Filesystem: Folder already contains an element with name");
   }
-  const auto new_id = id_gen_.GenerateID();
-  auto       folder = std::static_pointer_cast<SleeveFolder>(
+  const auto new_id = AllocateElementId(recorded_id);
+  auto folder = std::static_pointer_cast<SleeveFolder>(
       SleeveElementFactory::CreateElement(ElementType::FOLDER, new_id, name));
   nodes_.Insert(folder);
   parent->AddElementToMap(folder);

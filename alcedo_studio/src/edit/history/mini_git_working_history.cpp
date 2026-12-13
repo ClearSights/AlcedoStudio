@@ -3,12 +3,18 @@
 
 #include "edit/history/mini_git_working_history.hpp"
 
+#include <QFile>
+#include <QIODevice>
+#include <QSaveFile>
+#include <QString>
+
 #include <algorithm>
 #include <chrono>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <json.hpp>
+#include <span>
 #include <stdexcept>
 #include <utility>
 
@@ -322,7 +328,8 @@ void MiniGitJournal::SetRecords(std::vector<MiniGitJournalRecord> records) {
   next_sequence_ = next;
 }
 
-auto MiniGitJournal::RewriteFileUnlocked(std::string* error) -> bool {
+auto MiniGitJournal::RewriteFileUnlocked(std::span<const MiniGitJournalRecord> records,
+                                         std::string*                          error) -> bool {
   if (path_.empty()) {
     return true;
   }
@@ -331,20 +338,33 @@ auto MiniGitJournal::RewriteFileUnlocked(std::string* error) -> bool {
     if (!parent.empty()) {
       std::filesystem::create_directories(parent);
     }
-    std::ofstream output(path_, std::ios::binary | std::ios::trunc);
-    if (!output.is_open()) {
-      SetError(error, "mini-Git journal file could not be rewritten");
+#ifdef _WIN32
+    QSaveFile output(QString::fromStdWString(path_.native()));
+#else
+    QSaveFile output(QFile::decodeName(path_.native().c_str()));
+#endif
+    // Replace the whole journal only after writing the suffix. A process crash during the
+    // write leaves the original journal available for replay from the published history.
+    if (!output.open(QIODevice::WriteOnly)) {
+      SetError(error, "mini-Git journal file could not be rewritten: " +
+                          output.errorString().toStdString());
       return false;
     }
-    for (const auto& record : records_) {
+    for (const auto& record : records) {
       const auto           payload  = RecordToJSON(record);
       const auto           checksum = ChecksumFor(payload);
       const nlohmann::json frame{{"record", payload}, {"checksum", checksum.ToString()}};
-      output << frame.dump() << '\n';
+      const auto           line = frame.dump() + '\n';
+      const auto           size = static_cast<qint64>(line.size());
+      if (output.write(line.data(), size) != size) {
+        SetError(error,
+                 "mini-Git journal file rewrite failed: " + output.errorString().toStdString());
+        return false;
+      }
     }
-    output.flush();
-    if (!output.good()) {
-      SetError(error, "mini-Git journal file rewrite failed");
+    if (!output.commit()) {
+      SetError(error,
+               "mini-Git journal file replacement failed: " + output.errorString().toStdString());
       return false;
     }
     return true;
@@ -360,12 +380,16 @@ auto MiniGitJournal::TruncateThroughSequence(std::uint64_t last_sequence, std::s
     -> bool {
   std::scoped_lock lock(mutex_);
   try {
-    records_.erase(std::remove_if(records_.begin(), records_.end(),
-                                  [last_sequence](const MiniGitJournalRecord& record) {
-                                    return record.sequence <= last_sequence;
-                                  }),
-                   records_.end());
-    return RewriteFileUnlocked(error);
+    const auto kept =
+        std::ranges::upper_bound(records_, last_sequence, {}, &MiniGitJournalRecord::sequence);
+    if (kept == records_.begin()) {
+      return true;
+    }
+    if (!RewriteFileUnlocked(std::span(kept, records_.end()), error)) {
+      return false;
+    }
+    records_.erase(records_.begin(), kept);
+    return true;
   } catch (const std::exception& e) {
     SetError(error, e.what());
   } catch (...) {
@@ -377,23 +401,11 @@ auto MiniGitJournal::TruncateThroughSequence(std::uint64_t last_sequence, std::s
 auto MiniGitJournal::TruncateMaterialized(std::string* error) -> bool {
   std::scoped_lock lock(mutex_);
   try {
+    if (!path_.empty() && std::filesystem::exists(path_) && !RewriteFileUnlocked({}, error)) {
+      return false;
+    }
     records_.clear();
     // Keep next_sequence_ so later appends never reuse a truncated sequence.
-    if (path_.empty()) {
-      return true;
-    }
-    if (std::filesystem::exists(path_)) {
-      std::ofstream output(path_, std::ios::binary | std::ios::trunc);
-      if (!output.is_open()) {
-        SetError(error, "mini-Git journal file could not be truncated");
-        return false;
-      }
-      output.flush();
-      if (!output.good()) {
-        SetError(error, "mini-Git journal file truncate failed");
-        return false;
-      }
-    }
     return true;
   } catch (const std::exception& e) {
     SetError(error, e.what());
@@ -410,8 +422,11 @@ auto MiniGitJournal::RevokeLastRecord(std::string* error) -> bool {
       SetError(error, "mini-Git journal has no record to revoke");
       return false;
     }
+    if (!RewriteFileUnlocked(std::span(records_).first(records_.size() - 1), error)) {
+      return false;
+    }
     records_.pop_back();
-    return RewriteFileUnlocked(error);
+    return true;
   } catch (const std::exception& e) {
     SetError(error, e.what());
   } catch (...) {

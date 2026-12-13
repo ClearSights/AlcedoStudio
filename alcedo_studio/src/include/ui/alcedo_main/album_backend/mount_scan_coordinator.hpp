@@ -86,6 +86,8 @@ class MountScanPort {
    * @return false when the save failed. An exception counts as a failure.
    */
   virtual auto SaveProject() -> bool                                = 0;
+  /// Whether this scan's reply waits for the portable package.
+  virtual bool RequiresImmediatePublication(MountScanTrigger) const { return true; }
 };
 
 /// The production port: MountService::ScanMount with the import service of the project.
@@ -97,19 +99,22 @@ class ProjectMountScanPort final : public MountScanPort {
   ///        save and the package write, the step that ends a user import. Required.
   ProjectMountScanPort(std::shared_ptr<MountService> mounts, MountFileImporter* importer,
                        std::function<void(sl_element_id_t)> on_source_changed,
-                       std::function<bool(QString*)>        save_project);
+                       std::function<bool(QString*)>        save_project,
+                       bool use_autosave_for_automatic_scans = false);
 
   auto ListMounts() -> std::vector<MountSummary> override;
   auto ScanMount(mount_id_t mount_id, const std::atomic<bool>& stop_requested,
                  const std::function<void(const MountScanProgress&)>& on_progress,
                  bool find_moved_volume) -> MountScanResult override;
   auto SaveProject() -> bool override;
+  bool RequiresImmediatePublication(MountScanTrigger trigger) const override;
 
  private:
   std::shared_ptr<MountService>        mounts_;
   MountFileImporter*                   importer_ = nullptr;
   std::function<void(sl_element_id_t)> on_source_changed_;
   std::function<bool(QString*)>        save_project_;
+  bool                                 use_autosave_for_automatic_scans_;
 };
 
 /// Steady time and single-shot timers of the coordinator. A test advances the time by hand.

@@ -10,6 +10,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <span>
 #include <vector>
 
 namespace alcedo::ui {
@@ -24,6 +25,7 @@ enum class BackgroundTaskKind {
   Export,
   /// Phase 5E: editor session seal/persist while leaving an image.
   EditorSave,
+  ProjectAutosave,
   /// Adjustment Transfer Paste into library targets that are not open in the editor.
   AdjustmentPaste,
   /// Star ratings written to several library images and saved to the project.
@@ -164,8 +166,10 @@ class BackgroundTaskController final : public QObject {
   QVariantList Tasks() const;
   QVariantMap  PrimaryTask() const;
   int          RunningCount() const;
-  /// Active tasks of every kind except @p kind.
+  /// Active producer tasks except @p kind. The project writer has its own lifecycle barrier.
   int          ActiveCountExcept(BackgroundTaskKind kind) const;
+  /// Whether an active task belongs to any of these kinds. UI thread only.
+  [[nodiscard]] bool HasActiveTask(std::span<const BackgroundTaskKind> kinds) const;
   bool         HasBlockingShutdownTasks() const;
 
   // ── QML-facing actions ─────────────────────────────────────────────────

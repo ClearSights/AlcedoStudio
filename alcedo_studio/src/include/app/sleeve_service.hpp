@@ -206,7 +206,8 @@ class SleeveServiceImpl final : public SleeveService {
    * @throws SleeveOperationError when the parent is mounted, and std::runtime_error when
    *         @p parent_path names no live folder. Nothing changes.
    */
-  auto CreateFolderEntry(const std::filesystem::path& parent_path, const file_name_t& name)
+  auto CreateFolderEntry(const std::filesystem::path& parent_path, const file_name_t& name,
+                         std::optional<sl_element_id_t> recorded_id = {})
       -> std::pair<std::optional<FolderTreeEntry>, SyncResult>;
   auto CreateFileInLibrary(const file_name_t& name)
       -> std::pair<std::shared_ptr<SleeveFile>, SyncResult>;

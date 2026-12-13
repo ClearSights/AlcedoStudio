@@ -14,6 +14,7 @@
 #include <QStringList>
 #include <QThread>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <exception>
@@ -61,6 +62,15 @@
 
 namespace alcedo::ui {
 namespace {
+
+/// Tasks that still have a project write after admission. Mount work and editor checkpoints
+/// settle through their owners, which also see writes that have no task entry.
+constexpr std::array kLibraryWriteTasks{
+    BackgroundTaskKind::Import,          BackgroundTaskKind::SemanticGeneration,
+    BackgroundTaskKind::ModelActivation, BackgroundTaskKind::AdjustmentPaste,
+    BackgroundTaskKind::RatingUpdate,    BackgroundTaskKind::LibraryMarkUpdate,
+    BackgroundTaskKind::ImageDelete,      BackgroundTaskKind::AiDenoiseSwitch,
+};
 
 // Weak references to the project services that keep the DuckDB file open. The destructor
 // takes them before ProjectModule is destroyed and reports every service that outlives it.
@@ -181,6 +191,7 @@ ApplicationModuleHost::ApplicationModuleHost(QObject* parent, LifecycleObserver 
   RecordConstruction("CameraProfileLibraryService", camera_profiles_.get());
   camera_profiles_->Start();
   project_ = std::make_unique<ProjectModule>(this);
+  project_->SetAutosaveTasks(background_tasks_.get());
   RecordConstruction("ProjectModule", project_.get());
   // Every project's editor, thumbnail, and export executors resolve LUT references through
   // the library (plan L4).
@@ -373,7 +384,11 @@ ApplicationModuleHost::ApplicationModuleHost(QObject* parent, LifecycleObserver 
     auto save_coordinator   = std::make_shared<alcedo::EditorSaveCheckpointCoordinator>();
     auto session_checkpoint = std::make_shared<EditorSessionCheckpointStore>();
     session_checkpoint->SetServices(EditorSessionCheckpointStore::Services{
-        storage_service, mini_git_journal_path, save_coordinator});
+        storage_service, mini_git_journal_path, save_coordinator,
+        [this]() -> std::shared_ptr<alcedo::ProjectRecoveryStore> {
+          const auto project = project_ ? project_->handler().project() : nullptr;
+          return project ? project->GetRecoveryStore() : nullptr;
+        }});
     auto session_thumbnail =
         std::make_shared<EditorSessionThumbnailPort>(std::move(refresh_focused_thumbnail));
 
@@ -766,7 +781,11 @@ ApplicationModuleHost::ApplicationModuleHost(QObject* parent, LifecycleObserver 
       *interaction_policy_, this);
   RecordConstruction("ProjectMaintenanceController", maintenance_.get());
   application_close_->SetProjectWorkCallbacks([this] { maintenance_->RequestProjectClose(); },
-                                              [this] { return maintenance_->Busy(); });
+                                              [this] {
+    return maintenance_->Busy() || import_export_->ImportRunning() ||
+           import_export_->export_inflight() ||
+           background_tasks_->HasActiveTask(kLibraryWriteTasks);
+  });
   connect(application_close_.get(), &ApplicationCloseCoordinator::WaitingChanged,
           maintenance_.get(), [this] {
             if (!application_close_->waiting()) maintenance_->CancelProjectCloseRequest();
@@ -890,7 +909,7 @@ ApplicationModuleHost::ApplicationModuleHost(QObject* parent, LifecycleObserver 
     if (editor_session) {
       editor_session->clearLastEditedImage();
     }
-    if (editor_session && editor_session->active()) {
+    if (editor_session && (editor_session->active() || editor_session->has_image())) {
       editor_session->Finalize(true);
     }
     if (workspace_router) {
@@ -902,6 +921,27 @@ ApplicationModuleHost::ApplicationModuleHost(QObject* parent, LifecycleObserver 
            (editor_session->active() || editor_session->has_image() ||
             editor_session->close_in_flight() || editor_session->persist_in_flight());
   };
+  lifecycle_hooks.library_writes_pending = [tasks = background_tasks_.get()] {
+    return tasks->HasActiveTask(kLibraryWriteTasks);
+  };
+  connect(background_tasks_.get(), &BackgroundTaskController::TasksChanged, project_.get(),
+          &ProjectModule::EvaluateEditorCheckpoint, Qt::QueuedConnection);
+  lifecycle_hooks.editor_work_pending = [editor = editor_session_.get()] {
+    const auto state = editor->session_state();
+    return editor->close_in_flight() || editor->persist_in_flight() ||
+           state == EditorSessionState::Saving || state == EditorSessionState::Switching;
+  };
+  lifecycle_hooks.editor_checkpoint_error = [editor = editor_session_.get()]() -> QString {
+    const auto state = editor->session_state();
+    if (editor->has_image() || editor->has_pending_recovery() ||
+        state == EditorSessionState::RetainedImageFailure || state == EditorSessionState::Failed) {
+      const auto error = editor->last_error();
+      return error.isEmpty() ? QObject::tr("The editor image cannot be saved.") : error;
+    }
+    return {};
+  };
+  connect(editor_session_.get(), &EditorSessionController::StateChanged, project_.get(),
+          &ProjectModule::EvaluateEditorCheckpoint, Qt::QueuedConnection);
   lifecycle_hooks.clear_project_ui_state = [library = library_.get(), folders = folders_.get(),
                                             import_export = import_export_.get()] {
     if (library) {
@@ -986,11 +1026,6 @@ ApplicationModuleHost::ApplicationModuleHost(QObject* parent, LifecycleObserver 
       emit import_export->exportStateChanged();
     }
   };
-  lifecycle_hooks.stop_mount_scans = [scans = mount_scans_.get()] {
-    if (scans) {
-      scans->Stop();
-    }
-  };
   lifecycle_hooks.begin_stop_mount_scans = [scans = mount_scans_.get()] {
     return scans ? scans->BeginStop() : std::shared_future<void>{};
   };
@@ -1049,7 +1084,7 @@ void ApplicationModuleHost::SyncMountScans() {
   // step of a user import.
   mount_scans_->Start(std::make_shared<ProjectMountScanPort>(
       project->GetMountService(), importer, std::move(on_source_changed),
-      handler.MakeSaveAndPackageJob()));
+      handler.MakeSaveAndPackageJob(), project->GetRecoveryStore() != nullptr));
 }
 
 void ApplicationModuleHost::ShutdownModules() {
@@ -1143,7 +1178,8 @@ void ApplicationModuleHost::ShutdownModules() {
     }
     // A project that the user did not enter (welcome surface preview) has no user changes; its
     // package stays as it is on disk and only the thumbnail cache index is flushed.
-    if (project_) {
+    // An import still awaiting its UI finalizer cannot progress during a synchronous save.
+    if (project_ && (!import_export_ || !import_export_->ImportRunning())) {
       QString ignored_error;
       (void)project_->handler().PersistProjectForClose(&ignored_error);
     }
@@ -1246,6 +1282,9 @@ ApplicationModuleHost::~ApplicationModuleHost() {
 void ApplicationModuleHost::Shutdown() { ShutdownModules(); }
 
 auto ApplicationModuleHost::IsIdle() const -> bool {
+  if (project_ && (project_->project_save_pending() || project_->ProjectLoading())) {
+    return false;
+  }
   if (background_tasks_ &&
       background_tasks_->ActiveCountExcept(BackgroundTaskKind::AgentControl) > 0) {
     return false;

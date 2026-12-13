@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -39,6 +40,7 @@ class FileSystem {
   PathResolver                         resolver_;
   ///@}
 
+  auto AllocateElementId(std::optional<sl_element_id_t> recorded_id) -> sl_element_id_t;
   /// The live folder @p folder_id; throws std::runtime_error otherwise.
   auto LiveFolder(sl_element_id_t folder_id) -> std::shared_ptr<SleeveFolder>;
   /// The live file @p file_id (loaded when the cache does not hold it); throws
@@ -66,10 +68,11 @@ class FileSystem {
    *        file keeps @p filename (a label) and is linked to @p dest and to the library root.
    * @throws std::runtime_error when @p dest names no folder.
    */
-  auto Create(std::filesystem::path dest, std::wstring filename, ElementType type)
-      -> std::shared_ptr<SleeveElement>;
+  auto Create(std::filesystem::path dest, std::wstring filename, ElementType type,
+              std::optional<sl_element_id_t> recorded_id = {}) -> std::shared_ptr<SleeveElement>;
   /// Creates a file named @p name in the library root. Any name is accepted (a label).
-  auto CreateFileInLibrary(file_name_t name) -> std::shared_ptr<SleeveFile>;
+  auto CreateFileInLibrary(file_name_t name, std::optional<sl_element_id_t> recorded_id = {})
+      -> std::shared_ptr<SleeveFile>;
   /**
    * @brief Links the file @p file_id to the folder @p folder_id. Records the link only: the
    *        sync keeps an existing row, so a repeated link needs no read and keeps one row. Loads
@@ -142,7 +145,9 @@ class FileSystem {
    * @throws std::runtime_error when @p parent_id is not a live folder, when @p name is empty, or
    *         when the parent holds an element named @p name.
    */
-  auto CreateFolderIn(sl_element_id_t parent_id, const file_name_t& name)
+  /// Recovery may supply a vacant recorded ID instead of allocating a new ID.
+  auto CreateFolderIn(sl_element_id_t parent_id, const file_name_t& name,
+                      std::optional<sl_element_id_t> recorded_id = {})
       -> std::shared_ptr<SleeveFolder>;
   /// Undo one uncommitted folder creation after its children have been undone. Keeps assigned
   /// IDs consumed and preserves the parent's earlier dirty state. Caller holds the Sleeve lock.

@@ -123,13 +123,15 @@ class MountScanRun {
  public:
   MountScanRun(Storage& storage, SleeveServiceImpl& sleeve_service,
                ImagePoolService& image_pool_service, const MountRootRecord& mount,
-               const MountScanRequest& request, MountScanResult& result)
+               const MountScanRequest& request, MountScanResult& result,
+               const MountRecoveryRecorder& recovery)
       : mounts_(storage.GetMountStore()),
         sleeve_service_(sleeve_service),
         image_pool_service_(image_pool_service),
         mount_(mount),
         request_(request),
-        result_(result) {}
+        result_(result),
+        recovery_(recovery) {}
 
   void Execute(const MountDirectoryListing& listing) {
     const auto records = ReadRecords();
@@ -154,7 +156,11 @@ class MountScanRun {
       result_.status = MountScanStatus::kCanceled;
       return;
     }
-    mounts_.UpdateMountLastScanTime(mount_.id, NowUtc());
+    const auto stamp = NowUtc();
+    RecordMountMutation(recovery_, [&]() -> nlohmann::json {
+      mounts_.UpdateMountLastScanTime(mount_.id, stamp);
+      return {{"op", "mount_scan_time"}, {"mount", mount_.id}, {"time", stamp}};
+    });
     result_.status = MountScanStatus::kComplete;
   }
 
@@ -222,11 +228,6 @@ class MountScanRun {
     for (const auto& returned : changes.returned) {
       place(returned.element_id, returned.relative_path);
     }
-    if (!tree_changes.folders_to_add.empty() || !tree_changes.placements.empty() ||
-        !tree_changes.folders_to_remove.empty()) {
-      RequireSynced(sleeve_service_.ApplyMountTreeChanges(tree_changes));
-    }
-
     std::vector<std::pair<image_id_t, std::wstring>> locations;
     for (const auto& move : changes.moved) {
       locations.emplace_back(files_.at(move.element_id).image_id, move.relative_path);
@@ -234,8 +235,6 @@ class MountScanRun {
     for (const auto& adoption : changes.adopted) {
       locations.emplace_back(ordinary_images_.at(adoption.element_id), adoption.relative_path);
     }
-    WriteImageLocations(image_pool_service_, mount_.root_path, locations);
-
     std::vector<SourceFileRecord> sources;
     for (const auto& update : changes.changed_in_place) {
       sources.push_back(PresentRecord(update.element_id, update.values));
@@ -256,7 +255,16 @@ class MountScanRun {
       record.missing_since = missing_since;
       sources.push_back(std::move(record));
     }
-    mounts_.UpsertSourceFiles(sources);
+    RecordMountMutation(recovery_, [&] {
+      if (!tree_changes.folders_to_add.empty() || !tree_changes.placements.empty() ||
+          !tree_changes.folders_to_remove.empty()) {
+        RequireSynced(sleeve_service_.ApplyMountTreeChanges(tree_changes));
+      }
+      WriteImageLocations(image_pool_service_, mount_.root_path, locations);
+      mounts_.UpsertSourceFiles(sources);
+      return EncodeAppliedMountTree(sleeve_service_, tree_changes, mount_.root_path, locations,
+                                    sources);
+    });
 
     result_.moved_count            = changes.moved.size();
     result_.adopted_count          = changes.adopted.size();
@@ -292,8 +300,8 @@ class MountScanRun {
    * @brief Import the new files in batches: first the files that the comparison read, then the
    *        files of MountScanChangeList::unread_new_files.
    *
-   * A batch reads the fingerprint of each of its unread files, then imports its files, then
-   * writes their source records. The stop request is read before each batch and before each
+   * A batch reads its fingerprints, then the importer stores each photo with its source record.
+   * The stop request is read before each batch and before each
    * fingerprint read, which is before the first write of the batch. A batch that started its
    * import completes.
    *
@@ -318,7 +326,6 @@ class MountScanRun {
       ++batch_;
       const auto                          end = std::min(new_file_count, begin + batch_size);
       std::vector<MountFileImportRequest> requests;
-      std::vector<MountScanSourceValues>  values;
       for (std::size_t index = begin; index < end; ++index) {
         const bool  compared = index < compared_count;
         const auto& relative_path =
@@ -329,8 +336,9 @@ class MountScanRun {
           ++result_.import_failed_count;
           continue;
         }
+        SourceFileRecord source;
         if (compared) {
-          values.push_back(changes.new_files[index].values);
+          source = PresentRecord(0, changes.new_files[index].values);
         } else {
           if (StopRequested()) {
             return false;
@@ -342,24 +350,21 @@ class MountScanRun {
             ++result_.unreadable_count;
             continue;
           }
-          values.push_back(
-              MountScanSourceValues{file.byte_size, file.modified_ns, fingerprint.fingerprint});
+          source = PresentRecord(
+              0, MountScanSourceValues{file.byte_size, file.modified_ns, fingerprint.fingerprint});
         }
         requests.push_back(MountFileImportRequest{PathBelowRoot(mount_.root_path, relative_path),
-                                                  folder->second, mount_.id});
+                                                  folder->second, mount_.id, std::move(source)});
       }
 
-      const auto                    outcomes = request_.importer->ImportMountedFiles(requests);
-      std::vector<SourceFileRecord> sources;
-      for (std::size_t index = 0; index < outcomes.size(); ++index) {
-        if (outcomes[index].element_id.has_value()) {
-          sources.push_back(PresentRecord(*outcomes[index].element_id, values[index]));
+      const auto outcomes = request_.importer->ImportMountedFiles(requests);
+      for (const auto& outcome : outcomes) {
+        if (outcome.element_id) {
+          ++result_.imported_count;
         } else {
           ++result_.import_failed_count;
         }
       }
-      mounts_.UpsertSourceFiles(sources);
-      result_.imported_count += sources.size();
       ReportProgress(new_file_count, end);
     }
     return true;
@@ -377,6 +382,7 @@ class MountScanRun {
   const MountRootRecord&                           mount_;
   const MountScanRequest&                          request_;
   MountScanResult&                                 result_;
+  const MountRecoveryRecorder&                     recovery_;
   std::size_t                                      batch_ = 0;
   std::unordered_map<sl_element_id_t, ScannedFile> files_;
   std::unordered_map<sl_element_id_t, image_id_t>  ordinary_images_;
@@ -414,6 +420,11 @@ MountService::MountService(std::shared_ptr<Storage>           storage,
   }
 }
 
+void MountService::SetRecoveryRecorder(MountRecoveryRecorder recorder) {
+  std::lock_guard lock(operation_mutex_);
+  recovery_recorder_ = std::move(recorder);
+}
+
 auto MountService::CreateMount(const std::filesystem::path& directory) -> mount_id_t {
   std::lock_guard lock(operation_mutex_);
 
@@ -442,24 +453,34 @@ auto MountService::CreateMount(const std::filesystem::path& directory) -> mount_
   auto label             = read_volume_label_(root);
   record.volume_name     = std::move(label.name);
 
-  auto [folder, sync]    = sleeve_service_->CreateMountRootFolder(MountRootName(root), record.id);
-  record.root_folder_id  = folder->element_id_;
-  std::string error      = sync.message_;
-  if (sync.success_) {
-    try {
-      mounts.InsertMountRoot(record);
-      // The volume is reached, but no scan ran: the mount stays kNotScanned until its first
-      // scan, which records the mount point again.
-      SetReachability(record.id, MountReachability::kNotScanned);
-      return record.id;
-    } catch (const std::exception& e) {
-      error = e.what();
+  RecordMountMutation(recovery_recorder_, [&]() -> nlohmann::json {
+    auto [folder, sync]   = sleeve_service_->CreateMountRootFolder(MountRootName(root), record.id);
+    record.root_folder_id = folder->element_id_;
+    std::string error     = sync.message_;
+    if (sync.success_) {
+      try {
+        mounts.InsertMountRoot(record);
+      } catch (const std::exception& e) {
+        error = e.what();
+      }
+      if (error.empty()) {
+        return {{"op", "mount_create"},
+                {"mount", record.id},
+                {"root_id", record.root_folder_id},
+                {"path", EncodeProjectPath(root)},
+                {"volume", record.volume_identity},
+                {"name", record.volume_name},
+                {"folder", QString::fromStdWString(folder->element_name_).toStdString()},
+                {"added", folder->added_time_},
+                {"modified", folder->last_modified_time_}};
+      }
     }
-  }
-  // Take the folder back, so a failed call leaves no mounted folder without a mount.
-  sleeve_service_->RemoveMountTree(record.root_folder_id, record.id, {});
-  throw MountOperationError(MountError::kStorageFailure,
-                            "MountService: the mount was not stored: " + error);
+    sleeve_service_->RemoveMountTree(record.root_folder_id, record.id, {});
+    throw MountOperationError(MountError::kStorageFailure,
+                              "MountService: the mount was not stored: " + error);
+  });
+  SetReachability(record.id, MountReachability::kNotScanned);
+  return record.id;
 }
 
 auto MountService::ScanMount(const MountScanRequest& request) -> MountScanResult {
@@ -509,7 +530,8 @@ auto MountService::ScanMount(const MountScanRequest& request) -> MountScanResult
   }
   result.listed_directories = listing.directories;
 
-  MountScanRun run(*storage_, *sleeve_service_, *image_pool_service_, mount, request, result);
+  MountScanRun run(*storage_, *sleeve_service_, *image_pool_service_, mount, request, result,
+                   recovery_recorder_);
   try {
     run.Execute(listing);
   } catch (const std::exception& e) {
@@ -529,11 +551,14 @@ void MountService::RemoveMount(mount_id_t mount_id) {
     for (const auto& location : mounts.ReadFileLocationsOfMount(mount_id)) {
       file_ids.push_back(location.element_id);
     }
-    const auto sync = sleeve_service_->RemoveMountTree(mount.root_folder_id, mount_id, file_ids);
-    if (!sync.success_) {
-      throw std::runtime_error(sync.message_);
-    }
-    mounts.RemoveMountRoot(mount_id);
+    RecordMountMutation(recovery_recorder_, [&]() -> nlohmann::json {
+      RequireSynced(sleeve_service_->RemoveMountTree(mount.root_folder_id, mount_id, file_ids));
+      mounts.RemoveMountRoot(mount_id);
+      return {{"op", "mount_remove"},
+              {"mount", mount_id},
+              {"root_id", mount.root_folder_id},
+              {"files", file_ids}};
+    });
   } catch (const std::exception& e) {
     throw MountOperationError(
         MountError::kStorageFailure,
@@ -577,8 +602,16 @@ auto MountService::RelocateRootLocked(const MountRootRecord&       mount,
         locations.emplace_back(location.image_id, std::move(*relative_path));
       }
     }
-    mounts.UpdateMountRootLocation(mount.id, root, read_volume_identity_(root));
-    WriteImageLocations(*image_pool_service_, root, locations);
+    const auto volume = read_volume_identity_(root);
+    RecordMountMutation(recovery_recorder_, [&]() -> nlohmann::json {
+      mounts.UpdateMountRootLocation(mount.id, root, volume);
+      WriteImageLocations(*image_pool_service_, root, locations);
+      return {{"op", "mount_relocate"},
+              {"mount", mount.id},
+              {"path", EncodeProjectPath(root)},
+              {"volume", volume},
+              {"locations", EncodeMountLocations(locations)}};
+    });
   } catch (const std::exception& e) {
     throw MountOperationError(
         MountError::kStorageFailure,
@@ -735,14 +768,17 @@ void MountService::LocateMissingFile(sl_element_id_t              element_id,
     }
     changes.placements.push_back(
         MountTreeFilePlacement{element_id, directory, LastName(listed->relative_path)});
-    RequireSynced(sleeve_service_->ApplyMountTreeChanges(changes));
-
-    WriteImageLocations(*image_pool_service_, mount.root_path, {{image_id, listed->relative_path}});
-
+    const std::vector<std::pair<image_id_t, std::wstring>> locations{
+        {image_id, listed->relative_path}};
     const std::vector<SourceFileRecord> records{PresentRecord(
         element_id,
         MountScanSourceValues{listed->byte_size, listed->modified_ns, fingerprint.fingerprint})};
-    mounts.UpsertSourceFiles(records);
+    RecordMountMutation(recovery_recorder_, [&] {
+      RequireSynced(sleeve_service_->ApplyMountTreeChanges(changes));
+      WriteImageLocations(*image_pool_service_, mount.root_path, locations);
+      mounts.UpsertSourceFiles(records);
+      return EncodeAppliedMountTree(*sleeve_service_, changes, mount.root_path, locations, records);
+    });
   } catch (const std::exception& e) {
     throw MountOperationError(
         MountError::kStorageFailure,
@@ -769,14 +805,16 @@ auto MountService::RemoveMissingPhotos(mount_id_t                  mount_id,
   }
 
   try {
-    auto [files, sync] = sleeve_service_->DeleteMissingMountedFiles(mount_id, missing_ids);
-    if (!sync.success_) {
-      throw std::runtime_error(sync.message_);
-    }
-    for (const auto& file : files) {
-      removal.element_ids.push_back(file->element_id_);
-      removal.image_ids.push_back(file->image_id_);
-    }
+    RecordMountMutation(recovery_recorder_, [&]() -> nlohmann::json {
+      auto [files, sync] = sleeve_service_->DeleteMissingMountedFiles(mount_id, missing_ids);
+      RequireSynced(sync);
+      for (const auto& file : files) {
+        removal.element_ids.push_back(file->element_id_);
+        removal.image_ids.push_back(file->image_id_);
+      }
+      image_pool_service_->EvictRemovedImages(removal.image_ids);
+      return {{"op", "mount_remove_missing"}, {"mount", mount_id}, {"files", removal.element_ids}};
+    });
   } catch (const std::exception& e) {
     throw MountOperationError(
         MountError::kStorageFailure,
@@ -786,18 +824,6 @@ auto MountService::RemoveMissingPhotos(mount_id_t                  mount_id,
 
   if (remove_edit_data) {
     remove_edit_data(removal.element_ids);
-  }
-  std::vector<image_id_t> image_ids;
-  std::copy_if(removal.image_ids.begin(), removal.image_ids.end(), std::back_inserter(image_ids),
-               [](image_id_t image_id) { return image_id != 0; });
-  image_pool_service_->RemoveBatch(image_ids);
-  const auto status = image_pool_service_->SyncWithStorage();
-  if (!status.failed_images_.empty()) {
-    const auto& failure = status.failed_images_.front();
-    throw MountOperationError(
-        MountError::kStorageFailure,
-        std::format("MountService: the photos are removed, but the Image row {} was not: {}",
-                    failure.image_id_, failure.message_));
   }
   return removal;
 }
@@ -854,7 +880,10 @@ auto MountService::RecordVolumeReached(const MountRootRecord& mount) -> bool {
   if (label.name == mount.volume_name) {
     return false;
   }
-  storage_->GetMountStore().UpdateMountVolumeName(mount.id, label.name);
+  RecordMountMutation(recovery_recorder_, [&]() -> nlohmann::json {
+    storage_->GetMountStore().UpdateMountVolumeName(mount.id, label.name);
+    return {{"op", "mount_volume"}, {"mount", mount.id}, {"name", label.name}};
+  });
   return true;
 }
 

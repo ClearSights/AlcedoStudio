@@ -90,6 +90,10 @@ class FolderEntryStore {
    */
   auto ReadMountFileFolders(mount_id_t mount_id) const -> std::vector<MountFileFolderRow>;
 
+  /// Album links of imported files as (folder id, file id), excluding the Library root.
+  auto ReadImportedFileLinks(std::span<const sl_element_id_t> file_ids) const
+      -> std::vector<std::pair<sl_element_id_t, sl_element_id_t>>;
+
  private:
   /// The child ids of @p type under @p folder_id that @p condition also selects (an extra
   /// predicate on `fc.element_id`, or an empty fragment).

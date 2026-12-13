@@ -84,6 +84,9 @@ class AiStore {
   // recently wrote. Returns std::nullopt when no active row exists.
   [[nodiscard]] auto GetActiveUnderstanding(sl_element_id_t file_id) const
       -> std::optional<AiDescription>;
+  /// Edit a caption while preserving the other annotation fields and refreshing search text.
+  [[nodiscard]] auto SetManualCaption(sl_element_id_t file, const std::string& caption) const
+      -> bool;
 
   // True when the derived AI-description FTS index exists and exposes its DuckDB
   // `match_bm25` function. Search callers use this to add the BM25 predicate only when
@@ -92,8 +95,8 @@ class AiStore {
   // and may be called from any thread.
   [[nodiscard]] auto HasUnderstandingFtsIndex() const -> bool;
 
-  // Persist a successful image-rating result (1..5 integer). Same upsert/identity
-  // contract as `UpsertUnderstanding`; rejected when `IsValid()` is false (a rating of 0
+  // Persist a successful image-rating result (1..5 integer) with the same identity fields
+  // as `UpsertUnderstanding`. Reject when `IsValid()` is false (a rating of 0
   // is "unset" and never persisted, so a scored image is never confused with an unrated
   // one). Throws on a DuckDB error.
   [[nodiscard]] auto UpsertRating(const AiRating& rating) const -> bool;
@@ -109,6 +112,9 @@ class AiStore {
   // guard as `UpsertRating`; reuses `kInsertRatingFields` (no DDL change). Throws on a
   // DuckDB error.
   [[nodiscard]] auto UpsertRatingReasons(const AiRating& rating) const -> bool;
+  /// Edit the reason on the active annotation, or create a manual annotation for the file.
+  [[nodiscard]] auto SetManualRatingReason(sl_element_id_t file, const std::string& reason) const
+      -> bool;
 
   [[nodiscard]] auto GetRating(sl_element_id_t file_id, const std::string& task_id) const
       -> std::optional<AiRating>;

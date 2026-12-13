@@ -9,6 +9,7 @@
 #include "app/editor_mini_git_commit_writer.hpp"
 #include "app/editor_mini_git_journal_recovery.hpp"
 #include "app/editor_save_checkpoint_coordinator.hpp"
+#include "app/project_editor_recovery.hpp"
 #include "edit/history/mini_git_working_history.hpp"
 #include "edit/history/pipeline_document_checkpoint.hpp"
 #include "storage/store/storage_session.hpp"
@@ -109,10 +110,11 @@ auto MakeEditorSerializedPipelineState(const root_id_t& root_id, head_commit_has
 // ── Materializer ────────────────────────────────────────────────────────────
 
 EditorMiniGitMaterializer::EditorMiniGitMaterializer(
-    std::shared_ptr<Storage>                  storage,
-    std::shared_ptr<EditorSaveCheckpointCoordinator> coordinator)
+    std::shared_ptr<Storage> storage, std::shared_ptr<EditorSaveCheckpointCoordinator> coordinator,
+    std::shared_ptr<ProjectRecoveryStore> recovery)
     : storage_(std::move(storage)),
       coordinator_(std::move(coordinator)),
+      project_recovery_(std::move(recovery)),
       writer_(std::make_unique<EditorMiniGitCommitWriter>(storage_)),
       recovery_(std::make_unique<EditorMiniGitJournalRecovery>(storage_)) {
   if (!storage_) {
@@ -142,9 +144,7 @@ auto EditorMiniGitMaterializer::Materialize(const EditorMiniGitSaveCapture& capt
     return result;
   }
 
-  bool head_moved = false;
-
-  try {
+  const auto commit = [&]() -> std::optional<ProjectRecoveryRecord> {
     auto                     session       = storage_->OpenSession();
     auto&                    graph_service = session.CommitGraph();
     auto               stored_graph = graph_service.LoadGraph(capture.element_id);
@@ -156,17 +156,28 @@ auto EditorMiniGitMaterializer::Materialize(const EditorMiniGitSaveCapture& capt
       prior_chain = stored_graph->ChainHashForHead(prior_head);
     }
 
-    // Normal save: persist the unique in-memory history + pipeline checkpoint.
-    // Never decode WAL records into DuckDB commits — capture.materialization is
-    // already the complete durable snapshot of the unique history instance.
-    auto write_result = writer_->Write(capture.materialization, error);
+    const CommitGraphMaterialization* writes[] = {&capture.materialization};
+    auto record = project_recovery_ ? EncodeEditorCheckpoints(graph_service, writes) : std::nullopt;
+    const auto write_result = writer_->Write(capture.materialization, error);
     if (!write_result.accepted) {
-      result.error = write_result.error;
-      return result;
+      throw std::runtime_error(write_result.error);
     }
-
-    // Verify DB HEAD == capture memory logical HEAD after write.
-    auto reloaded = graph_service.LoadGraph(capture.element_id);
+    result.accepted           = true;
+    result.database_committed = true;
+    result.head_moved =
+        prior_head != capture.working_head || prior_chain != capture.transaction_chain_hash;
+    return record;
+  };
+  try {
+    if (project_recovery_) {
+      project_recovery_->RetryAppend();
+      project_recovery_->CommitGenerated(commit);
+    } else {
+      (void)commit();
+    }
+    // Keep the editor journal if verification or the project append fails.
+    auto session  = storage_->OpenSession();
+    auto reloaded = session.CommitGraph().LoadGraph(capture.element_id);
     if (!reloaded.has_value()) {
       SetError(error, "mini-Git materialize could not reload history after write");
       result.error = error != nullptr ? *error : "reload failed after write";
@@ -187,7 +198,6 @@ auto EditorMiniGitMaterializer::Materialize(const EditorMiniGitSaveCapture& capt
       return result;
     }
 
-    head_moved = prior_head != capture.working_head || prior_chain != capture.transaction_chain_hash;
   } catch (const std::exception& e) {
     SetError(error, e.what());
     result.error = e.what();
@@ -198,13 +208,12 @@ auto EditorMiniGitMaterializer::Materialize(const EditorMiniGitSaveCapture& capt
     return result;
   }
 
-  // DuckDB history + pipeline checkpoint committed successfully.
-  result.accepted           = true;
-  result.database_committed = true;
-  result.head_moved         = head_moved;
-
-  // Clear the entire WAL only after both history and pipeline checkpoint succeed.
-  // On failure leave WAL intact for recovery.
+  if (project_recovery_) {
+    // The live journal owner discards only the captured sequence range after this result.
+    // It can keep records appended while the worker was writing.
+    result.materialized = true;
+    return result;
+  }
   bool truncation_succeeded = false;
   if (!capture.journal_path.empty()) {
     if (truncation_hook_ != nullptr) {
@@ -260,6 +269,15 @@ auto EditorMiniGitMaterializer::RecoverAndMaterialize(sl_element_id_t           
     return result;
   }
 
+  try {
+    if (project_recovery_) {
+      project_recovery_->RetryAppend();
+    }
+  } catch (const std::exception& ex) {
+    result.error = ex.what();
+    SetError(error, result.error);
+    return result;
+  }
   auto recovery_result = recovery_->Recover(element_id, journal_path, error);
   result.accepted      = recovery_result.accepted;
   result.materialized  = recovery_result.materialized;

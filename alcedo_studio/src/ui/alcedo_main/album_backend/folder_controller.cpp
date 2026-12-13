@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "app/album_browse_service.hpp"
+#include "app/project_library_mutations.hpp"
 #include "app/sleeve_error.hpp"
 #include "type/type.hpp"
 #include "ui/alcedo_main/album_backend/folder_controller.hpp"
@@ -706,12 +707,12 @@ uint FolderController::CreateFolderIn(uint parentFolderUiId, const QString& fold
         RefuseFolderEdit(FolderEditRefusal::kUnknownFolder, PL_TEXT("Failed to create folder.")));
     return 0;
   }
-  const auto outcome = CreateFolderAt(parent_path.value(), folderName);
+  const auto outcome = CreateFolderAt(parent_path.value(), folderName, false);
   return outcome.Done() ? static_cast<uint>(outcome.folder_.folder_id_) : 0;
 }
 
-auto FolderController::CreateFolderAt(const std::filesystem::path& parent_path, const QString& name)
-    -> FolderEditOutcome {
+auto FolderController::CreateFolderAt(const std::filesystem::path& parent_path, const QString& name,
+                                      bool publish_package) -> FolderEditOutcome {
   if (auto refusal = FolderEditRefusalOfState(FolderEdit::Create)) {
     return *refusal;
   }
@@ -725,12 +726,18 @@ auto FolderController::CreateFolderAt(const std::filesystem::path& parent_path, 
     return RefuseFolderEdit(FolderEditRefusal::kFailed, PL_TEXT("Folder service is unavailable."));
   }
 
-  const auto result = browse->CreateFolder(parent_path, trimmed->toStdWString());
+  AlbumFolderEditResult result;
+  try {
+    result = CommitLibraryFolder(*project_->handler().project(), LibraryFolderChange::kCreate,
+                                parent_path, trimmed->toStdWString());
+  } catch (const std::exception& error) {
+    return RefuseFolderEdit(FolderEditRefusal::kFailed, PL_TEXT("%1", QString::fromUtf8(error.what())));
+  }
   if (result.status_ != AlbumFolderEditStatus::Done) {
     return RefuseFolderEditStatus(FolderEdit::Create, result.status_, trimmed.value());
   }
 
-  const bool save_ok = SaveProjectState();
+  const bool save_ok = !publish_package || SaveProjectState();
   library_->ReloadFolderTree();
   const auto message =
       PL_TEXT("Created folder %1", album_util::WStringToQString(result.folder_.folder_name_));
@@ -747,11 +754,12 @@ bool FolderController::RenameFolder(uint folderUiId, const QString& newName) {
         RefuseFolderEdit(FolderEditRefusal::kUnknownFolder, PL_TEXT("Failed to rename folder.")));
     return false;
   }
-  return RenameFolderAt(path_opt.value(), newName).Done();
+  return RenameFolderAt(path_opt.value(), newName, false).Done();
 }
 
 auto FolderController::RenameFolderAt(const std::filesystem::path& folder_path,
-                                      const QString&               new_name) -> FolderEditOutcome {
+                                      const QString& new_name, bool publish_package)
+    -> FolderEditOutcome {
   if (auto refusal = FolderEditRefusalOfState(FolderEdit::Rename)) {
     return *refusal;
   }
@@ -765,12 +773,18 @@ auto FolderController::RenameFolderAt(const std::filesystem::path& folder_path,
     return RefuseFolderEdit(FolderEditRefusal::kFailed, PL_TEXT("Folder service is unavailable."));
   }
 
-  const auto result = browse->RenameFolder(folder_path, name->toStdWString());
+  AlbumFolderEditResult result;
+  try {
+    result = CommitLibraryFolder(*project_->handler().project(), LibraryFolderChange::kRename,
+                                folder_path, name->toStdWString());
+  } catch (const std::exception& error) {
+    return RefuseFolderEdit(FolderEditRefusal::kFailed, PL_TEXT("%1", QString::fromUtf8(error.what())));
+  }
   if (result.status_ != AlbumFolderEditStatus::Done) {
     return RefuseFolderEditStatus(FolderEdit::Rename, result.status_, name.value());
   }
 
-  const bool save_ok = SaveProjectState();
+  const bool save_ok = !publish_package || SaveProjectState();
   library_->ReloadFolderTree(
       RemapFolderPath(current_folder_path_, folder_path, result.folder_.folder_path_));
   const auto message = PL_TEXT("Renamed folder to %1", name.value());
@@ -788,12 +802,12 @@ bool FolderController::MoveFolder(uint folderUiId, uint newParentFolderUiId) {
         RefuseFolderEdit(FolderEditRefusal::kUnknownFolder, PL_TEXT("Failed to move folder.")));
     return false;
   }
-  return MoveFolderAt(path_opt.value(), parent_opt.value()).Done();
+  return MoveFolderAt(path_opt.value(), parent_opt.value(), false).Done();
 }
 
 auto FolderController::MoveFolderAt(const std::filesystem::path& folder_path,
-                                    const std::filesystem::path& new_parent_path)
-    -> FolderEditOutcome {
+                                    const std::filesystem::path& new_parent_path,
+                                    bool publish_package) -> FolderEditOutcome {
   if (auto refusal = FolderEditRefusalOfState(FolderEdit::Move)) {
     return *refusal;
   }
@@ -802,12 +816,18 @@ auto FolderController::MoveFolderAt(const std::filesystem::path& folder_path,
     return RefuseFolderEdit(FolderEditRefusal::kFailed, PL_TEXT("Folder service is unavailable."));
   }
 
-  const auto result = browse->MoveFolder(folder_path, new_parent_path);
+  AlbumFolderEditResult result;
+  try {
+    result = CommitLibraryFolder(*project_->handler().project(), LibraryFolderChange::kMove,
+                                folder_path, new_parent_path);
+  } catch (const std::exception& error) {
+    return RefuseFolderEdit(FolderEditRefusal::kFailed, PL_TEXT("%1", QString::fromUtf8(error.what())));
+  }
   if (result.status_ != AlbumFolderEditStatus::Done) {
     return RefuseFolderEditStatus(FolderEdit::Move, result.status_, QString());
   }
 
-  const bool save_ok = SaveProjectState();
+  const bool save_ok = !publish_package || SaveProjectState();
   library_->ReloadFolderTree(
       RemapFolderPath(current_folder_path_, folder_path, result.folder_.folder_path_));
   const auto message = PL_TEXT("Folder moved.");
@@ -824,11 +844,11 @@ void FolderController::DeleteFolder(uint folderUiId) {
         RefuseFolderEdit(FolderEditRefusal::kUnknownFolder, PL_TEXT("Failed to delete folder.")));
     return;
   }
-  static_cast<void>(DeleteFolderAt(path_opt.value()));
+  static_cast<void>(DeleteFolderAt(path_opt.value(), false));
 }
 
-auto FolderController::DeleteFolderAt(const std::filesystem::path& folder_path)
-    -> FolderEditOutcome {
+auto FolderController::DeleteFolderAt(const std::filesystem::path& folder_path,
+                                      bool publish_package) -> FolderEditOutcome {
   if (auto refusal = FolderEditRefusalOfState(FolderEdit::Delete)) {
     return *refusal;
   }
@@ -845,12 +865,18 @@ auto FolderController::DeleteFolderAt(const std::filesystem::path& folder_path)
   const bool deleted_holds_current = IsAtOrBelow(current_folder_path_, folder_path);
   const auto next_path             = deleted_holds_current ? parent_path : std::filesystem::path{};
 
-  const auto result                = browse->DeleteFolder(folder_path);
+  AlbumFolderEditResult result;
+  try {
+    result = CommitLibraryFolder(*project_->handler().project(), LibraryFolderChange::kDelete,
+                                folder_path);
+  } catch (const std::exception& error) {
+    return RefuseFolderEdit(FolderEditRefusal::kFailed, PL_TEXT("%1", QString::fromUtf8(error.what())));
+  }
   if (result.status_ != AlbumFolderEditStatus::Done) {
     return RefuseFolderEditStatus(FolderEdit::Delete, result.status_, QString());
   }
 
-  const bool save_ok = SaveProjectState();
+  const bool save_ok = !publish_package || SaveProjectState();
   library_->ReloadFolderTree(next_path);
   const auto message = PL_TEXT("Folder deleted.");
   ReportFolderEditDone(message, save_ok);

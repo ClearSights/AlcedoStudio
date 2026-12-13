@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "ui/alcedo_main/album_backend/project_maintenance_controller.hpp"
 
+#include <QDebug>
 #include <QMetaObject>
 #include <QMetaType>
 #include <QUrl>
@@ -200,7 +201,10 @@ bool ProjectMaintenanceController::Scan(bool mark_changed_sources) {
                    : failure.isEmpty()
                        ? (complete ? QStringLiteral("review") : QStringLiteral("canceled"))
                        : QStringLiteral("failed");
-          if (package_conflict) (void)project_.BeginStopMountScans();
+          if (package_conflict) {
+            project_.handler().SetAutosavePaused(true);
+            (void)project_.BeginStopMountScans();
+          }
           if (refresh_marks) RefreshSourceChangedEntries();
           model_.Refresh();
           if (!complete) {
@@ -320,6 +324,7 @@ bool ProjectMaintenanceController::BeginApply(std::vector<sl_element_id_t> ids,
         {capability, 0, tr("Project Maintenance is applying reviewed removals.")});
   }
   task_id_ = tasks_.RegisterTask(task);
+  project_.handler().SetAutosavePaused(true);
   mount_worker_ended_ = project_.BeginStopMountScans();
   preparation_timer_.start();
   emit Changed();
@@ -434,15 +439,18 @@ void ProjectMaintenanceController::OpenPublishedProject() {
   state_                = restoring_ ? QStringLiteral("restoring") : QStringLiteral("reopening");
   message_              = tr("Reopening the verified project");
   lifecycle_change_     = true;
-  const bool closed     = !project_.handler().project() || project_.CloseProject(false);
+  if (!replaced_recovery_ && project_.handler().project()) {
+    replaced_recovery_ = project_.handler().project()->GetRecoveryStore();
+  }
+  const bool closed     = !project_.handler().project() || project_.CloseProjectWithoutSaving();
   if (!closed) {
     Restore(project_.ServiceMessage());
     return;
   }
   opening_        = true;
   const auto path = QString::fromStdWString(original_path_.wstring());
-  const bool started =
-      hooks_.reopen_project ? hooks_.reopen_project(path) : launch_.BeginOpen(path);
+  const bool started = hooks_.reopen_project ? hooks_.reopen_project(path)
+                                             : launch_.BeginOpenVerifiedMaintenanceProject(path);
   if (!started) {
     opening_ = false;
     if (restoring_)
@@ -470,6 +478,13 @@ void ProjectMaintenanceController::OnProjectLoadFinished() {
     else
       Restore(QString::fromUtf8(error.what()));
     return;
+  }
+  if (auto replaced = std::move(replaced_recovery_)) {
+    try {
+      replaced->Retire(true);
+    } catch (const std::exception& error) {
+      qWarning() << "Could not remove the previous project recovery files:" << error.what();
+    }
   }
   operation_->Finish();
   if (restoring_) {
@@ -535,7 +550,10 @@ void ProjectMaintenanceController::Fail(const QString& reason, bool recovery,
   } else {
     tasks_.FinishTask(task_id_, BackgroundTaskState::Failed, error_);
     // A restart schedules scans immediately. Their save still belongs to the old workspace.
-    if (!package_conflict) project_.ResumeMountScans();
+    if (!package_conflict) {
+      project_.handler().SetAutosavePaused(false);
+      project_.ResumeMountScans();
+    }
   }
   emit Changed();
   emit Finished(false);

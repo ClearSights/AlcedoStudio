@@ -205,6 +205,16 @@ void ImageStore::StagePhotoMarks(duckdb_connection&              connection,
   }
 }
 
+void ImageStore::ApplyFieldEdit(image_id_t id, const std::function<void(Image&)>& edit) {
+  auto lock = guard_.Lock();
+  auto images = image_mapper_.GetImageById(id);
+  if (images.empty()) {
+    throw std::runtime_error("The Library image no longer exists");
+  }
+  edit(*images.front());
+  image_mapper_.Update(images.front(), id);
+}
+
 void ImageStore::UpdateImages(
     std::span<const std::pair<image_id_t, std::shared_ptr<Image>>> updates) {
   if (updates.empty()) {

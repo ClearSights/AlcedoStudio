@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <functional>
+
 #include <QObject>
 #include <QPointer>
 #include <QString>
@@ -79,6 +81,10 @@ class LibraryMutationOperations final : public QObject {
   /// Accepts 0 through 5. A single write returns its element ID. A batch returns its task result.
   /// Refusals return the owner's message without starting a write.
   Q_INVOKABLE QVariantMap RateSelectionAsUser(int rating);
+
+  /// Admit a rating for a caller that needs the asynchronous publication result.
+  auto RequestRatings(const QVariantList& targets, int rating,
+                      std::function<void(const QVariantMap&)> completion = {}) -> QVariantMap;
   /// Sets (@p on) or clears the color label @p code (0 to 6) on every image of @p targets
   /// through ImageController::StartSetImageColorLabel and returns its result (started, taskId,
   /// message). ImageController::ImageMarksFinished reports the write.

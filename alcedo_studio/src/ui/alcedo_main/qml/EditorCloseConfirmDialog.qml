@@ -18,6 +18,8 @@ Popup {
     property bool busy: false
     property bool pendingProjectSave: false
     property string stackSaveError: ""
+    property bool savingProject: false
+    property string saveFailure: ""
 
     signal saveRequested()
     signal discardRequested()
@@ -73,6 +75,23 @@ Popup {
     function openForClose() {
         root._resolved = false
         root.busy = false
+        root.savingProject = false
+        root.saveFailure = ""
+        root.open()
+    }
+
+    function openForProjectSave() {
+        root._resolved = false
+        root.busy = true
+        root.savingProject = true
+        root.saveFailure = ""
+        root.open()
+    }
+
+    function openForSaveFailure(message) {
+        root._resolved = false
+        root.busy = false
+        root.saveFailure = message || qsTr("Could not save edits. Resolve the save error, then quit again.")
         root.open()
     }
 
@@ -85,7 +104,10 @@ Popup {
             objectName: "editorCloseConfirmTitle"
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
-            text: root.pendingProjectSave ? qsTr("Unsaved Project Changes") : qsTr("Unsaved Edits")
+            text: root.saveFailure ? qsTr("Save Failed")
+                  : root.savingProject ? qsTr("Saving Project")
+                  : root.pendingProjectSave ? qsTr("Unsaved Project Changes")
+                  : qsTr("Unsaved Edits")
             font.family: root.theme ? root.theme.headlineFontFamily : appTheme.headlineFontFamily
             font.pixelSize: appTheme.fontSizeSection
             font.weight: appTheme.fontWeightHeading
@@ -96,8 +118,8 @@ Popup {
             objectName: "editorCloseConfirmBody"
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
-            text: root.busy
-                  ? qsTr("Saving current edits…")
+            text: root.busy ? qsTr("Saving current edits…")
+                  : root.saveFailure ? root.saveFailure
                   : root.pendingProjectSave
                     ? qsTr("Save the project before quitting, or discard all changes since the last project save.")
                     : qsTr("Save edits for the current image before quitting, or discard them.")
@@ -121,10 +143,11 @@ Popup {
 
             DialogActionButton {
                 objectName: "editorCloseCancelButton"
-                text: qsTr("Cancel")
+                visible: !root.savingProject || !!root.saveFailure
+                text: root.saveFailure ? qsTr("Keep Project Open") : qsTr("Cancel")
                 kind: "normal"
                 enabled: !root.busy
-                buttonWidth: appTheme.spaceXl * 4
+                buttonWidth: appTheme.spaceXl * (root.saveFailure ? 6 : 4)
                 buttonHeight: appTheme.iconButtonHitSizeCompact
                 buttonRadius: appTheme.controlRadiusSmall
                 font.weight: appTheme.fontWeightRegular
@@ -138,6 +161,7 @@ Popup {
 
             DialogActionButton {
                 objectName: "editorCloseDiscardButton"
+                visible: !root.savingProject && !root.saveFailure
                 text: qsTr("Discard")
                 kind: "danger"
                 enabled: !root.busy
@@ -155,7 +179,8 @@ Popup {
 
             DialogActionButton {
                 objectName: "editorCloseSaveButton"
-                text: root.stackSaveError.length > 0 ? qsTr("Retry Save") : qsTr("Save")
+                visible: !root.savingProject || !!root.saveFailure
+                text: root.saveFailure || root.stackSaveError ? qsTr("Retry Save") : qsTr("Save")
                 kind: "accent"
                 enabled: !root.busy
                 buttonWidth: appTheme.spaceXl * 4

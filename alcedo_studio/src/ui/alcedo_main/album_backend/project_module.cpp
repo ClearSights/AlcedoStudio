@@ -3,6 +3,7 @@
 
 #include "ui/alcedo_main/album_backend/project_module.hpp"
 
+#include <QMetaObject>
 #include <QDate>
 #include <QDateTime>
 #include <QDir>
@@ -301,6 +302,15 @@ bool ProjectModule::PromptAndCreateProject() {
 }
 
 bool ProjectModule::LoadProject(const QString& metaFileUrlOrPath) {
+  return LoadProject(metaFileUrlOrPath, {});
+}
+
+bool ProjectModule::LoadVerifiedMaintenanceProject(const QString& path) {
+  return LoadProject(path, {.mode = ProjectRecoveryOpenMode::kOpenSaved});
+}
+
+bool ProjectModule::LoadProject(const QString&             metaFileUrlOrPath,
+                                ProjectRecoveryOpenRequest recovery) {
   if (handler_.project_loading()) {
     SetServiceMessageForCurrentProject(PL_TEXT("A project load is already in progress."));
     return false;
@@ -314,8 +324,8 @@ bool ProjectModule::LoadProject(const QString& metaFileUrlOrPath) {
 
   i18n::LocalizedText error;
   bool                file_rejected = false;
-  if (StartPackedProjectLoad(*project_path_opt, ProjectEntryMode::kEnter, &error,
-                             &file_rejected)) {
+  if (StartPackedProjectLoad(*project_path_opt, ProjectEntryMode::kEnter, &error, &file_rejected,
+                             true, std::move(recovery))) {
     return true;
   }
   if (file_rejected) {
@@ -400,6 +410,9 @@ auto ProjectModule::ProjectCloseBlockReason() const -> QString {
   if (handler_.project_loading()) {
     return PL_TEXT("Please wait until project loading finishes.").Render();
   }
+  if (project_save_pending_) {
+    return PL_TEXT("A project save is already in progress.").Render();
+  }
   if (!handler_.project()) {
     return PL_TEXT("No project is loaded yet.").Render();
   }
@@ -408,35 +421,72 @@ auto ProjectModule::ProjectCloseBlockReason() const -> QString {
              : QString{};
 }
 
-bool ProjectModule::CloseProject(bool persist) {
-  if (const QString reason = ProjectCloseBlockReason(); !reason.isEmpty()) {
+auto ProjectModule::FinalProjectCloseBlockReason() const -> QString {
+  const auto reason = ProjectCloseBlockReason();
+  if (reason.isEmpty() && lifecycle_hooks_.editor_session_busy &&
+      lifecycle_hooks_.editor_session_busy()) {
+    return PL_TEXT("Close the editor image before you close the project.").Render();
+  }
+  return reason;
+}
+
+void ProjectModule::RequestCloseProject(bool persist, SaveCompletion completion) {
+  if (const auto reason = FinalProjectCloseBlockReason(); !reason.isEmpty()) {
+    SetServiceMessageForCurrentProject(PL_TEXT("%1", reason));
+    completion(false, reason);
+    return;
+  }
+
+  // The editor and mount scans have finished. Forget the last image of the old project.
+  FinalizeEditorSession();
+  if (!persist) {
+    CompleteProjectClose(true);
+    completion(true, {});
+    return;
+  }
+  project_save_pending_ = true;
+  SetTaskState(PL_TEXT("Saving project..."), 0, false);
+  SaveOnWriter(true, [this, completion = std::move(completion)](bool saved, QString error) {
+    if (saved) {
+      CompleteProjectClose();
+    } else {
+      ReportSaveFailure(error);
+    }
+    completion(saved, error.isEmpty() && !saved ? ServiceMessage() : error);
+  });
+}
+
+bool ProjectModule::CloseProjectWithoutSaving() {
+  if (const auto reason = FinalProjectCloseBlockReason(); !reason.isEmpty()) {
     SetServiceMessageForCurrentProject(PL_TEXT("%1", reason));
     return false;
   }
-  if (lifecycle_hooks_.editor_session_busy && lifecycle_hooks_.editor_session_busy()) {
-    SetServiceMessageForCurrentProject(
-        PL_TEXT("Close the editor image before you close the project."));
+  FinalizeEditorSession();
+  CompleteProjectClose();
+  return true;
+}
+
+bool ProjectModule::CloseProject(bool persist) {
+  if (const auto reason = FinalProjectCloseBlockReason(); !reason.isEmpty()) {
+    SetServiceMessageForCurrentProject(PL_TEXT("%1", reason));
     return false;
   }
-  // The editor has no image, so this only forgets the last edited image of this project and
-  // shows the Library.
   FinalizeEditorSession();
-  // The save and the close need the mount service and the import service without a scan.
-  // ApplicationCloseCoordinator waits for the scan worker before this call, so the join of
-  // StopMountScans has no worker to wait for in the application.
-  StopMountScans();
-  if (persist) {
-    QString error;
-    if (!handler_.PersistProjectForClose(&error)) {
-      if (HasUnsavedStackChanges()) SetStackSaveState(true, error);
-      SetServiceMessageForCurrentProject(error.isEmpty() ? PL_TEXT("Project save failed.")
-                                                         : PL_TEXT("%1", error));
-      SetTaskState(PL_TEXT("Project save failed."), 0, false);
-      ResumeMountScans();
-      return false;
-    }
+  if (auto stopped = BeginStopMountScans(); stopped.valid()) {
+    stopped.wait();
   }
-  handler_.CloseProject();
+  QString error;
+  if (persist && !handler_.PersistProjectForClose(&error)) {
+    ReportSaveFailure(error);
+    ResumeMountScans();
+    return false;
+  }
+  CompleteProjectClose(!persist);
+  return true;
+}
+
+void ProjectModule::CompleteProjectClose(bool discard_recovery) {
+  handler_.CloseProject(discard_recovery);
   SetStackSaveState(false);
   ClearLightroomImportUnsaved();
   welcome_project_path_.clear();
@@ -446,25 +496,48 @@ bool ProjectModule::CloseProject(bool persist) {
   emit ProjectChanged();
   emit projectChanged();
   NotifyProjectEntryStateChanged();
-  return true;
 }
 
 bool ProjectModule::StartPackedProjectLoad(const std::filesystem::path& projectPath,
                                            const ProjectEntryMode       entryMode,
                                            i18n::LocalizedText* error, bool* fileRejected,
-                                           bool persistPrevious) {
+                                           bool persistPrevious, ProjectRecoveryOpenRequest recovery) {
   std::error_code ec;
-  if (!std::filesystem::is_regular_file(projectPath, ec) || ec) {
+  const bool exists = std::filesystem::is_regular_file(projectPath, ec);
+  bool recoverable_missing_package = false;
+  if (!exists && recovery.mode != ProjectRecoveryOpenMode::kOpenSaved) {
+    try {
+      recoverable_missing_package = !ProjectRecoveryStore::Discover(
+          ProjectRecoveryStore::DefaultRoot(), projectPath).empty();
+    } catch (const std::exception& failure) {
+      *error = PL_TEXT("%1", QString::fromUtf8(failure.what()));
+      return false;
+    }
+  }
+  if (!exists && !recoverable_missing_package) {
     *fileRejected = true;
     *error        = PL_TEXT("Project file was not found.");
     return false;
   }
 
   ProjectPackageService package_service;
-  if (!package_service.IsSupportedProjectFile(projectPath)) {
-    *fileRejected = true;
-    *error = PL_TEXT("Unsupported or damaged project package. Choose a valid .alcd file.");
-    return false;
+  if (exists && !package_service.IsSupportedProjectFile(projectPath) &&
+      recovery.mode != ProjectRecoveryOpenMode::kRecoverAsCopy) {
+    bool recoverable = false;
+    if (recovery.mode == ProjectRecoveryOpenMode::kDetect) {
+      try {
+        recoverable = !ProjectRecoveryStore::Discover(ProjectRecoveryStore::DefaultRoot(),
+                                                     projectPath).empty();
+      } catch (const std::exception& failure) {
+        *error = PL_TEXT("%1", QString::fromUtf8(failure.what()));
+        return false;
+      }
+    }
+    if (!recoverable) {
+      *fileRejected = true;
+      *error = PL_TEXT("Unsupported or damaged project package. Choose a valid .alcd file.");
+      return false;
+    }
   }
 
   if (!package_service.IsPackedProjectPath(projectPath)) {
@@ -486,11 +559,111 @@ bool ProjectModule::StartPackedProjectLoad(const std::filesystem::path& projectP
   // The loader thread unpacks the package, so the UI shows the loading state meanwhile.
   const bool started =
       handler_.OpenPackedProject(projectPath, workspace_dir, std::move(workspace_lock),
-                                 project_name, entryMode, persistPrevious);
+                                 project_name, entryMode, persistPrevious, std::move(recovery));
   if (!started) {
     CleanupWorkspaceDirectory(workspace_dir);
   }
   return started;
+}
+
+void ProjectModule::OfferProjectRecovery(std::filesystem::path package, ProjectEntryMode mode,
+                                         bool persist_previous,
+                                         std::vector<ProjectRecoveryEntry> entries, QString error) {
+  recovery_package_ = std::move(package);
+  recovery_entry_mode_ = mode;
+  recovery_persist_previous_ = persist_previous;
+  recovery_choices_ = std::move(entries);
+  recovery_error_ = std::move(error);
+  SetServiceMessageForCurrentProject(PL_TEXT("Choose how to open the project recovery."));
+  SetTaskState(PL_TEXT("Project recovery"), 0, false);
+  emit projectRecoveryChanged();
+  emit projectRecoveryRequested();
+}
+
+auto ProjectModule::RecoveryChoices() const -> QStringList {
+  QStringList choices;
+  for (const auto& entry : recovery_choices_) {
+    const auto info = QFileInfo(PathToQString(entry.directory / "edits.journal"));
+    choices.push_back(info.lastModified().toString(Qt::ISODateWithMs));
+  }
+  return choices;
+}
+
+bool ProjectModule::RecoveryCanOpenSaved() const {
+  return !recovery_package_.empty() && project_pack::IsSupportedProjectFile(recovery_package_);
+}
+
+bool ProjectModule::ContinueProjectRecovery(ProjectRecoveryOpenRequest request) {
+  if (recovery_choices_.empty()) {
+    return false;
+  }
+  i18n::LocalizedText error;
+  bool rejected = false;
+  if (!StartPackedProjectLoad(recovery_package_, recovery_entry_mode_, &error, &rejected,
+                              recovery_persist_previous_, std::move(request))) {
+    recovery_error_ = error.IsEmpty() ? ServiceMessage() : error.Render();
+    emit projectRecoveryChanged();
+    return false;
+  }
+  recovery_error_.clear();
+  emit projectRecoveryChanged();
+  return true;
+}
+
+void ProjectModule::CancelProjectRecovery() {
+  if (recovery_choices_.empty()) {
+    return;
+  }
+  recovery_choices_.clear();
+  recovery_package_.clear();
+  recovery_error_.clear();
+  emit projectRecoveryChanged();
+}
+
+void ProjectModule::ReportProjectRecoveryFailure(QString error) {
+  if (recovery_choices_.empty()) {
+    return;
+  }
+  recovery_error_ = std::move(error);
+  emit projectRecoveryChanged();
+  emit projectRecoveryRequested();
+}
+
+bool ProjectModule::OpenSavedProject() {
+  return ContinueProjectRecovery({ProjectRecoveryOpenMode::kOpenSaved});
+}
+
+bool ProjectModule::RecoverProjectAsCopy(int index) {
+  if (index < 0 || static_cast<size_t>(index) >= recovery_choices_.size()) {
+    return false;
+  }
+  auto suggested = recovery_package_.parent_path() /
+                   (recovery_package_.stem().wstring() + L" recovered.alcd");
+  const auto selected = QFileDialog::getSaveFileName(
+      nullptr, tr("Recover Project as Copy"), PathToQString(suggested), tr("Alcedo Project (*.alcd)"));
+  return RecoverProjectAsCopyTo(index, selected);
+}
+
+bool ProjectModule::RecoverProjectAsCopyTo(int index, const QString& destination) {
+  if (index < 0 || static_cast<size_t>(index) >= recovery_choices_.size()) {
+    return false;
+  }
+  auto path = InputToPath(destination);
+  if (!path) {
+    return false;
+  }
+  if (path->extension().empty()) {
+    *path += ".alcd";
+  }
+  std::error_code exists_error;
+  if (!project_pack::IsPackedProjectPath(*path) || std::filesystem::exists(*path, exists_error) ||
+      exists_error) {
+    recovery_error_ = PL_TEXT("Choose a new .alcd file for the recovery copy.").Render();
+    emit projectRecoveryChanged();
+    return false;
+  }
+  return ContinueProjectRecovery({ProjectRecoveryOpenMode::kRecoverAsCopy,
+                                 recovery_choices_[index].directory, std::move(*path)});
 }
 
 bool ProjectModule::CreateProjectInFolder(const QString& folderUrlOrPath) {
@@ -552,20 +725,19 @@ bool ProjectModule::LightroomImportBusy() const {
   return lifecycle_hooks_.lightroom_import_busy && lifecycle_hooks_.lightroom_import_busy();
 }
 
-void ProjectModule::MarkLightroomImportUnsaved() {
-  if (unsaved_lightroom_import_) return;
-  unsaved_lightroom_import_ = true;
-  emit UnsavedProjectChangesChanged();
+void ProjectModule::FinishLightroomImportWrite(bool committed) {
+  if (committed && !unsaved_lightroom_import_) {
+    unsaved_lightroom_import_ = true;
+    emit UnsavedProjectChangesChanged();
+  }
+  handler_.SetLightroomImportAwaitingSave(unsaved_lightroom_import_);
 }
 
 void ProjectModule::ClearLightroomImportUnsaved() {
   if (!unsaved_lightroom_import_) return;
   unsaved_lightroom_import_ = false;
+  handler_.SetLightroomImportAwaitingSave(false);
   emit UnsavedProjectChangesChanged();
-}
-
-bool ProjectModule::SavePendingProjectChanges() {
-  return unsaved_lightroom_import_ ? SaveProject() : RetryStackSave();
 }
 
 void ProjectModule::SetStackSaveState(bool pending, const QString& diagnostic) {
@@ -595,11 +767,13 @@ void ProjectModule::NoteProjectSaved() {
   if (!StackCommandBusy()) SetStackSaveState(false);
 }
 
-bool ProjectModule::DiscardUnsavedProject() {
-  return !HasUnsavedProjectChanges() || CloseProject(false);
+bool ProjectModule::SaveProject() {
+  return RequestSaveProject([this](bool saved, const QString& message) {
+    emit projectSaveFinished(saved, message);
+  });
 }
 
-bool ProjectModule::SaveProject() {
+bool ProjectModule::RequestSaveProject(SaveCompletion completion) {
   if (LightroomImportBusy()) {
     SetServiceMessageForCurrentProject(PL_TEXT("Please wait for the Lightroom catalog operation to finish."));
     return false;
@@ -612,52 +786,74 @@ bool ProjectModule::SaveProject() {
     SetServiceMessageForCurrentProject(PL_TEXT("Please wait until project loading finishes."));
     return false;
   }
-
+  if (project_save_pending_) {
+    SetServiceMessageForCurrentProject(PL_TEXT("A project save is already in progress."));
+    return false;
+  }
   if (!handler_.project() || handler_.meta_path().empty()) {
-    SetServiceState(false, PL_TEXT("No project is loaded yet."));
+    SetServiceMessageForCurrentProject(PL_TEXT("No project is loaded yet."));
     SetTaskState(PL_TEXT("No project to save."), 0, false);
     return false;
   }
 
-  FinalizeEditorSession();
-
-  // Drop DB rows for models no longer installed locally before the metadata
-  // save + packaging, then refresh the badge/counts so the open app reflects it.
-  if (handler_.PurgeUninstalledSemanticModels()) {
-    if (lifecycle_hooks_.refresh_semantic_state) {
-      lifecycle_hooks_.refresh_semantic_state();
+  project_save_pending_ = true;
+  SetTaskState(PL_TEXT("Saving project..."), 0, false);
+  auto finished = [this, completion = std::move(completion)](bool saved, QString error) {
+    if (saved) {
+      const bool packed = !handler_.package_path().empty();
+      SetServiceMessageForCurrentProject(
+          packed ? PL_TEXT("Project saved and packed to %1", PathToQString(handler_.package_path()))
+                 : PL_TEXT("Project saved to %1", PathToQString(handler_.meta_path())));
+      SetTaskState(packed ? PL_TEXT("Project saved and packed.") : PL_TEXT("Project saved."),
+                   100, false);
+      SetStackSaveState(false);
+      ClearLightroomImportUnsaved();
+      ScheduleIdleTaskStateReset(1200);
+    } else {
+      ReportSaveFailure(error);
     }
-  }
-
-  QString save_error;
-  if (!handler_.PersistCurrentProjectState(&save_error)) {
-    if (HasUnsavedStackChanges()) SetStackSaveState(true, save_error);
-    SetServiceMessageForCurrentProject(PL_TEXT("Project save failed: %1", save_error));
-    SetTaskState(PL_TEXT("Project save failed."), 0, false);
-    return false;
-  }
-
-  QString package_error;
-  if (!handler_.PackageCurrentProjectFiles(&package_error)) {
-    if (HasUnsavedStackChanges()) SetStackSaveState(true, package_error);
-    SetServiceMessageForCurrentProject(package_error.isEmpty()
-                                           ? PL_TEXT("Project saved, but packing failed.")
-                                           : PL_TEXT("%1", package_error));
-    SetTaskState(PL_TEXT("Project packing failed."), 0, false);
-    return false;
-  }
-
-  SetServiceMessageForCurrentProject(
-      handler_.package_path().empty()
-          ? PL_TEXT("Project saved to %1", PathToQString(handler_.meta_path()))
-          : PL_TEXT("Project saved and packed to %1", PathToQString(handler_.package_path())));
-  SetTaskState(handler_.package_path().empty() ? PL_TEXT("Project saved.")
-                                               : PL_TEXT("Project saved and packed."),
-               100, false);
-  SetStackSaveState(false);
-  ClearLightroomImportUnsaved();
-  ScheduleIdleTaskStateReset(1200);
+    const QString message = ServiceMessage();
+    if (completion) {
+      completion(saved, message);
+    }
+  };
+  SettleEditorSession([this, finished = std::move(finished)](QString error) mutable {
+    if (!error.isEmpty()) {
+      project_save_pending_ = false;
+      finished(false, std::move(error));
+      return;
+    }
+    SaveOnWriter(false, std::move(finished));
+  });
   return true;
+}
+
+void ProjectModule::SaveOnWriter(bool closing, SaveCompletion completion) {
+  if ((!closing || handler_.project_entered()) && handler_.PurgeUninstalledSemanticModels() &&
+      !closing && lifecycle_hooks_.refresh_semantic_state) {
+    lifecycle_hooks_.refresh_semantic_state();
+  }
+  QPointer<ProjectModule> self(this);
+  handler_.RequestSave(closing, [self, completion = std::move(completion)](
+                                    ProjectSaveResult result) mutable {
+    if (!self) {
+      return;
+    }
+    QMetaObject::invokeMethod(self, [self, completion = std::move(completion),
+                                    result = std::move(result)] {
+      if (self) {
+        self->project_save_pending_ = false;
+        completion(result.succeeded(), result.error);
+      }
+    }, Qt::QueuedConnection);
+  });
+}
+
+void ProjectModule::ReportSaveFailure(const QString& error) {
+  if (HasUnsavedStackChanges()) SetStackSaveState(true, error);
+  SetServiceMessageForCurrentProject(error.isEmpty() ? PL_TEXT("Project save failed.")
+                                                     : PL_TEXT("%1", error));
+  SetTaskState(PL_TEXT("Project save failed."), 0, false);
 }
 
 // ── Shared internal methods ─────────────────────────────────────────────────
@@ -710,13 +906,74 @@ void ProjectModule::HandleProjectOpened() {
   }
 }
 
+void ProjectModule::OnAutosaveStatus(const ProjectAutosaveStatus& status) {
+  const auto previous = std::exchange(autosave_status_, status);
+  if (autosave_tasks_) {
+    const auto title = tr("Project autosave");
+    if (previous.state == ProjectAutosaveState::kSaving &&
+        status.state == ProjectAutosaveState::kPending && !autosave_task_id_.isEmpty()) {
+      autosave_tasks_->FinishTask(autosave_task_id_, BackgroundTaskState::Succeeded,
+                                  tr("Project package saved"));
+      autosave_task_id_.clear();
+    }
+    if (status.state == ProjectAutosaveState::kIdle) {
+      if (!autosave_task_id_.isEmpty()) {
+        autosave_tasks_->FinishTask(autosave_task_id_, BackgroundTaskState::Succeeded,
+                                    tr("Project package saved"));
+        autosave_task_id_.clear();
+      }
+    } else {
+      const auto state = status.state == ProjectAutosaveState::kFailed ? BackgroundTaskState::Failed
+                         : status.state == ProjectAutosaveState::kSaving
+                             ? BackgroundTaskState::Running
+                             : BackgroundTaskState::Queued;
+      const auto detail = state == BackgroundTaskState::Failed ? status.error
+                          : state == BackgroundTaskState::Running
+                              ? tr("Writing the project package")
+                              : tr("Project changes pending");
+      if (!autosave_task_id_.isEmpty() && previous.state == ProjectAutosaveState::kFailed &&
+          state != BackgroundTaskState::Failed &&
+          !autosave_tasks_->ResumeTask(autosave_task_id_, detail)) {
+        autosave_task_id_.clear();
+      }
+      if (autosave_task_id_.isEmpty()) {
+        BackgroundTaskSnapshot task;
+        task.kind_             = BackgroundTaskKind::ProjectAutosave;
+        task.state_            = state;
+        task.title_            = title;
+        task.detail_           = detail;
+        task.progress_percent_ = -1;
+        task.shutdown_policy_  = BackgroundTaskShutdownPolicy::WaitForFinish;
+        autosave_task_id_      = autosave_tasks_->RegisterTask(task);
+      } else if (state == BackgroundTaskState::Failed) {
+        autosave_tasks_->FinishTask(autosave_task_id_, state, detail);
+      } else {
+        autosave_tasks_->UpdateTaskState(autosave_task_id_, state);
+        autosave_tasks_->UpdateTask(autosave_task_id_, title, detail, -1);
+      }
+    }
+  }
+  if (previous.error != status.error) {
+    emit AutosaveErrorChanged();
+  }
+}
+
 void ProjectModule::ClearProjectUiState() {
+  if (autosave_tasks_ && !autosave_task_id_.isEmpty() &&
+      autosave_status_.state != ProjectAutosaveState::kFailed) {
+    autosave_tasks_->FinishTask(autosave_task_id_, BackgroundTaskState::Canceled);
+  }
+  autosave_task_id_.clear();
+  OnAutosaveStatus({});
   if (lifecycle_hooks_.clear_project_ui_state) {
     lifecycle_hooks_.clear_project_ui_state();
   }
 }
 
 auto ProjectModule::ProjectSwitchBlockReason() const -> QString {
+  if (project_save_pending_) {
+    return PL_TEXT("A project save is already in progress.").Render();
+  }
   if (LightroomImportBusy())
     return PL_TEXT("Please wait for the Lightroom catalog operation to finish.").Render();
   if (unsaved_lightroom_import_)
@@ -737,10 +994,35 @@ void ProjectModule::FinalizeEditorSession() {
   }
 }
 
-void ProjectModule::StopMountScans() {
-  if (lifecycle_hooks_.stop_mount_scans) {
-    lifecycle_hooks_.stop_mount_scans();
+void ProjectModule::SettleEditorSession(std::function<void(QString)> completion) {
+  Q_ASSERT(!editor_checkpoint_completion_);
+  editor_checkpoint_completion_ = std::move(completion);
+  editor_finalize_requested_ = false;
+  EvaluateEditorCheckpoint();
+}
+
+void ProjectModule::EvaluateEditorCheckpoint() {
+  if (!editor_checkpoint_completion_ ||
+      (lifecycle_hooks_.editor_work_pending && lifecycle_hooks_.editor_work_pending())) {
+    return;
   }
+  if (!editor_finalize_requested_) {
+    editor_finalize_requested_ = true;
+    FinalizeEditorSession();
+    if (lifecycle_hooks_.editor_work_pending && lifecycle_hooks_.editor_work_pending()) {
+      return;
+    }
+  }
+
+  QString error = lifecycle_hooks_.editor_checkpoint_error
+                      ? lifecycle_hooks_.editor_checkpoint_error()
+                      : QString{};
+  if (error.isEmpty() && lifecycle_hooks_.library_writes_pending &&
+      lifecycle_hooks_.library_writes_pending()) {
+    return;
+  }
+  auto completion = std::exchange(editor_checkpoint_completion_, {});
+  completion(std::move(error));
 }
 
 auto ProjectModule::BeginStopMountScans() -> std::shared_future<void> {

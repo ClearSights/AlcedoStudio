@@ -17,6 +17,7 @@ set(HISTORY_SRCS
 def_library(PipelineHistory
     SOURCES ${HISTORY_SRCS}
     PUBLIC_DEPS Image TimeProvider JSON EditPipeline EditGraph ThreadPool
+    PRIVATE_DEPS Qt6::Core
 )
 
 # GPU-free render geometry: coordinate spaces, resolver, sampling plans. No CUDA.

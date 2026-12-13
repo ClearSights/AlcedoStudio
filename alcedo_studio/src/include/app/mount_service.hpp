@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "app/image_pool_service.hpp"
+#include "app/project_mount_recovery.hpp"
 #include "app/mount_file_importer.hpp"
 #include "app/sleeve_service.hpp"
 #include "sleeve/storage.hpp"
@@ -254,6 +255,9 @@ class MountService {
    */
   auto CreateMount(const std::filesystem::path& directory) -> mount_id_t;
 
+  /// Bind the project recorder before exposing this owner to scan workers.
+  void SetRecoveryRecorder(MountRecoveryRecorder recorder);
+
   /**
    * @brief List the root directory of a mount, compare it with the stored records, and apply the
    *        changes (Mounted Folder Plan, sections 2.4 and 2.6).
@@ -382,6 +386,8 @@ class MountService {
   VolumeMountPointList                              list_volumes_;
   VolumeIdentityReader                              read_volume_identity_;
   VolumeLabelReader                                 read_volume_label_;
+
+  MountRecoveryRecorder                             recovery_recorder_;
 
   /// Serializes CreateMount, ScanMount, RemoveMount, RelocateRoot, LocateMissingFile, and
   /// RemoveMissingPhotos.

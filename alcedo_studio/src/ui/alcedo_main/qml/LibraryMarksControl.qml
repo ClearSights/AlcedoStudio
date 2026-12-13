@@ -34,7 +34,6 @@ Rectangle {
     // A write was refused or did not start; @p message says why.
     signal messageRequested(string message)
     // The rating of one photo was saved at once (a batch reports through ImageController).
-    signal ratingApplied()
 
     readonly property var marks: appModules.library.selectionMarks
     readonly property int markedCount: marks ? marks.count : 0
@@ -100,15 +99,12 @@ Rectangle {
         if (!controlsEnabled)
             return
         const result = appModules.libraryMutations.RateTargetsAsUser(targets(), rating)
-        const batch = result && result.batch === true
-        const ok = result && (batch ? result.started === true : result.success === true)
+        const ok = result && result.started === true
         if (!ok) {
             if (result && result.message)
                 root.messageRequested(result.message)
             return
         }
-        if (!batch)
-            root.ratingApplied()
     }
 
     function toggleColorLabel(code) {
