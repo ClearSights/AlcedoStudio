@@ -385,8 +385,7 @@ TEST_F(LibraryPhotoStackIntegrationTest,
   EXPECT_TRUE(display_resets.isEmpty());
 }
 TEST_F(ApplicationModuleHostTestFixture, ImportedRawPhotosCanBeGroupedSavedAndReopened) {
-  const auto source_dir = std::filesystem::path(__FILE__).parent_path().parent_path() /
-                          "resources/sample_images/ci_rawfiles";
+  const auto source_dir = std::filesystem::path(TEST_IMG_PATH) / "ci_rawfiles";
   std::vector<std::filesystem::path> sources;
   int                                arw = 0, dng = 0;
   for (const auto& entry : std::filesystem::directory_iterator(source_dir)) {

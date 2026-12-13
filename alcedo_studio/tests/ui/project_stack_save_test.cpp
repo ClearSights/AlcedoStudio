@@ -108,6 +108,7 @@ TEST_F(ProjectStackSaveTest, ExplicitDiscardLeavesTheLastSavedPackageUnchanged) 
   ApplicationCloseCoordinator close(nullptr, nullptr, host->project());
   QSignalSpy finished(&close, &ApplicationCloseCoordinator::ApplicationCloseFinished);
   close.BeginDiscard();
+  ASSERT_TRUE(WaitForSignal(finished));
   EXPECT_EQ(finished.count(), 1);
   EXPECT_FALSE(host->project()->handler().project());
   EXPECT_FALSE(host->project()->HasUnsavedStackChanges());

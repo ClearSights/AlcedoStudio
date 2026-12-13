@@ -299,15 +299,18 @@ TEST_F(LibraryMutationOperationsTest, EmptySelectionRatesOpenPhotoOnlyInEditor) 
   ASSERT_EQ(host.library()->Thumbnails().size(), 1);
   EXPECT_NE(host.library()->Thumbnails().front().toMap().value("elementId").toUInt(), photo.file_id_);
 
+  QSignalSpy finished(host.images(), &ImageController::ImageRatingsFinished);
   const QVariantMap result = operations.RateSelectionAsUser(3);
-  EXPECT_TRUE(result.value("success").toBool());
+  ASSERT_TRUE(result.value("started").toBool());
   EXPECT_EQ(result.value("elementId").toUInt(), photo.file_id_);
+  ASSERT_TRUE(WaitForSignal(finished));
+  EXPECT_TRUE(finished.first().first().toMap().value("success").toBool());
   ExpectStoredRating(host, photo, 3);
 
   router.OpenLibrary();
-  EXPECT_FALSE(operations.RateSelectionAsUser(4).value("success").toBool());
+  EXPECT_FALSE(operations.RateSelectionAsUser(4).value("started").toBool());
   router.OpenEditor(0, 0);
-  EXPECT_FALSE(operations.RateSelectionAsUser(4).value("success").toBool());
+  EXPECT_FALSE(operations.RateSelectionAsUser(4).value("started").toBool());
   ExpectStoredRating(host, photo, 3);
 }
 
