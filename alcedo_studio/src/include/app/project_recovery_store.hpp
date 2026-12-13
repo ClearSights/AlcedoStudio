@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,19 @@ namespace alcedo {
 struct ProjectRatingRecoveryRecord {
   uint64_t image_id;
   uint8_t  rating;
+};
+
+enum class ProjectRecoveryOperation : uint8_t { kRating = 1, kLibrary = 2 };
+
+struct ProjectRecoveryRecord {
+  ProjectRecoveryOperation operation;
+  QByteArray               payload;
+};
+
+/// The database update succeeded and the local record is waiting for a durable flush.
+class ProjectRecoveryWriteFailed : public std::runtime_error {
+ public:
+  using std::runtime_error::runtime_error;
 };
 
 /// A package identity and the journal byte offset through which its database was captured.
@@ -54,6 +68,8 @@ class ProjectRecoveryStore {
  public:
   using Mutation     = std::function<void()>;
   using ReplayRating = std::function<void(ProjectRatingRecoveryRecord)>;
+  using ReplayRecord = std::function<void(const ProjectRecoveryRecord&)>;
+  using CommittedRecord = std::function<std::optional<ProjectRecoveryRecord>()>;
 
   [[nodiscard]] static auto DefaultRoot() -> std::filesystem::path;
   /// A fresh local entry takes ownership of a verified private package already on the root volume.
@@ -85,6 +101,9 @@ class ProjectRecoveryStore {
   /// Run the storage owner operation, then append and flush its validated recovery record.
   /// Every later mutation and capture fails until a failed append is retried successfully.
   void               CommitRating(ProjectRatingRecoveryRecord record, const Mutation& mutation);
+  /// Commit known values or collect the successfully changed targets under the capture lock.
+  void               Commit(const ProjectRecoveryRecord& record, const Mutation& mutation);
+  void               CommitGenerated(const CommittedRecord& mutation);
   /// Flush the same record again without running its database mutation a second time.
   void               RetryAppend();
   /// Capture while replayable commits are excluded and return the exact durable journal offset.
@@ -94,6 +113,8 @@ class ProjectRecoveryStore {
   void               RecordPublished(ProjectRecoveryPublication publication);
   /// Replay complete records after a verified offset through the original storage owners.
   void               Replay(uint64_t offset, const ReplayRating& apply) const;
+  void               ReplayRecords(uint64_t offset, const ReplayRecord& apply) const;
+  static auto        DecodeRating(const QByteArray& payload) -> ProjectRatingRecoveryRecord;
   /// Retire when fully published, or after an explicitly recovered copy has opened.
   void               Retire(bool recovered_copy = false);
 
@@ -101,6 +122,7 @@ class ProjectRecoveryStore {
   ProjectRecoveryStore(std::filesystem::path root, ProjectRecoveryEntry entry,
                        project_pack::ProjectWorkspaceLock lock);
   void                               AppendPending();
+  void                               FlushCommittedRecord(QByteArray frame);
   void                               RequireReady() const;
   void                               WriteEntry(const ProjectRecoveryEntry& entry) const;
 

@@ -459,10 +459,51 @@ void ProjectService::UseRecoveryIdentity(const std::string& uuid) {
 }
 
 void ProjectService::ReplayRecoveryRating(ProjectRatingRecoveryRecord record) {
-  if (record.image_id == 0 || record.image_id > std::numeric_limits<image_id_t>::max()) {
+  if (record.image_id == 0 || record.image_id > std::numeric_limits<image_id_t>::max() ||
+      record.rating > 5) {
     throw std::runtime_error("Invalid rating in the project recovery journal");
   }
-  storage_->GetImageStore().SetRating(static_cast<image_id_t>(record.image_id), record.rating);
+  pool_service_->ApplyStoredFieldEdit(static_cast<image_id_t>(record.image_id),
+                                      [rating = record.rating](Image& image) {
+    if (!image.has_exif_display_.load()) {
+      ExifDisplayMetaData metadata;
+      if (image.has_exif_json_.load()) {
+        metadata.FromJson(image.exif_json_);
+      }
+      metadata.rating_ = rating;
+      image.SetExifDisplayMetaData(std::move(metadata));
+      return;
+    }
+    image.exif_display_.rating_ = rating;
+    image.has_exif_json_ = false;
+  });
+}
+
+void ProjectService::CommitLibraryRating(sl_element_id_t element, image_id_t image, int rating) {
+  if (image == 0 || rating < 0 || rating > 5) {
+    throw std::invalid_argument("Invalid Library rating");
+  }
+  const ProjectRatingRecoveryRecord record{image, static_cast<uint8_t>(rating)};
+  const auto commit = [&] {
+    RequireLibraryImage(element, image);
+    ReplayRecoveryRating(record);
+  };
+  if (recovery_store_) {
+    recovery_store_->CommitRating(record, commit);
+  } else {
+    commit();
+  }
+}
+
+void ProjectService::RequireLibraryImage(sl_element_id_t element, image_id_t image) {
+  if (element == 0) {
+    return;
+  }
+  const auto file = std::dynamic_pointer_cast<SleeveFile>(
+      storage_->GetElementStore().GetElementById(element));
+  if (!file || file->image_id_ != image) {
+    throw std::runtime_error("The Library element no longer refers to this image");
+  }
 }
 
 void ProjectService::SaveProject(const std::filesystem::path& meta_path) {

@@ -12,6 +12,7 @@
 #include <QUuid>
 #include <QtEndian>
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <iterator>
 #include <stdexcept>
@@ -30,10 +31,10 @@
 namespace alcedo {
 namespace {
 
-constexpr qint64  kHeaderBytes    = 16;
-constexpr qint64  kRatingBytes    = 10;
-constexpr char    kJournalMagic[] = {'A', 'R', 'J', '1'};
-constexpr uint8_t kRatingRecord   = 1;
+constexpr qint64 kHeaderBytes = 16;
+constexpr qint64 kRatingBytes = 9;
+constexpr char kJournalMagic[] = {'A', 'R', 'J', '1'};
+constexpr qint64 kMaxPayloadBytes = 256 * 1024 * 1024;
 using json                        = nlohmann::json;
 
 using ui::album_util::PathToQString;
@@ -146,63 +147,84 @@ void RemoveEntry(const std::filesystem::path& root, const ProjectRecoveryEntry& 
   std::filesystem::remove(BasePath(root, *entry.base_checksum));
 }
 
-auto EncodeRating(ProjectRatingRecoveryRecord record) -> QByteArray {
-  if (record.image_id == 0 || record.rating > 5) {
-    throw std::invalid_argument("Invalid rating recovery record");
+auto EncodeRecord(const ProjectRecoveryRecord& record) -> QByteArray {
+  const auto size = record.payload.size();
+  if (size < 1 || size >= kMaxPayloadBytes) {
+    throw std::invalid_argument("Invalid project recovery record size");
   }
-  QByteArray frame(kHeaderBytes + kRatingBytes, Qt::Uninitialized);
+  switch (record.operation) {
+    case ProjectRecoveryOperation::kRating:
+      (void)ProjectRecoveryStore::DecodeRating(record.payload);
+      break;
+    case ProjectRecoveryOperation::kLibrary:
+      break;
+    default:
+      throw std::invalid_argument("Unknown project recovery operation");
+  }
+  QByteArray frame(kHeaderBytes + 1 + size, Qt::Uninitialized);
   std::copy_n(kJournalMagic, sizeof(kJournalMagic), frame.data());
-  qToLittleEndian<quint32>(kRatingBytes, frame.data() + 4);
-  char* payload = frame.data() + kHeaderBytes;
-  payload[0]    = kRatingRecord;
-  qToLittleEndian<quint64>(record.image_id, payload + 1);
-  payload[9] = static_cast<char>(record.rating);
-  qToLittleEndian<quint64>(XXH3_64bits(payload, kRatingBytes), frame.data() + 8);
+  qToLittleEndian<quint32>(static_cast<quint32>(1 + size), frame.data() + 4);
+  auto* payload = frame.data() + kHeaderBytes;
+  payload[0] = static_cast<char>(record.operation);
+  std::copy_n(record.payload.constData(), size, payload + 1);
+  qToLittleEndian<quint64>(XXH3_64bits(payload, 1 + size), frame.data() + 8);
   return frame;
 }
 
-/// Walk complete frames, including any prefix already represented in a package. A short final
-/// frame cannot represent an acknowledged edit. A complete invalid frame is an error.
+/// Validate complete frames and every requested offset in one pass. A short final frame
+/// cannot represent an acknowledged edit. A complete invalid frame is an error.
 auto ReadJournal(const std::filesystem::path& path, uint64_t offset,
-                 const ProjectRecoveryStore::ReplayRating& apply) -> uint64_t {
+                 const ProjectRecoveryStore::ReplayRecord& apply,
+                 std::array<uint64_t, 2> publication_offsets = {}) -> uint64_t {
   QFile file(PathToQString(path));
   if (!file.open(QIODevice::ReadOnly)) {
     FileError("Cannot open the project recovery journal", file);
   }
+  const auto file_size = file.size();
   uint64_t boundary = 0;
+  const std::array offsets{offset, publication_offsets[0], publication_offsets[1]};
   while (!file.atEnd()) {
     const auto header = file.read(kHeaderBytes);
     if (header.size() < kHeaderBytes) {
       break;
     }
+    const auto size = qFromLittleEndian<quint32>(header.constData() + 4);
     if (!std::equal(std::begin(kJournalMagic), std::end(kJournalMagic), header.constData()) ||
-        qFromLittleEndian<quint32>(header.constData() + 4) != kRatingBytes) {
+        size <= 1 || size > kMaxPayloadBytes) {
       throw std::runtime_error("Invalid project recovery journal header");
     }
-    const auto payload = file.read(kRatingBytes);
-    if (payload.size() < kRatingBytes) {
+    if (file_size - file.pos() < size) {
       break;
     }
+    auto payload = file.read(size);
     const auto checksum = qFromLittleEndian<quint64>(header.constData() + 8);
-    const auto image    = qFromLittleEndian<quint64>(payload.constData() + 1);
-    const auto rating   = static_cast<uint8_t>(payload[9]);
-    if (XXH3_64bits(payload.constData(), kRatingBytes) != checksum ||
-        static_cast<uint8_t>(payload[0]) != kRatingRecord || image == 0 || rating > 5) {
+    if (payload.size() != size || XXH3_64bits(payload.constData(), size) != checksum) {
       throw std::runtime_error("Invalid or corrupt project recovery journal record");
     }
+    const auto operation = static_cast<ProjectRecoveryOperation>(static_cast<uint8_t>(payload[0]));
+    payload.remove(0, 1);
+    switch (operation) {
+      case ProjectRecoveryOperation::kRating:
+        (void)ProjectRecoveryStore::DecodeRating(payload);
+        break;
+      case ProjectRecoveryOperation::kLibrary:
+        break;
+      default:
+        throw std::runtime_error("Unknown project recovery operation");
+    }
     const auto next = static_cast<uint64_t>(file.pos());
-    if (boundary < offset && offset < next) {
+    if (std::ranges::any_of(offsets, [&](uint64_t value) { return boundary < value && value < next; })) {
       throw std::runtime_error("Project recovery offset falls inside a journal record");
     }
     if (boundary >= offset && apply) {
-      apply({image, rating});
+      apply({operation, std::move(payload)});
     }
     boundary = next;
   }
   if (file.error() != QFileDevice::NoError) {
     FileError("Cannot read the project recovery journal", file);
   }
-  if (offset > boundary) {
+  if (std::ranges::any_of(offsets, [&](uint64_t value) { return value > boundary; })) {
     throw std::runtime_error("Project recovery offset is past the durable journal");
   }
   return boundary;
@@ -310,13 +332,11 @@ auto ProjectRecoveryStore::Open(const std::filesystem::path& root,
   auto store = std::shared_ptr<ProjectRecoveryStore>(
       new ProjectRecoveryStore(root, std::move(entry), std::move(owner)));
   registry.reset();
-  store->durable_offset_ = ReadJournal(store->journal_path(), 0, {});
-  for (const auto& publication : {store->entry_.published, store->entry_.prepared}) {
-    if (publication && (publication->offset > store->durable_offset_ ||
-                        publication->offset % (kHeaderBytes + kRatingBytes) != 0)) {
-      throw std::runtime_error("A project package offset is outside the durable journal records");
-    }
-  }
+  const auto offset_of = [](const std::optional<ProjectRecoveryPublication>& record) {
+    return record ? record->offset : 0;
+  };
+  store->durable_offset_ = ReadJournal(store->journal_path(), 0, {},
+      {offset_of(store->entry_.published), offset_of(store->entry_.prepared)});
   QFile journal(PathToQString(store->journal_path()));
   if (!journal.open(QIODevice::ReadWrite | QIODevice::ExistingOnly)) {
     FileError("Cannot open the project recovery journal", journal);
@@ -369,13 +389,37 @@ void ProjectRecoveryStore::RequireReady() const {
 }
 
 void ProjectRecoveryStore::CommitRating(ProjectRatingRecoveryRecord record,
-                                        const Mutation&             mutation) {
-  auto            frame = EncodeRating(record);
+                                        const Mutation& mutation) {
+  QByteArray payload(kRatingBytes, Qt::Uninitialized);
+  qToLittleEndian<quint64>(record.image_id, payload.data());
+  payload[8] = static_cast<char>(record.rating);
+  Commit({ProjectRecoveryOperation::kRating, std::move(payload)}, mutation);
+}
+
+void ProjectRecoveryStore::Commit(const ProjectRecoveryRecord& record, const Mutation& mutation) {
+  auto frame = EncodeRecord(record);
   std::lock_guard lock(mutex_);
   RequireReady();
   mutation();
+  FlushCommittedRecord(std::move(frame));
+}
+
+void ProjectRecoveryStore::CommitGenerated(const CommittedRecord& mutation) {
+  std::lock_guard lock(mutex_);
+  RequireReady();
+  if (auto record = mutation()) {
+    FlushCommittedRecord(EncodeRecord(*record));
+  }
+}
+
+void ProjectRecoveryStore::FlushCommittedRecord(QByteArray frame) {
   pending_ = std::move(frame);
-  AppendPending();
+  try {
+    AppendPending();
+  } catch (const std::exception& error) {
+    throw ProjectRecoveryWriteFailed(std::string("Retry Save Project to finish the local journal write. ") +
+                                     error.what());
+  }
 }
 
 void ProjectRecoveryStore::AppendPending() {
@@ -462,7 +506,27 @@ void ProjectRecoveryStore::RecordPublished(ProjectRecoveryPublication publicatio
   WriteEntry(entry_);
 }
 
+auto ProjectRecoveryStore::DecodeRating(const QByteArray& payload) -> ProjectRatingRecoveryRecord {
+  if (payload.size() != kRatingBytes) {
+    throw std::runtime_error("Invalid rating recovery record size");
+  }
+  const auto id = qFromLittleEndian<quint64>(payload.constData());
+  const auto rating = static_cast<uint8_t>(payload[8]);
+  if (id == 0 || rating > 5) {
+    throw std::runtime_error("Invalid rating recovery record");
+  }
+  return {id, rating};
+}
+
 void ProjectRecoveryStore::Replay(uint64_t offset, const ReplayRating& apply) const {
+  ReplayRecords(offset, [&apply](const ProjectRecoveryRecord& record) {
+    if (record.operation == ProjectRecoveryOperation::kRating && apply) {
+      apply(DecodeRating(record.payload));
+    }
+  });
+}
+
+void ProjectRecoveryStore::ReplayRecords(uint64_t offset, const ReplayRecord& apply) const {
   std::lock_guard lock(mutex_);
   (void)ReadJournal(journal_path(), offset, apply);
 }

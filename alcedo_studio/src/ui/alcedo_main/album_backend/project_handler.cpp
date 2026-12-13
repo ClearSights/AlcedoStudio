@@ -555,6 +555,15 @@ bool ProjectHandler::PackageCurrentProjectFiles(QString* errorOut) const {
   return project_package_path_.empty() || MakeSaveAndPackageJob()(errorOut);
 }
 
+void ProjectHandler::RequestPackage(ProjectPackageWriter::Completion completion) const {
+  if (!package_writer_) {
+    completion({ProjectSaveStep::kPrepare, PL_TEXT("No project is loaded.").Render()});
+    return;
+  }
+  package_writer_->RequestSave(ProjectPackageWriter::Publication::kReplace, {},
+                               std::move(completion));
+}
+
 auto ProjectHandler::MakeSaveAndPackageJob(bool require_current_package) const
     -> std::function<bool(QString*)> {
   return [writer = std::weak_ptr(package_writer_), require_current_package](QString* errorOut) {

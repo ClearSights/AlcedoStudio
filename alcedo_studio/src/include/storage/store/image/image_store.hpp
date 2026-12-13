@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -42,9 +43,9 @@ class ImageStore {
   void RemoveImageByType(const ImageType type);
 
   void UpdateImage(const std::shared_ptr<Image> image);
-  /// Set the stored rating and its search column under one storage lock. Throws for an
-  /// invalid rating or a missing image.
-  void SetRating(image_id_t id, int rating);
+  /// Edit one stored image and its search columns under one storage lock. Throws for a missing
+  /// image or a rejected update. The edit may only update fields of the image it receives.
+  void ApplyFieldEdit(image_id_t id, const std::function<void(Image&)>& edit);
   // Bulk-update a batch of images in a single transaction, keyed by image id.
   void UpdateImages(std::span<const std::pair<image_id_t, std::shared_ptr<Image>>> updates);
   

@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <stdexcept>
 
+#include "app/project_library_mutations.hpp"
 #include "app/project_package_service.hpp"
 #include "app/project_recovery_open.hpp"
 
@@ -43,6 +44,28 @@ int main(int argc, char** argv) {
     const auto commit   = [&](alcedo::ProjectRatingRecoveryRecord rating) {
       recovery.CommitRating(rating, [&] { project.ReplayRecoveryRating(rating); });
     };
+    if (args[3] == QStringLiteral("library")) {
+      const auto file = project.GetSleeveService()->Read<sl_element_id_t>(
+          [](alcedo::FileSystem& fs) {
+            for (const auto id : fs.ListFileIds(0)) {
+              if (std::static_pointer_cast<alcedo::SleeveFile>(fs.Get(id))->image_id_ == 1) {
+                return id;
+              }
+            }
+            throw std::runtime_error("Missing Library fixture photo");
+          });
+      project.CommitLibraryRating(file, 1, 4);
+      alcedo::CommitLibraryMark(project, file, 1, alcedo::ColorLabel::kBlue, true);
+      alcedo::CommitLibraryMark(project, file, 1, std::nullopt, true);
+      alcedo::CommitLibraryText(project, file, alcedo::LibraryTextField::kCaption,
+                                "Evening on the coast");
+      alcedo::CommitLibraryText(project, file, alcedo::LibraryTextField::kRatingReason,
+                                "Sharp and well exposed");
+      std::puts("ready");
+      std::fflush(stdout);
+      return app.exec();
+    }
+
     commit({1, 3});
     if (args[3] == QStringLiteral("append")) {
       QFile file(QString::fromStdWString(recovery.journal_path().wstring()));

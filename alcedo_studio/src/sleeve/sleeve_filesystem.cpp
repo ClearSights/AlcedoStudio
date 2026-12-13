@@ -360,7 +360,8 @@ auto FileSystem::LiveFile(sl_element_id_t file_id) -> std::shared_ptr<SleeveElem
   return element;
 }
 
-auto FileSystem::CreateFolderIn(sl_element_id_t parent_id, const file_name_t& name)
+auto FileSystem::CreateFolderIn(sl_element_id_t parent_id, const file_name_t& name,
+                                std::optional<sl_element_id_t> recorded_id)
     -> std::shared_ptr<SleeveFolder> {
   if (name.empty()) {
     throw std::runtime_error("Filesystem: folder name cannot be empty");
@@ -369,8 +370,15 @@ auto FileSystem::CreateFolderIn(sl_element_id_t parent_id, const file_name_t& na
   if (parent->Contains(name)) {
     throw std::runtime_error("Filesystem: Folder already contains an element with name");
   }
-  const auto new_id = id_gen_.GenerateID();
-  auto       folder = std::static_pointer_cast<SleeveFolder>(
+  if (recorded_id && (*recorded_id == 0 || nodes_.Find(*recorded_id) ||
+                      storage_service_.GetElementStore().HasElement(*recorded_id))) {
+    throw std::runtime_error("The recorded folder id is already in use");
+  }
+  const auto new_id = recorded_id ? *recorded_id : id_gen_.GenerateID();
+  if (recorded_id && new_id > id_gen_.GetCurrentID()) {
+    id_gen_.SetStartID(new_id);
+  }
+  auto folder = std::static_pointer_cast<SleeveFolder>(
       SleeveElementFactory::CreateElement(ElementType::FOLDER, new_id, name));
   nodes_.Insert(folder);
   parent->AddElementToMap(folder);

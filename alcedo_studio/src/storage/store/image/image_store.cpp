@@ -118,16 +118,13 @@ void ImageStore::UpdateImage(const std::shared_ptr<Image> image) {
   image_mapper_.Update(image, image->image_id_);
 }
 
-void ImageStore::SetRating(image_id_t id, int rating) {
-  if (rating < 0 || rating > 5) {
-    throw std::invalid_argument("Invalid image rating");
-  }
+void ImageStore::ApplyFieldEdit(image_id_t id, const std::function<void(Image&)>& edit) {
   auto lock = guard_.Lock();
   auto images = image_mapper_.GetImageById(id);
   if (images.empty()) {
-    throw std::runtime_error("A project recovery rating refers to a missing image");
+    throw std::runtime_error("The Library image no longer exists");
   }
-  images.front()->exif_display_.rating_ = rating;
+  edit(*images.front());
   image_mapper_.Update(images.front(), id);
 }
 

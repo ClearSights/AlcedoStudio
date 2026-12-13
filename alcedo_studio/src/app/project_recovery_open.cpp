@@ -9,6 +9,7 @@
 #include <optional>
 #include <stdexcept>
 
+#include "app/project_library_mutations.hpp"
 #include "app/project_package_service.hpp"
 #include "app/project_package_writer.hpp"
 #include "ui/alcedo_main/album_backend/path_utils.hpp"
@@ -44,8 +45,15 @@ auto EmptyProject(const std::filesystem::path& workspace, const QString& name)
 
 void ApplyJournal(ProjectService& project, const ProjectRecoveryStore& store, uint64_t offset) {
   project.UseRecoveryIdentity(store.project_uuid());
-  store.Replay(offset, [&project](ProjectRatingRecoveryRecord record) {
-    project.ReplayRecoveryRating(record);
+  store.ReplayRecords(offset, [&project](const ProjectRecoveryRecord& record) {
+    switch (record.operation) {
+      case ProjectRecoveryOperation::kRating:
+        project.ReplayRecoveryRating(ProjectRecoveryStore::DecodeRating(record.payload));
+        break;
+      case ProjectRecoveryOperation::kLibrary:
+        ReplayLibraryRecord(project, record.payload);
+        break;
+    }
   });
 }
 

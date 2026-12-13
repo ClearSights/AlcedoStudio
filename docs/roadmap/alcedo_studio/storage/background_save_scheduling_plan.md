@@ -1,7 +1,7 @@
 # Background project save scheduling
 
 - Draft dated 2026-12-11.
-- Implementation status as of 2026-12-12. BS1 and BS2 are complete.
+- Implementation status as of 2026-12-12. BS1 through BS3 are complete.
 - Source audit at upstream `main` revision `e75eb6b56a73ddfdde6ba36cf420a8131eae90ee`.
 - Parent [development roadmap](../../README.md).
 
@@ -148,7 +148,7 @@ build registration, and documentation.
 | --- | --- | --- | --- | ---: | --- |
 | BS1 | One package writer and asynchronous explicit save | App, project lifecycle, package service, automation | Audited main | 1,500–1,850 | Complete |
 | BS2 | Exact recovery base and durable replay infrastructure | App, loader, package backend | BS1 | 1,600–1,950 | Complete |
-| BS3 | Replayable Library operations and responsive rating input | Library, image pool, image and folder stores | BS2 | 1,300–1,800 | Planned |
+| BS3 | Replayable Library operations and responsive rating input | Library, image pool, image and folder stores | BS2 | 1,300–1,800 | Complete |
 | BS4 | Replayable editor checkpoints and assets | Editor, pipeline history, mask storage | BS2 | 750–1,200 | Planned |
 | BS5 | Replayable import, mount, and semantic work | Import, mounts, semantic results | BS2–BS4 | 1,300–1,850 | Planned |
 | BS6 | Timed publication and paced verification | Writer, project status, rating and lifecycle tests | BS1–BS5 | 1,200–1,750 | Planned |
@@ -353,6 +353,73 @@ GUI actions. Keep package completion for commands that depend on it.
 `RecoveredRatingMatchesStoredSearchValue`, and
 `ReplayPreservesFolderLinksAndRemovals`. Reopen the package after explicit publication
 and read the changed values through the storage owners. Use the BS3 targets below.
+
+#### BS3 completion record (2026-12-12)
+
+Implemented from BS2 revision `f8494cf2f`. The Library shows the newest admitted rating
+from the loaded model while a single worker updates the image and its searchable rating.
+The notification that reconciles the displayed value returns to the Qt thread after the
+journal write. The package writer takes the immediate publication request separately, so
+the rating worker can process the next request while publication runs. Automation keeps the
+single-photo reply and multi-photo task completion tied to the package result.
+
+The implementation and tests change 1,819 lines across 39 files. The existing ImageController
+owns rating admission and Qt feedback. Library mutation and recovery code owns validation,
+storage updates, and replay. The image and annotation stores update their data and derived
+search fields through their existing storage locks.
+
+Recovery records now also cover color and delete marks, captions, rating reasons, album
+links, folder edits, and catalog removal. Each record identifies the committed targets.
+Folder creation preserves the allocated ID, including gaps in the ID sequence. Catalog
+removal replays through the retained-reference rules and leaves source files intact.
+The journal reader checks variable-length frame boundaries and continues to read the earlier
+rating frames. A failed journal flush keeps the database value visible and blocks later
+journaled writes and capture until Save Project retries the pending record.
+
+```text
+Library rating → display admitted value → serial worker validates and writes image and search rating
+  → flush recovery record → reconcile the model on Qt → queue immediate package publication
+  → finish the task or answer the automation request
+
+Earlier storage failure → keep the later admitted value → restore the last database value
+  if the final pending request fails
+
+Reopen after a crash → verify package and journal offset → replay through Library owners
+  → read ratings and membership from the recovered database
+```
+
+| Behavior | Target and test |
+| --- | --- |
+| A failed earlier rating leaves a later admitted value visible and the later value reopens from the package | `AlbumBackendRatingTest.FailedEarlierRatingKeepsLaterPendingValue` |
+| A failed journal write preserves the displayed database value until Save Project retries | `AlbumBackendRatingTest.JournalWriteFailureKeepsTheRatingUntilExplicitSaveRetries` |
+| The recovered rating matches the search column, and the marks, caption, and rating reason survive process termination | `ProjectRecoveryStoreTest.RecoveredRatingMatchesStoredSearchValue` |
+| Replay preserves stable folder IDs, renamed and moved albums, links, and removals | `ProjectRecoveryStoreTest.ReplayPreservesFolderLinksAndRemovals` |
+| Replaying catalog removal leaves the source photo bytes intact | `ProjectRecoveryStoreTest.ReplayOfRemovalDoesNotTouchSourceFiles` |
+| Automation sees the expected ratings in the portable package immediately after the single reply or batch task finishes | `AutomationLibraryCommandsTest.SingleReplyAndBatchTaskWaitForThePackedRatings` |
+
+```powershell
+$storageTargets = @('ProjectRecoveryStoreTest', 'ProjectPackageBackendTest', 'ProjectPackageWriterTest')
+$libraryTargets = @('AlbumBackendRatingTest', 'AlbumBackendLibraryMarksTest', 'AlbumBackendImageDetailsTest', 'AlbumBackendImageDeleteTest', 'AlbumBackendFolderTest', 'LibraryMutationOperationsTest', 'AutomationLibraryCommandsTest', 'AutomationHeadlessSessionTest', 'AutomationLibraryE2ETest')
+cmd /c scripts\msvc_env.cmd --build --preset win_release --parallel 6 --target $storageTargets
+cmd /c scripts\msvc_env.cmd --build --preset win_release --parallel 4 --target $libraryTargets
+$storageTests = '^(ProjectRecoveryStoreTest|ProjectPackageBackendTest|ProjectPackageWriterTest)\.'
+$libraryTests = '^(AlbumBackendRatingTest|AlbumBackendLibraryMarksTest|AlbumBackendImageDetailsTest|AlbumBackendImageDeleteTest|AlbumBackendFolderTest|LibraryMutationOperationsTest|AutomationLibraryCommandsTest|AutomationHeadlessSessionTest)\.|^AutomationLibraryE2ETest\..*\.(RatingPersistsAfterReopen|RatingOutsideRangeIsRejected|ColorLabelsAndDeleteMarkChangeAndFilterTheList)$'
+ctest --test-dir build/release -N -R $storageTests
+ctest --test-dir build/release -N -R $libraryTests
+ctest --test-dir build/release --output-on-failure --timeout 200 -R $storageTests
+ctest --test-dir build/release --output-on-failure --timeout 300 -R $libraryTests
+```
+
+The Windows Release build succeeded. Storage, package, and writer tests passed 20 of 20.
+The 95-case Library and automation selection passed 91. Four image details and deletion cases
+skipped because the `raw/airplane` fixtures were missing. All seven headless session tests and
+the three selected CLI cases passed. The Library selection used normal Windows access for the
+per-user recovery directory and local named pipes. The runs used temporary projects and a short
+`TEMP` and `TMP` path under `build/tmp`. Logs were collected under
+`build/tmp/background_save_scheduling/bs3/`.
+
+The storage boundary, thread, and QML syntax checks passed. Interactive UI verification was
+skipped by request. The paced rating benchmark belongs to BS6.
 
 ### BS4 — Editor checkpoints
 
