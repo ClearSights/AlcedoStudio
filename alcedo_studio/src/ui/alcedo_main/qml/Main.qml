@@ -778,6 +778,29 @@ ApplicationWindow {
             host: root
         }
 
+        RowLayout {
+            Layout.fillWidth: true
+            visible: appModules.project.autosaveError.length > 0
+            spacing: appTheme.spaceSm
+
+            Text {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: qsTr("Automatic project save failed. %1").arg(appModules.project.autosaveError)
+                color: appTheme.dangerColor
+                font.family: appTheme.uiFontFamily
+                font.pixelSize: appTheme.fontSizeCaption
+                wrapMode: Text.Wrap
+            }
+
+            DialogActionButton {
+                text: qsTr("Retry Save")
+                kind: "warning"
+                Accessible.name: text
+                onClicked: root.requestSaveProject()
+            }
+        }
+
         Item {
             Layout.fillWidth: true
             Layout.fillHeight: true

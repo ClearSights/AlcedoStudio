@@ -432,15 +432,25 @@ auto ProjectRecoveryStore::BeginImport(std::shared_ptr<ProjectRecoveryStore> own
   return std::shared_ptr<ImportLease>(new ImportLease(std::move(owner)));
 }
 
-void ProjectRecoveryStore::WithImportsSettled(const Mutation& prepare_and_capture) {
+void ProjectRecoveryStore::WithImportsSettled(const Mutation&          prepare_and_capture,
+                                              const std::atomic<bool>* stop) {
   std::unique_lock lock(import_mutex_);
-  imports_finished_.wait(lock, [this] { return imports_in_progress_ == 0; });
+  imports_finished_.wait(
+      lock, [this, stop] { return imports_in_progress_ == 0 || (stop && stop->load()); });
+  if (stop && stop->load()) {
+    throw std::runtime_error("The project package writer is stopping.");
+  }
   if (import_incomplete_) {
     throw std::runtime_error(
         "An import did not finish writing to storage. Reopen the project to recover its saved "
         "changes.");
   }
   prepare_and_capture();
+}
+
+void ProjectRecoveryStore::WakeCaptureWaiters() {
+  std::lock_guard lock(import_mutex_);
+  imports_finished_.notify_all();
 }
 
 void ProjectRecoveryStore::RequireReady() const {
@@ -504,6 +514,17 @@ void ProjectRecoveryStore::AppendPending() {
   FlushRecoveryFile(file);
   durable_offset_ += static_cast<uint64_t>(pending_.size());
   pending_.clear();
+  if (durable_observer_) {
+    durable_observer_();
+  }
+}
+
+void ProjectRecoveryStore::ObserveDurableChanges(Mutation observer) {
+  std::lock_guard lock(mutex_);
+  durable_observer_ = std::move(observer);
+  if (durable_observer_ && durable_offset_ > (entry_.published ? entry_.published->offset : 0)) {
+    durable_observer_();
+  }
 }
 
 void ProjectRecoveryStore::RetryAppend() {

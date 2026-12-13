@@ -74,6 +74,8 @@ class ProjectHandler {
   /// Queue an explicit or final save on the writer. Completion runs on the writer thread.
   /// A final save for an unentered project only flushes its thumbnail cache.
   void RequestSave(bool closing, ProjectPackageWriter::Completion completion);
+  /// Suspend timed publication while the current Maintenance operation controls the package.
+  void               SetAutosavePaused(bool paused);
   /// Queue publication of a committed Library update without waiting on the calling thread.
   void RequestPackage(ProjectPackageWriter::Completion completion) const;
   /// Final save for teardown paths that have already stopped the editor and mount scans.
@@ -154,7 +156,8 @@ class ProjectHandler {
   }
 
  private:
-  enum class SavePreparation { kSave, kClose, kPreview };
+  void EnableAutosave();
+  enum class SavePreparation { kSave, kAutosave, kClose, kPreview };
   /// Capture owner references and settle their writes before the writer copies the database.
   auto MakeSavePreparation(SavePreparation preparation) const -> ProjectPackageWriter::Prepare;
 

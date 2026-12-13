@@ -1,11 +1,15 @@
 //  Copyright 2026 Yurun Zi
 //  SPDX-License-Identifier: Apache-2.0
 
+#include <QCoreApplication>
+#include <QEvent>
 #include <QSignalSpy>
+#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -408,6 +412,57 @@ TEST_F(RatingTests, StartSetImageRatings_SavesOnWorkerAsBackgroundTask) {
     ASSERT_TRUE(persisted.has_value());
     EXPECT_EQ(*persisted, 5);
   }
+}
+
+TEST_F(RatingTests, InteractiveRatingAcknowledgesBeforePortablePublication) {
+  const auto fixture = CreatePopulatedPackedProjectWithImages(temp_dir_, {1});
+  ASSERT_TRUE(fixture);
+  const auto&           photo = fixture->images_.front();
+  ApplicationModuleHost backend;
+  ASSERT_TRUE(LoadPackedProject(backend, fixture->packed_path_));
+  backend.project()->handler().SetAutosavePaused(true);
+
+  QSignalSpy rated(backend.images(), &ImageController::ImageRatingsFinished);
+  ASSERT_TRUE(backend.library_mutations()
+                  ->RateTargetsAsUser(RatingTargets({photo}), 4)
+                  .value("started")
+                  .toBool());
+  EXPECT_EQ(ThumbnailRatingByElement(backend, photo.element_id_), 4);
+  ASSERT_TRUE(WaitForSignal(rated, 15000));
+  ASSERT_TRUE(rated.front().front().toMap().value("success").toBool());
+  EXPECT_EQ(FindTaskOfKind(backend, QStringLiteral("projectAutosave")).value("state").toString(),
+            QStringLiteral("queued"));
+  EXPECT_EQ(ReadPackedImageRating(fixture->packed_path_, photo.image_id_, temp_dir_), 1);
+
+  backend.project()->handler().SetAutosavePaused(false);
+  QSignalSpy saved(backend.project(), &ProjectModule::projectSaveFinished);
+  ASSERT_TRUE(backend.project()->SaveProject());
+  ASSERT_TRUE(WaitForSignal(saved, 15000));
+  ASSERT_TRUE(saved.front().front().toBool());
+  EXPECT_EQ(ReadPackedImageRating(fixture->packed_path_, photo.image_id_, temp_dir_), 4);
+}
+
+TEST_F(RatingTests, ClosedProjectIgnoresQueuedAutosaveStatus) {
+  const auto fixture = CreatePopulatedPackedProjectWithImages(temp_dir_, {1});
+  ASSERT_TRUE(fixture);
+  const auto&           photo = fixture->images_.front();
+  ApplicationModuleHost backend;
+  ASSERT_TRUE(LoadPackedProject(backend, fixture->packed_path_));
+  auto&      handler   = backend.project()->handler();
+  const auto workspace = handler.workspace_dir();
+  ASSERT_TRUE(std::filesystem::is_directory(workspace));
+  handler.SetAutosavePaused(true);
+  handler.project()->CommitLibraryRating(photo.element_id_, photo.image_id_, 4);
+
+  ASSERT_TRUE(backend.project()->CloseProjectWithoutSaving());
+  // Wait for retirement without delivering the old writer's queued status on the Qt thread.
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+  while (std::filesystem::exists(workspace) && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  ASSERT_FALSE(std::filesystem::exists(workspace));
+  QCoreApplication::sendPostedEvents(backend.project(), QEvent::MetaCall);
+  EXPECT_TRUE(FindTaskOfKind(backend, QStringLiteral("projectAutosave")).isEmpty());
 }
 
 TEST_F(RatingTests, FailedEarlierRatingKeepsLaterPendingValue) {

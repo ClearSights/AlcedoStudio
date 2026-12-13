@@ -98,6 +98,7 @@ bool ProjectHandler::RequestEnterLoadedProject() {
     return false;
   }
   project_entered_ = true;
+  EnableAutosave();
   project_module_.RegisterRecentProject(recent_project_path_);
   project_module_.NotifyProjectEntryStateChanged();
   return true;
@@ -349,6 +350,9 @@ bool ProjectHandler::StartProjectLoad(
           }
 
           ph.ClearProjectData();
+          if (ph.project_entered_) {
+            ph.EnableAutosave();
+          }
           self->CancelProjectRecovery();
           self->HandleProjectOpened();
           self->SetTaskState(PL_TEXT("No background tasks"), 0, false);
@@ -487,7 +491,8 @@ auto ProjectHandler::MakeSavePreparation(SavePreparation preparation) const
     -> ProjectPackageWriter::Prepare {
   return [project = project_, pipeline = pipeline_service_, thumbnail = thumbnail_service_,
           journal = editor_journal_directory(), preparation] {
-    if (preparation != SavePreparation::kPreview && project && project->GetRecoveryStore()) {
+    if ((preparation == SavePreparation::kSave || preparation == SavePreparation::kClose) &&
+        project && project->GetRecoveryStore()) {
       project->GetRecoveryStore()->RetryAppend();
     }
     if (preparation != SavePreparation::kPreview && pipeline) {
@@ -512,6 +517,32 @@ auto ProjectHandler::MakeSavePreparation(SavePreparation preparation) const
       throw std::runtime_error(images.failed_images_.front().message_);
     }
   };
+}
+
+void ProjectHandler::EnableAutosave() {
+  QPointer<ProjectModule>                   module(&project_module_);
+  const std::weak_ptr<ProjectPackageWriter> writer = package_writer_;
+  package_writer_->EnableAutosave(
+      [module, writer](const ProjectAutosaveStatus& status) {
+        if (module) {
+          QMetaObject::invokeMethod(
+              module,
+              [module, writer, status] {
+                if (const auto active = writer.lock();
+                    module && active && active == module->handler().package_writer_) {
+                  module->OnAutosaveStatus(status);
+                }
+              },
+              Qt::QueuedConnection);
+        }
+      },
+      MakeSavePreparation(SavePreparation::kAutosave));
+}
+
+void ProjectHandler::SetAutosavePaused(bool paused) {
+  if (package_writer_) {
+    package_writer_->SetAutosavePaused(paused);
+  }
 }
 
 void ProjectHandler::RequestSave(bool closing, ProjectPackageWriter::Completion completion) {

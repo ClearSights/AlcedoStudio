@@ -75,7 +75,12 @@ auto LibraryMutationOperations::RateTargetsAsUser(const QVariantList& targets, i
   if (const QString refusal = UserStateChangeRefusal(interaction_policy_); !refusal.isEmpty()) {
     return QVariantMap{{QStringLiteral("success"), false}, {QStringLiteral("message"), refusal}};
   }
-  return RequestRatings(targets, rating);
+  if (images_ == nullptr || targets.isEmpty()) {
+    return RequestRatings(targets, rating);
+  }
+  auto result = images_->RequestRatings(targets, rating, {}, false);
+  result.insert(QStringLiteral("batch"), targets.size() > 1);
+  return result;
 }
 
 auto LibraryMutationOperations::RequestRatings(const QVariantList& targets, int rating,

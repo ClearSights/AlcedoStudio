@@ -1,7 +1,7 @@
 # Background project save scheduling
 
 - Draft dated 2026-12-11.
-- Implementation status as of 2026-12-12. BS1 through BS5 are complete.
+- Implementation status as of 2026-12-12. BS1 through BS6 are complete.
 - Source audit at upstream `main` revision `e75eb6b56a73ddfdde6ba36cf420a8131eae90ee`.
 - Parent [development roadmap](../../README.md).
 
@@ -151,7 +151,7 @@ build registration, and documentation.
 | BS3 | Replayable Library operations and responsive rating input | Library, image pool, image and folder stores | BS2 | 1,300–1,800 | Complete |
 | BS4 | Replayable editor checkpoints and assets | Editor, pipeline history, mask storage | BS2 | 750–1,200 | Complete |
 | BS5 | Replayable import, mount, and semantic work | Import, mounts, semantic results | BS2–BS4 | 1,300–1,850 | Complete |
-| BS6 | Timed publication and paced verification | Writer, project status, rating and lifecycle tests | BS1–BS5 | 1,200–1,750 | Planned |
+| BS6 | Timed publication and paced verification | Writer, project status, rating and lifecycle tests | BS1–BS5 | 1,200–1,750 | Complete |
 
 BS1–BS5 preserve each route's immediate publication or checkpoint behavior while the
 durability paths are added. Enable timed publication only after each affected mutation
@@ -604,6 +604,68 @@ project status and Background Tasks surfaces for feedback.
 Use controlled time and worker barriers for unit tests. Use real elapsed time only for
 the optional performance run. Use the BS6 targets below.
 
+#### BS6 completion record (2026-12-12)
+
+Implemented from BS5 revision `6f995328e`. The implementation and tests changed 24 files
+with 882 insertions and 77 deletions. The entered project's writer observes the
+ordered durable journal writes. The first write opens a timed group, later writes move
+its 2-second quiet deadline, and the 15-second maximum stays tied to the first write.
+The writer takes the group before preparation, so edits made during preparation, capture,
+or replacement have their own deadlines. Explicit saves take pending work through the
+same writer and report after the package is published. Interactive ratings acknowledge
+the recovery write. Interactive collection changes and automatic mount scans also use
+timed publication. Automation and explicit synchronization retain their documented
+package-completion boundaries.
+
+The Background Tasks list shows queued, saving, and failed package work. Failure keeps
+the work pending and shows Retry Save. Retry requests an immediate save. The recovery
+store continues to hold edits until their package is published. Maintenance pauses timed
+publication while it verifies and reopens its replacement. The retirement path can stop
+a timed writer that is waiting on an unfinished import. A queued status update applies only
+while its writer is still the entered project's writer. After a Maintenance conflict reload,
+the mount scan test checks the working database and then waits for automatic publication
+before checking the portable package.
+
+```text
+Library rating → optimistic model update → durable journal append → quiet and maximum
+  deadlines → package capture and replacement → published recovery offset
+
+Timed publication fails → keep group and publish failure status → Retry Save → settle
+  editor and Library work → immediate package replacement
+
+Maintenance → pause timed publication → take the writer in queue order → verify the
+  backup and install the checked replacement → reopen the verified package
+```
+
+The Windows Release build and CTest runs used the BS6 targets below. All 133 distinct
+targeted cases passed across the runs. The writer and recovery run passed all 21 cases.
+The first lifecycle run passed 86 of 87 cases. The mount conflict test was updated to wait
+for portable publication after local scan completion. Its rerun passed all 59 selected cases,
+including the collection and automation callers and `ClosedProjectIgnoresQueuedAutosaveStatus`.
+The optimistic rating check observed the model change immediately after dispatch and the
+durable completion before package replacement. Storage boundary, thread API, QML syntax, and
+translation XML checks passed. Interactive UI checks and the full test suite were skipped.
+
+The temporary build and CTest records were `build.log`, `core-list.log`, `core-tests.log`,
+`app-list.log`, `app-tests.log`, `focused-rebuild.log`, `focused-rerun-list.log`, and
+`focused-rerun.log` under `build/tmp/background_save_scheduling/bs6/`.
+
+`ProjectAutosaveBenchmark.PacedCatalogRatingsPersistAtBothSchedules` ran three trials for
+each schedule on fresh copies of the same 9,685-photo `Photos.alcd` on C: with the existing
+snapshot format. `Photos_gh_release.alcd` was unavailable, and `Photos_dev.alcd` uses project
+format 0.19.0, which the branch rejects. Each trial submitted 30 ratings at intervals of
+0.65 to 3.1 seconds and verified all 30 in the portable package before measuring explicit Save.
+The test took 257 seconds. Its temporary output was `benchmark-photos.log` in the same directory.
+
+| Quiet / maximum | Autosaves | Process writes | Durable acknowledgement p95 | Snapshot call p95 | Portable freshness p95 | Explicit Save |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 400 ms / 3 s | 16 | 6,909 MiB | 922 ms | 1,374 ms | 3.58 s | 1.78 s |
+| 2 s / 15 s | 4 | 1,726 MiB | 40 ms | 1,242 ms | 10.72 s | 1.64 s |
+
+The values are medians across trials. The longer schedule used one-quarter of the write I/O
+and met the durable acknowledgement target. The snapshot interval includes lock acquisition
+and the database copy. Exact DuckDB lock-hold duration and display latency were unmeasured.
+
 ## Verification and completion evidence
 
 Use the existing Windows Release preset and its dependencies. Run these commands from
@@ -627,7 +689,7 @@ Use the installed vcpkg runtime path for the selected build. Keep evidence in
 | BS3 | `AlbumBackendRatingTest`, `AlbumBackendLibraryMarksTest`, `AlbumBackendImageDetailsTest`, `AlbumBackendImageDeleteTest`, `AlbumBackendFolderTest`, and `AutomationHeadlessSessionTest`. |
 | BS4 | `EditorSaveCheckpointServiceTest`, `EditorMiniGitMaterializerTest`, `ProjectRecoveryStoreTest`, `EditorSessionCheckpointStoreTest`, `EditorSessionHistoryPortTest`, `CommitGraphTest`, `ProjectPackageWriterTest`, `PipelineMapperTest`, `MaskAssetStoreTest`, `ApplicationCloseCoordinatorTest`, and `AlbumBackendProjectTest`. |
 | BS5 | `ProjectRecoveryStoreTest`, `ProjectPackageWriterTest`, `ImportServiceTest`, `MountServiceTest`, `SemanticGenerationServiceTest`, `AlbumBackendImportTest`, `MountScanCoordinatorTest`, `FolderControllerMountTest`, `ProjectMaintenanceControllerTest`, and `ProjectMaintenanceApplyTest`. |
-| BS6 | `ProjectPackageWriterTest`, `AlbumBackendRatingTest`, `ProjectModuleTest`, `ApplicationCloseCoordinatorTest`, and `AutomationHeadlessSessionTest`. |
+| BS6 | `ProjectPackageWriterTest`, `ProjectRecoveryStoreTest`, `AlbumBackendRatingTest`, `AlbumBackendFolderTest`, `ProjectModuleTest`, `ApplicationCloseCoordinatorTest`, `ProjectMaintenanceControllerTest`, `MountScanCoordinatorTest`, `AutomationHeadlessSessionTest`, and the affected commands in `AutomationLibraryCommandsTest`. |
 
 Run automation session tests headlessly with Vulkan where available. Record unavailable
 tests and their cause. Use C++ owner tests for completion ordering without GUI input.

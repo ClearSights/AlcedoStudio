@@ -124,8 +124,8 @@ class ImageController final : public QObject {
   Q_INVOKABLE QVariantMap StartSetImageRatings(const QVariantList& targetEntries, int rating);
   using RatingCompletion = std::function<void(const QVariantMap&)>;
   /// Admit a rating and deliver its result on the Qt thread after package publication finishes.
-  auto RequestRatings(const QVariantList& targets, int rating, RatingCompletion completion = {})
-      -> QVariantMap;
+  auto RequestRatings(const QVariantList& targets, int rating, RatingCompletion completion = {},
+                      bool publish_package = true) -> QVariantMap;
 
   /**
    * @brief Sets (@p on) or clears the color label @p code (0 to 6, see ColorLabel) on every

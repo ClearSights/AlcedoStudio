@@ -70,7 +70,11 @@ int BackgroundTaskController::RunningCount() const {
 int BackgroundTaskController::ActiveCountExcept(BackgroundTaskKind kind) const {
   int n = 0;
   for (const auto& record : tasks_) {
-    if (record.snapshot_.kind_ != kind && IsActive(record.snapshot_.state_)) ++n;
+    if (record.snapshot_.kind_ != kind &&
+        record.snapshot_.kind_ != BackgroundTaskKind::ProjectAutosave &&
+        IsActive(record.snapshot_.state_)) {
+      ++n;
+    }
   }
   return n;
 }
@@ -317,6 +321,8 @@ auto BackgroundTaskController::KindToString(BackgroundTaskKind kind) -> QString 
       return QStringLiteral("export");
     case BackgroundTaskKind::EditorSave:
       return QStringLiteral("editorSave");
+    case BackgroundTaskKind::ProjectAutosave:
+      return QStringLiteral("projectAutosave");
     case BackgroundTaskKind::AdjustmentPaste:
       return QStringLiteral("adjustmentPaste");
     case BackgroundTaskKind::RatingUpdate:

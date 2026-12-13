@@ -21,6 +21,7 @@
 #include "app/semantic_generation_service.hpp"
 #include "edit/pipeline/pipeline_accelerator.hpp"
 #include "edit/runtime/lut_resource_resolver.hpp"
+#include "ui/alcedo_main/album_backend/background_task_controller.hpp"
 #include "ui/alcedo_main/album_backend/error_record_service.hpp"
 #include "ui/alcedo_main/album_backend/project_handler.hpp"
 #include "ui/alcedo_main/album_backend/ui_status_sink.hpp"
@@ -90,6 +91,7 @@ class ProjectModule final : public QObject, public IUiStatusSink {
   Q_PROPERTY(QStringList recoveryChoices READ RecoveryChoices NOTIFY projectRecoveryChanged)
   Q_PROPERTY(bool recoveryCanOpenSaved READ RecoveryCanOpenSaved NOTIFY projectRecoveryChanged)
   Q_PROPERTY(QString recoveryError READ RecoveryError NOTIFY projectRecoveryChanged)
+  Q_PROPERTY(QString autosaveError READ AutosaveError NOTIFY AutosaveErrorChanged)
   Q_PROPERTY(QString taskStatus READ TaskStatus NOTIFY TaskStateChanged)
   Q_PROPERTY(int taskProgress READ TaskProgress NOTIFY TaskStateChanged)
   Q_PROPERTY(bool taskCancelVisible READ TaskCancelVisible NOTIFY TaskStateChanged)
@@ -99,6 +101,9 @@ class ProjectModule final : public QObject, public IUiStatusSink {
   ~ProjectModule() override;
 
   void               SetLifecycleHooks(ProjectLifecycleHooks hooks);
+  void               SetAutosaveTasks(BackgroundTaskController* tasks) { autosave_tasks_ = tasks; }
+  void               OnAutosaveStatus(const ProjectAutosaveStatus& status);
+  [[nodiscard]] auto AutosaveError() const -> QString { return autosave_status_.error; }
 
   // ── Core accessors ─────────────────────────────────────────────────────
   [[nodiscard]] auto handler() -> ProjectHandler& { return handler_; }
@@ -253,6 +258,7 @@ class ProjectModule final : public QObject, public IUiStatusSink {
   void projectRecoveryChanged();
   void projectRecoveryRequested();
   void projectSaveFinished(bool saved, const QString& message);
+  void AutosaveErrorChanged();
   void ServiceStateChanged();
   void RecentProjectsChanged();
   void AcceleratorStateChanged();
@@ -291,6 +297,9 @@ class ProjectModule final : public QObject, public IUiStatusSink {
   bool recovery_persist_previous_ = true;
   std::vector<ProjectRecoveryEntry> recovery_choices_;
   QString recovery_error_;
+  QPointer<BackgroundTaskController> autosave_tasks_;
+  ProjectAutosaveStatus              autosave_status_;
+  QString                            autosave_task_id_;
 
   ProjectHandler handler_;
 

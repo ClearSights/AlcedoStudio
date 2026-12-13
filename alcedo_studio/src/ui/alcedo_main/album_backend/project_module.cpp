@@ -816,7 +816,65 @@ void ProjectModule::HandleProjectOpened() {
   }
 }
 
+void ProjectModule::OnAutosaveStatus(const ProjectAutosaveStatus& status) {
+  const auto previous = std::exchange(autosave_status_, status);
+  if (autosave_tasks_) {
+    const auto title = tr("Project autosave");
+    if (previous.state == ProjectAutosaveState::kSaving &&
+        status.state == ProjectAutosaveState::kPending && !autosave_task_id_.isEmpty()) {
+      autosave_tasks_->FinishTask(autosave_task_id_, BackgroundTaskState::Succeeded,
+                                  tr("Project package saved"));
+      autosave_task_id_.clear();
+    }
+    if (status.state == ProjectAutosaveState::kIdle) {
+      if (!autosave_task_id_.isEmpty()) {
+        autosave_tasks_->FinishTask(autosave_task_id_, BackgroundTaskState::Succeeded,
+                                    tr("Project package saved"));
+        autosave_task_id_.clear();
+      }
+    } else {
+      const auto state = status.state == ProjectAutosaveState::kFailed ? BackgroundTaskState::Failed
+                         : status.state == ProjectAutosaveState::kSaving
+                             ? BackgroundTaskState::Running
+                             : BackgroundTaskState::Queued;
+      const auto detail = state == BackgroundTaskState::Failed ? status.error
+                          : state == BackgroundTaskState::Running
+                              ? tr("Writing the project package")
+                              : tr("Project changes pending");
+      if (!autosave_task_id_.isEmpty() && previous.state == ProjectAutosaveState::kFailed &&
+          state != BackgroundTaskState::Failed &&
+          !autosave_tasks_->ResumeTask(autosave_task_id_, detail)) {
+        autosave_task_id_.clear();
+      }
+      if (autosave_task_id_.isEmpty()) {
+        BackgroundTaskSnapshot task;
+        task.kind_             = BackgroundTaskKind::ProjectAutosave;
+        task.state_            = state;
+        task.title_            = title;
+        task.detail_           = detail;
+        task.progress_percent_ = -1;
+        task.shutdown_policy_  = BackgroundTaskShutdownPolicy::WaitForFinish;
+        autosave_task_id_      = autosave_tasks_->RegisterTask(task);
+      } else if (state == BackgroundTaskState::Failed) {
+        autosave_tasks_->FinishTask(autosave_task_id_, state, detail);
+      } else {
+        autosave_tasks_->UpdateTaskState(autosave_task_id_, state);
+        autosave_tasks_->UpdateTask(autosave_task_id_, title, detail, -1);
+      }
+    }
+  }
+  if (previous.error != status.error) {
+    emit AutosaveErrorChanged();
+  }
+}
+
 void ProjectModule::ClearProjectUiState() {
+  if (autosave_tasks_ && !autosave_task_id_.isEmpty() &&
+      autosave_status_.state != ProjectAutosaveState::kFailed) {
+    autosave_tasks_->FinishTask(autosave_task_id_, BackgroundTaskState::Canceled);
+  }
+  autosave_task_id_.clear();
+  OnAutosaveStatus({});
   if (lifecycle_hooks_.clear_project_ui_state) {
     lifecycle_hooks_.clear_project_ui_state();
   }

@@ -1601,7 +1601,8 @@ auto ImageController::StartSetImageRatings(const QVariantList& targetEntries, in
 }
 
 auto ImageController::RequestRatings(const QVariantList& targetEntries, int rating,
-                                     RatingCompletion completion) -> QVariantMap {
+                                     RatingCompletion completion, bool publish_package)
+    -> QVariantMap {
   QVariantMap result{{"started", false}, {"message", QString{}}};
   if (rating_batch_running_) {
     result["message"] = PL_TEXT("Ratings are still being saved.").Render();
@@ -1643,12 +1644,13 @@ auto ImageController::RequestRatings(const QVariantList& targetEntries, int rati
   const auto&               ph = project_->handler();
   QPointer<ImageController> self(this);
   rating_worker_.Submit([self, project = ph.project(), batch = std::move(*batch), task_id,
-                         is_multi_photo, completion = std::move(completion)]() mutable {
+                         is_multi_photo, publish_package,
+                         completion = std::move(completion)]() mutable {
     auto outcome = PersistRatingBatch(project, batch);
     QMetaObject::invokeMethod(
         self.data(),
         [self, outcome = std::move(outcome), batch = std::move(batch), task_id, is_multi_photo,
-         completion = std::move(completion)]() mutable {
+         publish_package, completion = std::move(completion)]() mutable {
           if (!self) {
             return;
           }
@@ -1678,6 +1680,10 @@ auto ImageController::RequestRatings(const QVariantList& targetEntries, int rati
           };
           if (!publish) {
             finish(false);
+            return;
+          }
+          if (!publish_package) {
+            finish(true);
             return;
           }
           self->project_->handler().RequestPackage(

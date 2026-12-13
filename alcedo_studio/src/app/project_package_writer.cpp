@@ -4,6 +4,7 @@
 #include "app/project_package_writer.hpp"
 
 #include <QTemporaryDir>
+#include <algorithm>
 #include <exception>
 #include <future>
 #include <stdexcept>
@@ -17,33 +18,111 @@ namespace alcedo {
 ProjectPackageWriter::ProjectPackageWriter(std::shared_ptr<ProjectService> project,
                                            std::filesystem::path           meta_path,
                                            std::filesystem::path           package_path,
-                                           std::shared_ptr<std::mutex>     publication_mutex)
+                                           std::shared_ptr<std::mutex>     publication_mutex,
+                                           ProjectPackageWriterOptions     options)
     : project_(std::move(project)),
       meta_path_(std::move(meta_path)),
       package_path_(std::move(package_path)),
       publication_mutex_(std::move(publication_mutex)),
+      options_(std::move(options)),
       worker_([this] { Run(); }) {}
 
 ProjectPackageWriter::~ProjectPackageWriter() { Stop(); }
 
 void ProjectPackageWriter::Stop() {
+  bool detach_observer;
   {
     std::lock_guard lock(mutex_);
     stopping_ = true;
+    detach_observer = std::exchange(autosave_enabled_, false);
   }
-  ready_.notify_one();
+  if (const auto& recovery = project_->GetRecoveryStore()) {
+    recovery->WakeCaptureWaiters();
+    if (detach_observer) {
+      recovery->ObserveDurableChanges({});
+    }
+  }
+  ready_.notify_all();
   if (worker_.joinable()) {
     worker_.join();
   }
 }
 
+void ProjectPackageWriter::EnableAutosave(AutosaveObserver observer, Prepare prepare) {
+  const auto& recovery = project_->GetRecoveryStore();
+  if (!recovery || package_path_.empty()) {
+    return;
+  }
+  {
+    std::lock_guard lock(mutex_);
+    if (stopping_ || autosave_enabled_) {
+      return;
+    }
+    autosave_enabled_  = true;
+    autosave_observer_ = std::move(observer);
+    autosave_prepare_  = std::move(prepare);
+  }
+  recovery->ObserveDurableChanges([this] { ScheduleDurableEdit(); });
+}
+
+void ProjectPackageWriter::ScheduleDurableEdit() {
+  {
+    std::lock_guard lock(mutex_);
+    if (stopping_ || !autosave_enabled_) {
+      return;
+    }
+    const auto now = options_.now();
+    if (pending_autosave_) {
+      pending_autosave_->quiet = now + options_.timing.quiet;
+    } else {
+      pending_autosave_ = Deadlines{now + options_.timing.quiet, now + options_.timing.maximum};
+    }
+    PublishAutosaveStatusLocked();
+  }
+  ready_.notify_one();
+}
+
+void ProjectPackageWriter::PublishAutosaveStatusLocked() {
+  if (!autosave_observer_) {
+    return;
+  }
+  ProjectAutosaveStatus status;
+  status.error = autosave_error_;
+  if (saving_autosave_) {
+    status.state = ProjectAutosaveState::kSaving;
+  } else if (!status.error.isEmpty()) {
+    status.state = ProjectAutosaveState::kFailed;
+  } else if (pending_autosave_) {
+    status.state = ProjectAutosaveState::kPending;
+  }
+  if (status != autosave_status_) {
+    autosave_status_ = std::move(status);
+    autosave_observer_(autosave_status_);
+  }
+}
+
+void ProjectPackageWriter::SetAutosavePaused(bool paused) {
+  {
+    std::lock_guard lock(mutex_);
+    autosave_paused_ = paused;
+  }
+  ready_.notify_one();
+}
+
+void ProjectPackageWriter::NotifyClockAdvanced() {
+  std::lock_guard lock(mutex_);
+  ready_.notify_one();
+}
+
 void ProjectPackageWriter::RequestSave(Publication publication, Prepare prepare,
                                        Completion completion) {
   std::unique_lock lock(mutex_);
-  if (stopping_) {
+  if (stopping_ || (autosave_paused_ && publication == Publication::kReplace)) {
+    auto message = stopping_ ? QStringLiteral("The project has closed.")
+                             : QStringLiteral("Project publication is paused for maintenance.");
     lock.unlock();
     if (completion) {
-      completion({ProjectSaveStep::kPrepare, QStringLiteral("The project has closed.")});
+      completion({ProjectSaveStep::kPrepare, std::move(message)});
     }
     return;
   }
@@ -61,18 +140,58 @@ auto ProjectPackageWriter::SaveAndWait(Publication publication, Prepare prepare)
   return result.get();
 }
 
-/// Take the next request before capture. Later requests will observe their own save result.
+/// Take a group before preparation. Edits arriving during the save keep their own deadlines.
 void ProjectPackageWriter::Run() {
   for (;;) {
     std::unique_lock lock(mutex_);
-    ready_.wait(lock, [this] { return stopping_ || !requests_.empty(); });
-    if (requests_.empty()) {
-      return;
+    bool             timed = false;
+    while (requests_.empty()) {
+      if (stopping_) {
+        return;
+      }
+      if (autosave_paused_ || !autosave_error_.isEmpty() || !pending_autosave_) {
+        ready_.wait(lock);
+        continue;
+      }
+      const auto deadline  = std::min(pending_autosave_->quiet, pending_autosave_->maximum);
+      const auto remaining = deadline - options_.now();
+      if (remaining <= Clock::duration::zero()) {
+        timed = true;
+        break;
+      }
+      ready_.wait_for(lock, remaining);
     }
-    auto request = std::move(requests_.front());
-    requests_.pop_front();
+    Request request{Publication::kReplace, {}, {}};
+    if (timed) {
+      request.prepare = autosave_prepare_;
+    } else {
+      request = std::move(requests_.front());
+      requests_.pop_front();
+    }
+    std::optional<Deadlines> taken;
+    if (request.publication != Publication::kSkip) {
+      taken            = std::exchange(pending_autosave_, std::nullopt);
+      saving_autosave_ = taken.has_value();
+      PublishAutosaveStatusLocked();
+    }
     lock.unlock();
-    auto result = Save(request);
+    auto result = Save(request, timed);
+    if (request.publication != Publication::kSkip) {
+      lock.lock();
+      saving_autosave_ = false;
+      if (result.succeeded()) {
+        autosave_error_.clear();
+      } else if (taken) {
+        if (!pending_autosave_) {
+          pending_autosave_ = taken;
+        }
+        autosave_error_ = result.error.isEmpty()
+                              ? QStringLiteral("The project package could not be saved.")
+                              : result.error;
+      }
+      PublishAutosaveStatusLocked();
+      lock.unlock();
+    }
     if (request.completion) {
       request.completion(std::move(result));
     }
@@ -80,10 +199,17 @@ void ProjectPackageWriter::Run() {
 }
 
 /// Stage the database and its metadata together before replacing the portable file.
-auto ProjectPackageWriter::Save(const Request& request) -> ProjectSaveResult {
+auto ProjectPackageWriter::Save(const Request& request, bool timed) -> ProjectSaveResult {
   auto            step = ProjectSaveStep::kPrepare;
+  const auto      next_step = [&](ProjectSaveStep next) {
+    step = next;
+    if (options_.observe_step) {
+      options_.observe_step(next);
+    }
+  };
   std::lock_guard lock(*publication_mutex_);
   try {
+    next_step(ProjectSaveStep::kPrepare);
     const auto& recovery             = project_->GetRecoveryStore();
     const auto  prepare_live_project = [&] {
       if (request.prepare) {
@@ -100,12 +226,11 @@ auto ProjectPackageWriter::Save(const Request& request) -> ProjectSaveResult {
     }
     if (package_path_.empty()) {
       prepare_live_project();
-      step = ProjectSaveStep::kMetadata;
+      next_step(ProjectSaveStep::kMetadata);
       project_->SaveProject(meta_path_);
       return {};
     }
 
-    step                         = ProjectSaveStep::kCapture;
     const auto          packages = project_->GetProjectPackageService();
     QString             error;
     // The runtime keeps this workspace locked until the writer joins. Other sessions can sweep
@@ -113,7 +238,7 @@ auto ProjectPackageWriter::Save(const Request& request) -> ProjectSaveResult {
     const auto          pattern = project_->GetDBPath().parent_path() / "package-save-XXXXXX";
     const QTemporaryDir staging(ui::album_util::PathToQString(pattern));
     if (!staging.isValid()) {
-      return {step, staging.errorString()};
+      return {ProjectSaveStep::kCapture, staging.errorString()};
     }
     const auto staged   = ui::album_util::QStringToFsPath(staging.path());
     const auto snapshot = staged / "project.db";
@@ -125,9 +250,8 @@ auto ProjectPackageWriter::Save(const Request& request) -> ProjectSaveResult {
     };
     uint64_t offset = 0;
     const auto prepare_and_capture = [&] {
-      step = ProjectSaveStep::kPrepare;
       prepare_live_project();
-      step = ProjectSaveStep::kCapture;
+      next_step(ProjectSaveStep::kCapture);
       if (recovery) {
         offset = recovery->Capture(capture);
       } else {
@@ -135,12 +259,12 @@ auto ProjectPackageWriter::Save(const Request& request) -> ProjectSaveResult {
       }
     };
     if (recovery) {
-      recovery->WithImportsSettled(prepare_and_capture);
+      recovery->WithImportsSettled(prepare_and_capture, timed ? &stopping_ : nullptr);
     } else {
       prepare_and_capture();
     }
 
-    step = ProjectSaveStep::kMetadata;
+    next_step(ProjectSaveStep::kMetadata);
     project_->WritePackageMetadata(metadata, snapshot);
 
     ProjectRecoveryPublication publication{0, offset};
@@ -150,7 +274,7 @@ auto ProjectPackageWriter::Save(const Request& request) -> ProjectSaveResult {
         recovery->RecordPrepared(publication);
       }
     };
-    step = ProjectSaveStep::kPublish;
+    next_step(ProjectSaveStep::kPublish);
     const bool published =
         request.publication == Publication::kRequireCurrent
             ? packages->SaveMaintenanceMarks(package_path_, metadata, snapshot, &error, prepare)
@@ -159,7 +283,7 @@ auto ProjectPackageWriter::Save(const Request& request) -> ProjectSaveResult {
       return {step, error};
     }
     if (recovery) {
-      step = ProjectSaveStep::kRecovery;
+      next_step(ProjectSaveStep::kRecovery);
       recovery->RecordPublished(publication);
     }
     return {ProjectSaveStep::kComplete, {}, {}, publication.checksum};

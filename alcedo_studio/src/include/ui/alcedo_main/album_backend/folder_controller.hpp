@@ -181,15 +181,17 @@ class FolderController final : public QObject {
    * through the status sink and returns it (#1190). A path is a library path of the tree.
    */
   ///@{
-  auto             CreateFolderAt(const std::filesystem::path& parent_path, const QString& name)
-      -> FolderEditOutcome;
-  auto RenameFolderAt(const std::filesystem::path& folder_path, const QString& new_name)
-      -> FolderEditOutcome;
+  auto             CreateFolderAt(const std::filesystem::path& parent_path, const QString& name,
+                                  bool publish_package = true) -> FolderEditOutcome;
+  auto             RenameFolderAt(const std::filesystem::path& folder_path, const QString& new_name,
+                                  bool publish_package = true) -> FolderEditOutcome;
   /// The root path as @p new_parent_path moves the folder to the top level.
-  auto             MoveFolderAt(const std::filesystem::path& folder_path,
-                                const std::filesystem::path& new_parent_path) -> FolderEditOutcome;
+  auto MoveFolderAt(const std::filesystem::path& folder_path,
+                    const std::filesystem::path& new_parent_path, bool publish_package = true)
+      -> FolderEditOutcome;
   /// A delete of the folder that holds the current folder selects its parent.
-  auto             DeleteFolderAt(const std::filesystem::path& folder_path) -> FolderEditOutcome;
+  auto DeleteFolderAt(const std::filesystem::path& folder_path, bool publish_package = true)
+      -> FolderEditOutcome;
   ///@}
 
   /// Creates a folder inside the current folder.

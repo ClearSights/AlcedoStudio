@@ -5,6 +5,7 @@
 
 #include <QByteArray>
 #include <QString>
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
@@ -101,7 +102,10 @@ class ProjectRecoveryStore {
       -> std::shared_ptr<ImportLease>;
   /// Waits for admitted imports, then excludes new imports for preparation and capture.
   /// Throws if an import stopped before storage settled. Call from the package writer.
-  void                      WithImportsSettled(const Mutation& prepare_and_capture);
+  void                      WithImportsSettled(const Mutation&          prepare_and_capture,
+                                               const std::atomic<bool>* stop = nullptr);
+  /// Wake a timed package capture whose writer is stopping while an import is active.
+  void                      WakeCaptureWaiters();
 
   [[nodiscard]] static auto DefaultRoot() -> std::filesystem::path;
   /// A fresh local entry takes ownership of a verified private package already on the root volume.
@@ -140,6 +144,9 @@ class ProjectRecoveryStore {
   void               CommitGenerated(const CommittedRecord& mutation);
   /// Flush the same record again without running its database mutation a second time.
   void               RetryAppend();
+  /// The entered project's writer queues work here after a durable journal append. Installing
+  /// the callback also reports unpublished records. The callback runs under the journal lock.
+  void               ObserveDurableChanges(Mutation observer);
   /// Capture while replayable commits are excluded and return the exact durable journal offset.
   [[nodiscard]] auto Capture(const Mutation& capture) -> uint64_t;
   /// Persist the prepared pair before replacement and the published pair after it succeeds.
@@ -166,6 +173,7 @@ class ProjectRecoveryStore {
   mutable std::mutex                 mutex_;
   uint64_t                           durable_offset_ = 0;
   QByteArray                         pending_;
+  Mutation                           durable_observer_;
   std::mutex                         import_mutex_;
   std::condition_variable            imports_finished_;
   std::size_t                        imports_in_progress_ = 0;

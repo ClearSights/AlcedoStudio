@@ -8233,6 +8233,14 @@ Create a new layer above it and draw the Mask there?</source>
 <context>
     <name>Main</name>
     <message>
+        <source>Automatic project save failed. %1</source>
+        <translation>项目自动保存失败。%1</translation>
+    </message>
+    <message>
+        <source>Retry Save</source>
+        <translation>重试保存</translation>
+    </message>
+    <message>
         <source>All Photos</source>
         <translation>全部图片</translation>
     </message>
@@ -10151,6 +10159,22 @@ CLIP / SigLIP 这类视觉语言模型会把图像和文字映射到同一语义
 </context>
 <context>
     <name>alcedo::ui::ProjectModule</name>
+    <message>
+        <source>Project autosave</source>
+        <translation>项目自动保存</translation>
+    </message>
+    <message>
+        <source>Project package saved</source>
+        <translation>项目文件已保存</translation>
+    </message>
+    <message>
+        <source>Writing the project package</source>
+        <translation>正在写入项目文件</translation>
+    </message>
+    <message>
+        <source>Project changes pending</source>
+        <translation>项目更改等待保存</translation>
+    </message>
     <message>
         <source>Recover Project as Copy</source>
         <translation>将项目恢复为副本</translation>

@@ -5,6 +5,7 @@
 #include <QSignalSpy>
 #include <QTest>
 #include <QUrl>
+#include <algorithm>
 #include <chrono>
 #include <fstream>
 #include <future>
@@ -431,11 +432,24 @@ TEST_F(ProjectMaintenanceControllerTest, MountsStayPausedAfterConflictUntilTheNe
   EXPECT_EQ(earlier_mounts->ListMounts().front().present_count, 0);
   ASSERT_EQ(ProjectMaintenancePackage::Digest(package), newer_digest);
 
+  const auto completed_autosaves = [&earlier] {
+    return std::ranges::count_if(earlier.background_tasks()->Tasks(), [](const QVariant& task) {
+      const auto fields = task.toMap();
+      return fields.value("kind") == QStringLiteral("projectAutosave") &&
+             fields.value("state") == QStringLiteral("succeeded");
+    });
+  };
+  const auto saves_before_reload = completed_autosaves();
   QSignalSpy reloaded(earlier.project(), &ProjectModule::ProjectChanged);
   ASSERT_TRUE(maintenance.ReopenAfterConflict(true));
   ASSERT_TRUE(reloaded.wait(15000));
   ASSERT_TRUE(QTest::qWaitFor(
       [&] { return earlier.mount_scans()->IsStarted() && earlier.IsIdle(); }, 15000));
+  ASSERT_EQ(
+      earlier.project()->handler().project()->GetStorage()->GetElementStore().CountFilesInFolder(
+          mount_folder_id),
+      1);
+  ASSERT_TRUE(QTest::qWaitFor([&] { return completed_autosaves() > saves_before_reload; }, 15000));
 
   ProjectPackageService packages;
   std::filesystem::path readback_db, readback_meta;

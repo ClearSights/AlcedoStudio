@@ -191,6 +191,7 @@ ApplicationModuleHost::ApplicationModuleHost(QObject* parent, LifecycleObserver 
   RecordConstruction("CameraProfileLibraryService", camera_profiles_.get());
   camera_profiles_->Start();
   project_ = std::make_unique<ProjectModule>(this);
+  project_->SetAutosaveTasks(background_tasks_.get());
   RecordConstruction("ProjectModule", project_.get());
   // Every project's editor, thumbnail, and export executors resolve LUT references through
   // the library (plan L4).
@@ -1047,11 +1048,9 @@ void ApplicationModuleHost::SyncMountScans() {
             },
             Qt::QueuedConnection);
       };
-  // #1015: a scan that stored changes saves the project file on its worker, like the finalize
-  // step of a user import.
-  mount_scans_->Start(std::make_shared<ProjectMountScanPort>(project->GetMountService(), importer,
-                                                             std::move(invalidate_thumbnail),
-                                                             handler.MakeSaveAndPackageJob()));
+  mount_scans_->Start(std::make_shared<ProjectMountScanPort>(
+      project->GetMountService(), importer, std::move(invalidate_thumbnail),
+      handler.MakeSaveAndPackageJob(), project->GetRecoveryStore() != nullptr));
 }
 
 void ApplicationModuleHost::ShutdownModules() {
