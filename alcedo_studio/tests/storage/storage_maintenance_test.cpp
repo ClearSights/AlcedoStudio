@@ -105,7 +105,7 @@ struct SummaryTableKey {
   const char* key_column;
 };
 
-// Every table of the summary with its key column (ProjectService before plan phase S6).
+// Expected diagnostic table order and key columns.
 constexpr SummaryTableKey kSummaryTables[] = {
     {"Sleeve", "id"},
     {"Image", "id"},
@@ -115,6 +115,7 @@ constexpr SummaryTableKey kSummaryTables[] = {
     {"FileImage", "file_id"},
     {"PhotoStack", "stack_id"},
     {"PhotoStackMember", "file_id"},
+    {"LightroomImportIdentity", nullptr},
     {"ComboFolder", "combo_id"},
     {"Filter", "combo_id"},
     {"VersionRef", "version_id"},
