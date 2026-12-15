@@ -665,6 +665,9 @@ labels.
 
 - The grouped mode loads `AlbumSectionView`; the flat mode keeps
   `ThumbnailGridView`.
+- The center pane shows a draggable `AlcedoScrollBar` at its right edge when
+  the classic grid, justified grid, grouped list, or folder-only list can
+  scroll. Its idle thumb uses `textMutedColor`.
 - The header shows the path of the current collection (#1028): All Photos,
   then each collection, with a 12 px `chevron-right.svg` in `textMutedColor`
   between the parts. The parts above the current collection are muted and

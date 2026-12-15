@@ -1442,8 +1442,13 @@ TEST_F(AlbumSectionQmlTests, FlatGridScrollBarDragShowsAndLoadsTheLastPhotos) {
   auto* bar    = qobject_cast<QQuickItem*>(view.Find("thumbnailGridView_scrollBar"));
   ASSERT_NE(grid, nullptr);
   ASSERT_NE(bar, nullptr);
+  auto* handle = qvariant_cast<QQuickItem*>(bar->property("contentItem"));
+  ASSERT_NE(handle, nullptr);
   ASSERT_TRUE(WaitUntil([&]() { return GridCard(window, keys[0].file_id_) != nullptr; }));
-  ProcessEvents(500);
+  // Wait past the previous scroll activity timer and the Basic style's fade.
+  ProcessEvents(1600);
+  EXPECT_TRUE(handle->isVisible());
+  EXPECT_GT(handle->opacity(), 0.0);
 
   // 300 photos at 6 columns are 50 rows; the bar covers all of them, not the 20 loaded rows.
   const auto columns     = view.loaded()->property("columns").toInt();
@@ -1458,11 +1463,8 @@ TEST_F(AlbumSectionQmlTests, FlatGridScrollBarDragShowsAndLoadsTheLastPhotos) {
                                         Q_ARG(QVariant, 5.0 * cell_height)));
   ProcessEvents(100);
   EXPECT_NEAR(bar->property("position").toReal(), 5.0 / all_rows, 0.01);
-  EXPECT_TRUE(bar->property("active").toBool());
 
   // Drag the handle to the end of the bar.
-  auto* handle = qvariant_cast<QQuickItem*>(bar->property("contentItem"));
-  ASSERT_NE(handle, nullptr);
   const auto start = SceneCenter(handle);
   const auto end   = bar->mapToScene(QPointF(bar->width() / 2.0, bar->height() + 40.0)).toPoint();
   QTest::mouseMove(window, start);

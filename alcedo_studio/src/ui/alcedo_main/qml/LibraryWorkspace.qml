@@ -875,7 +875,10 @@ RowLayout {
                     contentWidth: width
                     contentHeight: folderSectionAlone.height
                     boundsBehavior: Flickable.StopAtBounds
-                    ScrollBar.vertical: AlcedoScrollBar {}
+                    ScrollBar.vertical: AlcedoScrollBar {
+                        policy: size < 1 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                        palette.mid: appTheme.textMutedColor
+                    }
 
                     readonly property var metrics: root.libraryLoadingGridMetrics(width)
 

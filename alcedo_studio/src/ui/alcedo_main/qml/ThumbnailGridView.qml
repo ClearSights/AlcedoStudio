@@ -2333,13 +2333,12 @@ Item {
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             orientation: Qt.Vertical
-            policy: ScrollBar.AsNeeded
+            policy: size < 1 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+            palette.mid: appTheme.textMutedColor
             size: {
                 const height = root.layoutContentHeight() + root.topInset
                 return height > root.view.height ? root.view.height / height : 1
             }
-            // Shown while it is hovered or dragged, and for a short time after a scroll.
-            active: hovered || pressed || scrollActivityTimer.running
             onPositionChanged: {
                 if (pressed) {
                     root.scrollToFraction(position)
@@ -2350,16 +2349,6 @@ Item {
                 value: root.scrollFraction()
                 restoreMode: Binding.RestoreNone
             }
-        }
-
-        Timer {
-            id: scrollActivityTimer
-            interval: 800
-            repeat: false
-        }
-        Connections {
-            target: root.view
-            function onContentYChanged() { scrollActivityTimer.restart() }
         }
     }
 

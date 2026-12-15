@@ -1321,7 +1321,10 @@ Item {
             boundsBehavior: Flickable.StopAtBounds
             // Room for the folder section above the first row; the rows keep their offsets.
             topMargin: root.topInset
-            ScrollBar.vertical: AlcedoScrollBar {}
+            ScrollBar.vertical: AlcedoScrollBar {
+                policy: size < 1 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                palette.mid: appTheme.textMutedColor
+            }
 
             // In the content of the list, above the first row: it scrolls with the rows. The
             // tiles take their own presses; a wheel over the section scrolls the list.
