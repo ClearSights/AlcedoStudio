@@ -7,10 +7,20 @@ set(ALCEDO_SRC_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 set(ALCEDO_INCLUDE_ROOT "${ALCEDO_SRC_ROOT}/include")
 set(ALCEDO_BINARY_ROOT "${CMAKE_CURRENT_BINARY_DIR}")
 
-# Personal Release binaries stay separate from feature-branch builds.
+# Deploy the personal Windows Release to the configured application directory.
 set(ALCEDO_MAIN_RUNTIME_DIR "${ALCEDO_BINARY_ROOT}")
 if(WIN32 AND CMAKE_BUILD_TYPE STREQUAL "Release")
-    set(ALCEDO_MAIN_RUNTIME_DIR "${CMAKE_BINARY_DIR}/dev")
+    set(ALCEDO_WINDOWS_RELEASE_RUNTIME_DIR "" CACHE PATH
+        "Personal Windows Release application directory (defaults to build/release/dev)")
+    if(ALCEDO_WINDOWS_RELEASE_RUNTIME_DIR STREQUAL "")
+        set(ALCEDO_MAIN_RUNTIME_DIR "${CMAKE_BINARY_DIR}/dev")
+    else()
+        cmake_path(IS_ABSOLUTE ALCEDO_WINDOWS_RELEASE_RUNTIME_DIR _runtime_dir_is_absolute)
+        if(NOT _runtime_dir_is_absolute)
+            message(FATAL_ERROR "ALCEDO_WINDOWS_RELEASE_RUNTIME_DIR must be an absolute path.")
+        endif()
+        set(ALCEDO_MAIN_RUNTIME_DIR "${ALCEDO_WINDOWS_RELEASE_RUNTIME_DIR}")
+    endif()
 endif()
 
 include("${ALCEDO_SRC_ROOT}/cmake/AlcedoTargetHelpers.cmake")

@@ -123,9 +123,14 @@ The Windows packaging script can prepare the extension automatically when the
 ### 3.3.1 Personal dev Release / 个人 dev 发布构建
 
 The `dev` branch uses the same `win_release` preset as feature branches. It places the
-application, runtime DLLs, Qt plugins, QML imports, and resources in `build/release/dev/`.
+application, runtime DLLs, Qt plugins, QML imports, and resources in `build/release/dev/` by default.
 Keep this directory together. The EXE alone is not a complete application.
 Build intermediates remain in `build/release/`.
+
+To deploy the application to another drive, set `ALCEDO_WINDOWS_RELEASE_RUNTIME_DIR` to the
+absolute destination directory in your local configure preset or pass it as a `-D` option when
+configuring. Launch `alcedo_main.exe` from that directory. The build-tree application still reads
+compiled Vulkan kernels from the build tree.
 
 Run these commands from the repository root in PowerShell:
 
