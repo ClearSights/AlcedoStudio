@@ -159,7 +159,8 @@ class CommitGraphStore {
   /// @return number of commit rows deleted.
   auto DeleteUnreachableCommits(sl_element_id_t element_id) -> std::size_t;
 
-  /// Run DeleteUnreachableCommits for every image with edit state.
+  /// Validate histories with commits in batches, then delete unreachable commits and
+  /// attribution for the project in one transaction.
   /// @return total commit rows deleted across the project.
   auto DeleteUnreachableCommitsForProject() -> std::size_t;
 
@@ -214,6 +215,8 @@ class CommitGraphStore {
                            const std::function<void()>&         write_rows = {});
 
  private:
+  void DeleteCommitRows(std::span<const commit_hash_t> hashes);
+
   duckorm::Connection& conn_;
   EditCommitMapper     commit_mapper_;
   VersionRefMapper     version_ref_mapper_;

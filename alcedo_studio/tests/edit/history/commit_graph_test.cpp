@@ -1487,6 +1487,47 @@ TEST_F(CommitGraphStoreTest, GarbageCollectionRemovesOrphanAttribution) {
   EXPECT_NE(graph->FindCommitAttribution(kept_hash), nullptr);
 }
 
+TEST_F(CommitGraphStoreTest, ProjectCleanupKeepsHistoryReferencedByAlternateVersions) {
+  auto             guard = db_->GetConnectionGuard();
+  auto             lock  = guard.Lock();
+  CommitGraphStore store(guard.conn_);
+  store.CreateEmptyPersisted(8007);
+
+  std::vector<commit_hash_t> removed;
+  std::vector<commit_hash_t> retained;
+
+  for (const sl_element_id_t element_id : {8005u, 8006u}) {
+    auto       graph = store.CreateEmptyPersisted(element_id);
+    const auto abandoned =
+        MakeEditAt(graph.GetRootId(), std::nullopt, CommitClock::NextGlobal(1000),
+                   MakeExposureBatch(0.0f, 0.5f));
+    const auto kept = MakeEditAt(graph.GetRootId(), std::nullopt, CommitClock::NextGlobal(2000),
+                                 MakeExposureBatch(0.0f, 1.0f));
+    ASSERT_TRUE(graph.InsertCommit(abandoned));
+    ASSERT_TRUE(graph.InsertCommit(kept));
+    graph.SetCommitAttribution(abandoned.GetCommitHash(), AgentAttribution("abandoned"));
+    graph.SetCommitAttribution(kept.GetCommitHash(), AgentAttribution("kept version"));
+    graph.CreateVersionRefAtHead("Alternate", kept.GetCommitHash());
+    store.Materialize(graph.CaptureMaterialization());
+    removed.push_back(abandoned.GetCommitHash());
+    retained.push_back(kept.GetCommitHash());
+  }
+
+  EXPECT_EQ(store.DeleteUnreachableCommitsForProject(), 2u);
+  for (const auto& hash : removed) {
+    EXPECT_EQ(CountRows(guard.conn_, "EditCommit", hash), 0);
+    EXPECT_EQ(CountRows(guard.conn_, "EditCommitAttribution", hash), 0);
+  }
+  for (const auto& hash : retained) {
+    EXPECT_EQ(CountRows(guard.conn_, "EditCommit", hash), 1);
+    EXPECT_EQ(CountRows(guard.conn_, "EditCommitAttribution", hash), 1);
+  }
+  const auto empty = store.LoadGraph(8007);
+  ASSERT_TRUE(empty.has_value());
+  EXPECT_FALSE(empty->GetActiveVersionRef().head_commit_hash.has_value());
+  EXPECT_EQ(store.DeleteUnreachableCommitsForProject(), 0u);
+}
+
 TEST_F(CommitGraphStoreTest, MaterializeFailureRollsBackVersionRefDelete) {
   auto             guard = db_->GetConnectionGuard();
   auto             lock  = guard.Lock();

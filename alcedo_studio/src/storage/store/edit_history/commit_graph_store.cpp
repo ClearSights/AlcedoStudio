@@ -4,6 +4,7 @@
 #include "storage/store/edit_history/commit_graph_store.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -25,6 +26,8 @@ namespace alcedo {
 namespace {
 
 namespace expr = duckorm::expr;
+
+constexpr std::size_t kHistoryCleanupBatchSize = 256;
 
 auto MakeStringPtr(std::string value) -> std::unique_ptr<std::string> {
   // Always allocate a string (possibly empty). DuckORM's select path constructs
@@ -80,12 +83,23 @@ struct AttributionRow {
                                       &AttributionRow::author, &AttributionRow::note>;
 };
 
-/// The element id of one ImageEditState row (ListImageElementIds).
+/// The element id of one ImageEditState row.
 struct ImageEditStateIdRow {
   std::int64_t element_id = 0;
 
-  using Columns           = duckorm::RowColumns<&ImageEditStateIdRow::element_id>;
+  using Columns = duckorm::RowColumns<&ImageEditStateIdRow::element_id>;
 };
+
+auto ReadImageElementIds(duckorm::Connection& conn, const duckorm::SqlFragment& query)
+    -> std::vector<sl_element_id_t> {
+  const auto rows = duckorm::query<ImageEditStateIdRow>(conn, query);
+  std::vector<sl_element_id_t> ids;
+  ids.reserve(rows.size());
+  for (const auto& row : rows) {
+    ids.push_back(static_cast<sl_element_id_t>(row.element_id));
+  }
+  return ids;
+}
 
 /// The text of one stored history JSON value (VisitStoredHistoryJsonContaining).
 struct StoredHistoryJsonRow {
@@ -601,14 +615,7 @@ auto CommitGraphStore::LoadGraphs(std::span<const sl_element_id_t> element_ids)
 }
 
 auto CommitGraphStore::ListImageElementIds() -> std::vector<sl_element_id_t> {
-  const auto rows = duckorm::query<ImageEditStateIdRow>(
-      conn_, expr::raw("SELECT element_id FROM ImageEditState"));
-  std::vector<sl_element_id_t> ids;
-  ids.reserve(rows.size());
-  for (const auto& row : rows) {
-    ids.push_back(static_cast<sl_element_id_t>(row.element_id));
-  }
-  return ids;
+  return ReadImageElementIds(conn_, expr::raw("SELECT element_id FROM ImageEditState"));
 }
 
 auto CommitGraphStore::DeleteUnreachableCommits(sl_element_id_t element_id) -> std::size_t {
@@ -617,28 +624,52 @@ auto CommitGraphStore::DeleteUnreachableCommits(sl_element_id_t element_id) -> s
     return 0;
   }
   const auto unreachable = graph->ListUnreachableCommitHashes();
-  if (unreachable.empty()) {
-    return 0;
-  }
-
-  const auto hashes = HashStrings(unreachable);
-  const auto hash_in =
-      expr::in_list(expr::col("commit_hash"), std::span<const std::string>(hashes));
-  duckorm::Transaction transaction(conn_);
-  auto                 delete_attribution = expr::raw("DELETE FROM EditCommitAttribution WHERE ");
-  delete_attribution.append(hash_in);
-  duckorm::execute(conn_, delete_attribution);
-  commit_mapper_.RemoveWhere(hash_in);
-  transaction.commit();
+  DeleteCommitRows(unreachable);
   return unreachable.size();
 }
 
 auto CommitGraphStore::DeleteUnreachableCommitsForProject() -> std::size_t {
-  std::size_t total = 0;
-  for (const auto element_id : ListImageElementIds()) {
-    total += DeleteUnreachableCommits(element_id);
+  const auto element_ids = ReadImageElementIds(
+      conn_, expr::raw("SELECT state.element_id FROM ImageEditState state "
+                       "WHERE EXISTS (SELECT 1 FROM EditCommit entry "
+                       "WHERE entry.root_id = state.root_id)"));
+  std::vector<commit_hash_t> unreachable;
+  for (auto remaining = std::span<const sl_element_id_t>(element_ids); !remaining.empty();) {
+    const auto count = std::min(remaining.size(), kHistoryCleanupBatchSize);
+    for (const auto& read : LoadGraphs(remaining.first(count))) {
+      if (!read.error.empty()) {
+        throw std::runtime_error(read.error);
+      }
+      if (read.graph.has_value()) {
+        const auto hashes = read.graph->ListUnreachableCommitHashes();
+        unreachable.insert(unreachable.end(), hashes.begin(), hashes.end());
+      }
+    }
+    remaining = remaining.subspan(count);
   }
-  return total;
+
+  DeleteCommitRows(unreachable);
+  return unreachable.size();
+}
+
+void CommitGraphStore::DeleteCommitRows(std::span<const commit_hash_t> hashes) {
+  if (hashes.empty()) {
+    return;
+  }
+
+  duckorm::Transaction transaction(conn_);
+  while (!hashes.empty()) {
+    const auto count = std::min(hashes.size(), kHistoryCleanupBatchSize);
+    const auto batch = HashStrings(hashes.first(count));
+    const auto hash_in =
+        expr::in_list(expr::col("commit_hash"), std::span<const std::string>(batch));
+    auto delete_attribution = expr::raw("DELETE FROM EditCommitAttribution WHERE ");
+    delete_attribution.append(hash_in);
+    duckorm::execute(conn_, delete_attribution);
+    commit_mapper_.RemoveWhere(hash_in);
+    hashes = hashes.subspan(count);
+  }
+  transaction.commit();
 }
 
 void CommitGraphStore::VisitStoredHistoryJsonContaining(
