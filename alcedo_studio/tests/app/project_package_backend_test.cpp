@@ -308,6 +308,31 @@ TEST_F(ProjectPackageBackendTest, ContinuousRatingsStartSaveByTheMaximumWait) {
   EXPECT_GT(stars, 1);
 }
 
+TEST_F(ProjectPackageBackendTest, FinalSavePublishesPendingRatingBeforeAutosaveDeadline) {
+  using namespace std::chrono_literals;
+  auto opened = OpenAutosaveFixture(root_);
+  ASSERT_TRUE(opened.project);
+
+  AutosaveResults autosaves;
+  std::promise<ProjectSaveResult> final_result;
+  auto final_save = final_result.get_future();
+  ProjectPackageWriter writer(opened.project, opened.project->GetMetaPath(), opened.package,
+                              std::make_shared<std::mutex>(), {1min, 2min});
+  writer.EnableAutosave([&](auto result) { autosaves.Add(std::move(result)); });
+  opened.project->CommitLibraryRating(1, 1, 5);
+  ASSERT_EQ(PublishedRating(opened.package, root_ / "before-quit.db"), 0);
+
+  // Closing an entered project submits a replacement request through the same writer.
+  writer.RequestSave(ProjectPackageWriter::Publication::kReplace, {}, [&](auto result) {
+    final_result.set_value(std::move(result));
+  });
+  ASSERT_EQ(final_save.wait_for(10s), std::future_status::ready);
+  const auto saved = final_save.get();
+  ASSERT_TRUE(saved.succeeded()) << saved.error.toStdString();
+  EXPECT_EQ(PublishedRating(opened.package, root_ / "after-quit.db"), 5);
+  EXPECT_FALSE(autosaves.WaitFor(1, 0ms));
+}
+
 TEST_F(ProjectPackageBackendTest, CompletionOfFirstSaveLeavesLaterRatingPending) {
   using namespace std::chrono_literals;
   auto opened = OpenAutosaveFixture(root_);
