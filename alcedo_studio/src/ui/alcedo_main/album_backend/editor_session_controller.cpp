@@ -43,6 +43,8 @@ constexpr auto   kFilmstripCollapsedKey          = "editor/filmstripCollapsed";
 constexpr auto   kFilmstripExpandedHeightKey     = "editor/filmstripExpandedHeight";
 constexpr auto   kActiveAdjustmentPanelKey       = "editor/activeAdjustmentPanel";
 constexpr auto   kColorProbeEnabledKey           = "editor/colorProbeEnabled";
+constexpr auto   kDetailMagnificationKey         = "editor/detailMagnification";
+constexpr auto   kDetailViewHeightKey            = "editor/detailViewHeight";
 // Floor matches the default expanded dock (minimum scale = current proportion).
 // Ceiling is intentionally high: QML clamps live drag to ≤ 50% of the window.
 // 168 px leaves an unobstructed thumbnail of about 80 px above the two caption lines (stars and
@@ -132,6 +134,47 @@ EditorSessionController::EditorSessionController(alcedo::IEditorSessionBackend* 
   apply_scope_masks();
   connect(inspect_cards_.get(), &EditorInspectCardsModel::ScopeMaskChanged, this,
           apply_scope_masks);
+  // The Detail page (#1490) shows its region in a target of its own through this
+  // controller; the main view gives the center at which it opens.
+  EditorDetailInspector::Dependencies detail_deps;
+  detail_deps.registry     = presentation_registry_;
+  detail_deps.show_region  = [this](alcedo::PresentationSinkId          target,
+                                   const alcedo::ViewportRenderRegion& region) {
+    ShowDetailRegion(target, region);
+  };
+  detail_deps.close_region = [this](alcedo::PresentationSinkId target) { CloseDetailRegion(target); };
+  detail_deps.region_error = [this](alcedo::PresentationSinkId target) -> std::string {
+    return session_backend_ ? session_backend_->detail_region_error(target) : std::string{};
+  };
+  detail_deps.visible_center = [this]() -> std::optional<QPointF> {
+    auto* interaction =
+        qobject_cast<editor_rhi::EditorInteractionController*>(interaction_controller_.data());
+    if (interaction == nullptr) {
+      return std::nullopt;
+    }
+    const QRectF visible = interaction->visibleImageRect();
+    if (visible.width() <= 0.0 || visible.height() <= 0.0) {
+      return std::nullopt;
+    }
+    return visible.center();
+  };
+  detail_inspector_ = std::make_unique<EditorDetailInspector>(std::move(detail_deps), this);
+  // The magnification and the view height of the Detail page stay across images and restarts.
+  // The inspector ignores a stored value out of range.
+  {
+    const QSettings settings;
+    detail_inspector_->setMagnification(
+        settings.value(QLatin1String(kDetailMagnificationKey), 1).toInt());
+    detail_inspector_->setViewHeight(
+        settings.value(QLatin1String(kDetailViewHeightKey), 0.0).toDouble());
+  }
+  connect(detail_inspector_.get(), &EditorDetailInspector::MagnificationChanged, this, [this]() {
+    QSettings{}.setValue(QLatin1String(kDetailMagnificationKey),
+                         detail_inspector_->magnification());
+  });
+  connect(detail_inspector_.get(), &EditorDetailInspector::ViewHeightChanged, this, [this]() {
+    QSettings{}.setValue(QLatin1String(kDetailViewHeightKey), detail_inspector_->view_height());
+  });
   // The color probe (#1388): the model owns the samples, the scope controller reads their values
   // from the staged frames. A change of image removes the samples.
   color_probe_ = std::make_unique<EditorColorProbeModel>(this);
@@ -215,6 +258,7 @@ EditorSessionController::EditorSessionController(alcedo::IEditorSessionBackend* 
 EditorSessionController::~EditorSessionController() {
   // The render port may hold the registry past this controller: the viewport sinks and the scope
   // taps go with it.
+  detail_inspector_->ReleaseTarget();
   UnregisterPresentationTarget();
   for (int slot = 0; slot < EditorScopeController::kSlotCount; ++slot) {
     presentation_registry_->RemoveTap(scope_controller_->frame_tap(slot));
@@ -488,6 +532,7 @@ void EditorSessionController::OnBackendChanged() {
   SyncIdentityFromBackend();
   SyncViewportIdentity();
   SyncRenderError();
+  detail_inspector_->SyncError();
   SyncRenderProgress();
   ApplyActionAvailability();
 
@@ -802,10 +847,12 @@ void EditorSessionController::SyncViewportIdentity() {
     scope_controller_->SetImageIdentity(target_image_id, target_generation);
     curve_histogram_controller_->SetImageIdentity(target_image_id, target_generation);
   }
+  const bool presentation_active =
+      target_image_id > 0 &&
+      (has_image() || (session_backend_ && session_backend_->pending_presentation_target()));
+  // The Detail page shows the same image session (#1490).
+  detail_inspector_->SetImageSession(target_image_id, target_generation, presentation_active);
   if (auto* item = qobject_cast<editor_rhi::EditorViewportItem*>(presentation_viewport_.data())) {
-    const bool presentation_active =
-        target_image_id > 0 &&
-        (has_image() || (session_backend_ && session_backend_->pending_presentation_target()));
     if (presentation_active) {
       item->setImageIdentity(target_image_id);
       item->setSessionEpoch(target_generation);
@@ -1335,6 +1382,14 @@ void EditorSessionController::OnBackendSessionResult(const alcedo::EditorSession
     emit StateChanged();
   }
   emit SessionResultObserved(result);
+  if (failed && session_backend_ &&
+      (result.adjustment_field == "geometry_transform" ||
+       result.adjustment_field == "crop_rotate") &&
+      result.identity.element_id == session_backend_->identity().element_id &&
+      result.identity.image_id == session_backend_->identity().image_id) {
+    OnBackendChanged();
+    emit GeometryAdjustmentRejected(QString::fromStdString(result.message));
+  }
   auto published = history_ops_.CorrelateObservedResult(result);
   if (!published.has_value()) {
     return;
@@ -1370,6 +1425,7 @@ void EditorSessionController::Close() {
 }
 
 void EditorSessionController::Shutdown() {
+  detail_inspector_->ReleaseTarget();
   if (scope_controller_) {
     scope_controller_->SetImageIdentity(0, 0);
     curve_histogram_controller_->SetImageIdentity(0, 0);
@@ -1575,6 +1631,10 @@ void EditorSessionController::bindPresentationViewport(QObject* viewportItem) {
                   if (interaction != nullptr) {
                     interaction->setDisplayedMaskGeometry(item->presentedMaskGeometry());
                   }
+                  // The Detail page measures its region in edited pixels (#1490).
+                  const auto& edit = item->presentedMaskGeometry().edit_extent;
+                  detail_inspector_->SetEditExtent(QSize(static_cast<int>(edit.width),
+                                                         static_cast<int>(edit.height)));
                 });
     // A minimized window refuses frames without rendering them; the backend
     // renders the current state again when the viewport is shown.
@@ -1617,11 +1677,6 @@ void EditorSessionController::bindPresentationViewport(QObject* viewportItem) {
 }
 
 void EditorSessionController::SyncViewportDisplayConfig() {
-  auto* item = qobject_cast<editor_rhi::EditorViewportItem*>(presentation_viewport_.data());
-  if (!item) {
-    return;
-  }
-
   ViewerDisplayConfig config{};
   const QVariantMap   wrapper = adjustment_snapshot_.value(QStringLiteral("odt")).toMap();
   QVariantMap         odt     = wrapper.value(QStringLiteral("odt")).toMap();
@@ -1642,7 +1697,11 @@ void EditorSessionController::SyncViewportDisplayConfig() {
   if (peak_ok && std::isfinite(peak)) {
     config.peak_luminance = std::clamp(peak, 100.0f, 10000.0f);
   }
-  item->setDisplayConfig(config);
+  // The Detail page shows the same encoding (#1490).
+  detail_inspector_->SetDisplayConfig(config);
+  if (auto* item = qobject_cast<editor_rhi::EditorViewportItem*>(presentation_viewport_.data())) {
+    item->setDisplayConfig(config);
+  }
 }
 
 void EditorSessionController::SyncAlbumHdrFlagFromSnapshot() {
@@ -1799,6 +1858,15 @@ auto EditorSessionController::BindHeadlessPresentationSink(alcedo::IFrameSink* s
 
 auto EditorSessionController::presentation_viewport() const -> QObject* {
   return presentation_viewport_.data();
+}
+
+auto EditorSessionController::PresentedSourceExtent() const -> alcedo::Extent2D {
+  if (const auto* viewport =
+          qobject_cast<const editor_rhi::EditorViewportItem*>(presentation_viewport_.data())) {
+    return viewport->presentedMaskGeometry().full_reference_extent;
+  }
+  const auto* sink = presentation_target_frame_sink();
+  return sink ? sink->GetPresentedSourceExtent() : alcedo::Extent2D{};
 }
 
 auto EditorSessionController::presentation_frame_sink() const -> alcedo::IFrameSink* {
@@ -2084,6 +2152,19 @@ void EditorSessionController::submitViewChange(int kind) {
   session_backend_->RequestViewChange(reason, std::move(region));
 }
 
+void EditorSessionController::ShowDetailRegion(alcedo::PresentationSinkId          target,
+                                               const alcedo::ViewportRenderRegion& region) {
+  if (session_backend_) {
+    (void)session_backend_->ShowDetailRegion(target, region);
+  }
+}
+
+void EditorSessionController::CloseDetailRegion(alcedo::PresentationSinkId target) {
+  if (session_backend_) {
+    session_backend_->CloseDetailRegion(target);
+  }
+}
+
 auto EditorSessionController::can_edit() const -> bool {
   if (session_backend_) {
     return actions_.can_edit();
@@ -2100,12 +2181,17 @@ auto EditorSessionController::can_discard_current_commit() const -> bool {
 
 bool EditorSessionController::submitWrite(QString fieldKey, alcedo::EditorParameterWrite write,
                                           bool settled) {
-  if (const QString refusal = UserStateChangeRefusalText(); !refusal.isEmpty()) {
-    return !alcedo::EditorSessionResultIsFailure(
-        EnqueueAdjustmentPatch(std::nullopt, settled, refusal.toStdString()).kind);
+  const bool geometry =
+      fieldKey == QLatin1String("geometry_transform") || fieldKey == QLatin1String("crop_rotate");
+  const QString refusal = UserStateChangeRefusalText();
+  const auto    result = refusal.isEmpty()
+                             ? EnqueueFieldWrite(std::move(fieldKey), std::move(write), settled)
+                             : EnqueueAdjustmentPatch(std::nullopt, settled, refusal.toStdString());
+  const bool    accepted = !alcedo::EditorSessionResultIsFailure(result.kind);
+  if (!accepted && geometry) {
+    emit GeometryAdjustmentRejected(QString::fromStdString(result.message));
   }
-  return !alcedo::EditorSessionResultIsFailure(
-      EnqueueFieldWrite(std::move(fieldKey), std::move(write), settled).kind);
+  return accepted;
 }
 
 auto EditorSessionController::EnqueueFieldWrite(
@@ -2204,6 +2290,10 @@ auto EditorSessionController::EnqueueAdjustmentPatch(
     }
     return rejected;
   }
+  if (patch->target.owner_kind == alcedo::EditorParameterOwnerKind::Document ||
+      patch->field_key == "geometry_transform" || patch->field_key == "crop_rotate") {
+    patch->source_extent = PresentedSourceExtent();
+  }
   if (viewport) {
     if (settled) {
       viewport->endInteractivePresentLoop();
@@ -2233,9 +2323,58 @@ bool EditorSessionController::submitPatch(QString fieldKey, QString paramsJson, 
   std::string error;
   auto        write = alcedo::ParseEditorParameterWrite(fieldKey.toStdString(), parsed, &error);
   if (!write.has_value()) {
+    if (fieldKey == QLatin1String("geometry_transform") ||
+        fieldKey == QLatin1String("crop_rotate")) {
+      emit GeometryAdjustmentRejected(QString::fromStdString(error));
+    }
     return false;
   }
   return submitWrite(std::move(fieldKey), std::move(*write), settled);
+}
+
+QString EditorSessionController::submitGeometryCommand(const QString& command) {
+  if (const QString refusal = UserStateChangeRefusalText(); !refusal.isEmpty()) {
+    return refusal;
+  }
+  const auto* interaction =
+      qobject_cast<const editor_rhi::EditorInteractionController*>(interaction_controller_.data());
+  if (interaction == nullptr || interaction->sourceImageWidth() <= 0 ||
+      interaction->sourceImageHeight() <= 0) {
+    return tr("Image geometry requires source dimensions.");
+  }
+  const alcedo::Extent2D       source{static_cast<std::uint32_t>(interaction->sourceImageWidth()),
+                                      static_cast<std::uint32_t>(interaction->sourceImageHeight())};
+  alcedo::EditorParameterWrite write = alcedo::EditorResetCropRotateWrite{};
+  if (command == QStringLiteral("geometry.rotate_left") ||
+      command == QStringLiteral("geometry.rotate_right")) {
+    const auto direction = command == QStringLiteral("geometry.rotate_left")
+                               ? alcedo::QuarterTurnDirection::Left
+                               : alcedo::QuarterTurnDirection::Right;
+    write                = alcedo::EditorRotateImageWrite{direction, source};
+  } else if (command == QStringLiteral("geometry.flip_horizontal") ||
+             command == QStringLiteral("geometry.flip_vertical")) {
+    const auto axis = command == QStringLiteral("geometry.flip_horizontal")
+                          ? alcedo::ImageFlipAxis::Horizontal
+                          : alcedo::ImageFlipAxis::Vertical;
+    write           = alcedo::EditorFlipImageWrite{axis, source};
+  } else if (command == QStringLiteral("geometry.swap_aspect")) {
+    write = alcedo::EditorSwapCropAspectWrite{source};
+  } else if (command == QStringLiteral("geometry.lock_aspect") ||
+             command == QStringLiteral("geometry.unlock_aspect")) {
+    write = alcedo::EditorSetCropAspectLockWrite{source,
+                                                 command == QStringLiteral("geometry.lock_aspect")};
+  } else if (command == QStringLiteral("geometry.reset_original_crop")) {
+    write = alcedo::EditorResetOriginalCropWrite{source};
+  } else if (command != QStringLiteral("geometry.reset_crop_rotate")) {
+    return tr("Unknown geometry command.");
+  }
+  alcedo::EditorParameterTarget target;
+  target.owner_kind = alcedo::EditorParameterOwnerKind::Document;
+  target.field_key  = "crop_rotate";
+  const auto result =
+      EnqueueTargetedFieldWrite(std::move(target), std::move(write), true, std::nullopt);
+  return alcedo::EditorSessionResultIsFailure(result.kind) ? QString::fromStdString(result.message)
+                                                           : QString{};
 }
 
 bool EditorSessionController::enqueueNodeSwitchBoundary() {
@@ -2417,9 +2556,13 @@ auto EditorSessionController::NormalizeAdjustmentPanel(const QString& panel) -> 
   if (key == QLatin1String("compare") || key == QLatin1String("comparison")) {
     return QStringLiteral("compare");
   }
-  // "detail" is the id of the removed Detail page; stored preferences may still hold it.
-  if (key == QLatin1String("post") || key == QLatin1String("detail")) {
+  if (key == QLatin1String("post")) {
     return QStringLiteral("post");
+  }
+  // The Detail page (#1490). The id was once an earlier Detail page that became Post Processing;
+  // a preference stored then opens this page.
+  if (key == QLatin1String("detail")) {
+    return QStringLiteral("detail");
   }
   return QStringLiteral("tone");
 }

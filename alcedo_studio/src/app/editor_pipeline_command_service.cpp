@@ -16,6 +16,7 @@
 
 #include "app/dcp_camera_profile_binding.hpp"
 #include "app/editor_aldrt_fields.hpp"
+#include "app/editor_detail_fields.hpp"
 #include "app/editor_parameter_write.hpp"
 #include "edit/graph/color_grade_node_model.hpp"
 #include "edit/graph/develop_node_model.hpp"
@@ -61,7 +62,7 @@ auto ColorGradeOf(const PipelineDocument& document, const NodeId& id, std::strin
 }
 
 auto IsDrtPostAdjustmentField(std::string_view field) -> bool {
-  return field == "clarity" || field == "sharpen" || field == "halation" || field == "film_grain";
+  return IsEditorPostDetailField(field) || field == "halation" || field == "film_grain";
 }
 
 auto OperatorTypeForCurrentPanelField(std::string_view field) -> const OperatorTypeId* {
@@ -78,8 +79,9 @@ auto OperatorTypeForCurrentPanelField(std::string_view field) -> const OperatorT
   if (field == "hls" || field == "HLS") return &type_ids::Hls();
   if (field == "color_wheel") return &type_ids::ColorWheel();
   if (field == "lut" || field == "ocio_lmt") return &type_ids::Lmt();
-  if (field == "clarity") return &type_ids::Clarity();
-  if (field == "sharpen") return &type_ids::Sharpen();
+  if (const auto* detail = FindEditorDetailField(field); detail != nullptr) {
+    return &EditorDetailOperatorType(*detail);
+  }
   if (field == "halation") return &type_ids::Halation();
   if (field == "film_grain") return &type_ids::FilmGrain();
   return nullptr;
@@ -105,12 +107,13 @@ auto DrtPostModel(const DrtNodeModel& drt, const AdjustmentInstanceId& id, std::
 }  // namespace
 
 auto ApplyEditorParameterPatch(PipelineDocument& document, const EditorParameterTarget& target,
-                               const nlohmann::json& params, std::string* error) -> bool {
+                               const nlohmann::json& params, std::string* error,
+                               Extent2D source_extent) -> bool {
   auto write = ParseEditorParameterWrite(target.field_key, params, error);
   if (!write.has_value()) {
     return false;
   }
-  return ApplyEditorParameterWrite(document, target, *write, error);
+  return ApplyEditorParameterWrite(document, target, *write, error, source_extent);
 }
 
 auto ApplyEditorParameterValue(PipelineDocument& document, const EditorParameterTarget& target,
@@ -118,6 +121,18 @@ auto ApplyEditorParameterValue(PipelineDocument& document, const EditorParameter
   auto write = ParseEditorParameterValue(target.field_key, value, error);
   if (!write.has_value()) {
     return false;
+  }
+  if (target.owner_kind == EditorParameterOwnerKind::Document) {
+    const auto target_error = DescribeEditorParameterTargetError(target, target.field_key);
+    if (!target_error.empty()) {
+      return SetError(error, target_error);
+    }
+    try {
+      document.ApplyGeometryUpdate(std::get<ImageGeometryUpdate>(*write));
+      return true;
+    } catch (const std::exception& ex) {
+      return SetError(error, ex.what());
+    }
   }
   return ApplyEditorParameterWrite(document, target, *write, error);
 }
@@ -147,7 +162,8 @@ auto ReadEditorParameterJson(const PipelineDocument& document, const EditorParam
         return true;
       }
       case EditorParameterOwnerKind::Document:
-        *json = document.Geometry().ToJson();
+        *json = document.Geometry().ToJson(true, target.field_key == "geometry_transform");
+        (*json)["document_format_version"] = document.FormatVersion();
         return true;
       case EditorParameterOwnerKind::Develop: {
         const auto* develop = document.Develop();
@@ -437,7 +453,7 @@ auto CompleteCurrentPanelParameterTarget(const PipelineDocument& document, std::
     -> std::optional<EditorParameterTarget> {
   EditorParameterTarget target;
   target.field_key = std::move(field_key);
-  if (target.field_key == "crop_rotate") {
+  if (target.field_key == "crop_rotate" || target.field_key == "geometry_transform") {
     target.owner_kind = EditorParameterOwnerKind::Document;
     return target;
   }

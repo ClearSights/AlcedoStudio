@@ -12,13 +12,16 @@
 #include <vector>
 
 #include "app/editor_adjustment_pipeline.hpp"
+#include "app/editor_detail_fields.hpp"
 #include "app/editor_pipeline_command_service.hpp"
 #include "app/pipeline_document_history.hpp"
+#include "edit/geometry/frame_orientation.hpp"
+#include "edit/geometry/types.hpp"
 #include "edit/graph/color_grade_node_model.hpp"
 #include "edit/graph/pipeline_graph_commands.hpp"
 #include "edit/history/commit_graph.hpp"
-#include "edit/geometry/types.hpp"
 #include "edit/mask/mask_model.hpp"
+#include "edit/operators/models/clarity_model.hpp"
 
 namespace alcedo {
 namespace {
@@ -112,6 +115,12 @@ auto DevelopFieldOwnedKeys(std::string_view field_key) -> const std::vector<std:
 /// fields own their whole Model JSON and are returned unchanged.
 auto FieldOwnedParameterJson(std::string_view field_key, const nlohmann::json& json)
     -> nlohmann::json {
+  // An old crop value represents identity orientation. Compare it without changing its commit.
+  if (field_key == "crop_rotate" && json.is_object() && !json.contains("orientation")) {
+    auto geometry           = json;
+    geometry["orientation"] = FrameOrientationId(FrameOrientation::Identity);
+    return geometry;
+  }
   const auto* keys = DevelopFieldOwnedKeys(field_key);
   if (keys == nullptr || !json.is_object()) {
     return json;
@@ -138,9 +147,15 @@ namespace {
 /// The owned JSON that the expected-side check compares. The fingerprint of a DCP reference is
 /// binding state: a load takes the fingerprint of the DCP folder file when that file changed
 /// (plan section 2.3), so a stored side keeps the earlier fingerprint. The identity selects the
-/// profile, so the check compares the identity only.
+/// profile, so the check compares the identity only. A Clarity side compares by its values: a
+/// side of v0.3.8-hotfix reads its legacy Scale and Edge Protection as the defaults (#1530), so an
+/// entry that changed only those values compares equal on both sides and does nothing.
 auto ComparedParameterJson(std::string_view field_key, const nlohmann::json& json)
     -> nlohmann::json {
+  if (const auto* detail = FindEditorDetailField(field_key);
+      detail != nullptr && detail->detail == EditorDetailAdjustment::Clarity) {
+    return ClarityValuesJson(ClarityValuesFromJson(json));
+  }
   auto owned = FieldOwnedParameterJson(field_key, json);
   if (field_key == "camera_profile_file" && owned.contains("camera_profile_file") &&
       owned.at("camera_profile_file").is_object()) {
@@ -155,9 +170,15 @@ auto ExpectedParameterJson(const PipelineDocument& document, const SetParameterC
   const auto target = ToEditorParameterTarget(change.target);
   const auto& expected =
       direction == PipelineEditApplyDirection::Forward ? change.before_value : change.after_value;
-  return ReadEditorParameterJson(document, target, json, error) &&
-         JsonEqual(ComparedParameterJson(target.field_key, *json),
-                   ComparedParameterJson(target.field_key, expected));
+  if (!ReadEditorParameterJson(document, target, json, error)) {
+    return false;
+  }
+  auto current = ComparedParameterJson(target.field_key, *json);
+  if (target.field_key == "crop_rotate" && !expected.contains("document_format_version") &&
+      document.FormatVersion() < kEffectiveCropAspectDocumentFormatVersion) {
+    current.erase("document_format_version");
+  }
+  return JsonEqual(current, ComparedParameterJson(target.field_key, expected));
 }
 
 auto ApplySetParameter(PipelineDocument& document, const SetParameterChange& change,

@@ -42,6 +42,11 @@
     <file>panel_icons/clock-play.svg</file>
     <file>panel_icons/database-cog.svg</file>
     <file>panel_icons/reset.svg</file>
+    <file>panel_icons/rotate-left.svg</file>
+    <file>panel_icons/rotate-right.svg</file>
+    <file>panel_icons/swap-aspect.svg</file>
+    <file>panel_icons/flip-horizontal.svg</file>
+    <file>panel_icons/flip-vertical.svg</file>
     <file>panel_icons/info.svg</file>
     <file>panel_icons/color-filter.svg</file>
     <file>panel_icons/crop.svg</file>
@@ -73,6 +78,7 @@
     <file>panel_icons/layout-sidebar-right-inactive.svg</file>
     <file>panel_icons/list.svg</file>
     <file>panel_icons/image.svg</file>
+    <file>panel_icons/photo-stack.svg</file>
     <file>panel_icons/hdr.svg</file>
     <file>panel_icons/sdr.svg</file>
     <file>panel_icons/edit.svg</file>
@@ -118,6 +124,7 @@
     <file>panel_icons/inspect.svg</file>
     <file>panel_icons/arrow-bar-to-down.svg</file>
     <file>panel_icons/grip-vertical.svg</file>
+    <file>panel_icons/details.svg</file>
     <file>panel_icons/lock.svg</file>
     <file>panel_icons/eye.svg</file>
     <file>panel_icons/eye-off.svg</file>

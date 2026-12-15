@@ -1,13 +1,13 @@
 //  Copyright 2026 Yurun Zi
 //  SPDX-License-Identifier: Apache-2.0
 
-#include "app/editor_parameter_write.hpp"
-
 #include <array>
 #include <cmath>
 #include <exception>
 #include <initializer_list>
 #include <optional>
+#include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -17,11 +17,15 @@
 
 #include "app/dcp_camera_profile_binding.hpp"
 #include "app/editor_aldrt_fields.hpp"
+#include "app/editor_detail_fields.hpp"
+#include "edit/geometry/frame_orientation.hpp"
+#include "edit/geometry/render_request.hpp"
 #include "edit/graph/aldrt_params.hpp"
 #include "edit/graph/develop_node_model.hpp"
 #include "edit/graph/drt_node_model.hpp"
 #include "edit/graph/film_format.hpp"
 #include "edit/graph/image_geometry_model.hpp"
+#include "edit/history/pipeline_history_format.hpp"
 #include "edit/operators/models/cat02_white_balance_model.hpp"
 #include "edit/operators/models/color_wheel_model.hpp"
 #include "edit/operators/models/curve_model.hpp"
@@ -656,19 +660,20 @@ auto ParseCropAspectRatio(const nlohmann::json& value, std::string_view context)
   return ratio;
 }
 
-auto ParseGeometryUpdate(const nlohmann::json& params) -> ImageGeometryUpdate {
-  const auto& object = UnwrapObject(params, {"crop_rotate"}, "crop_rotate");
-  // History commits replay stored ImageGeometryModel JSON through this parser. Models stored
-  // before the crop-frame semantics carry `expand_to_fit`; the key has no meaning now and is read
-  // as a known key so that history still loads.
-  RejectUnknownKeys(object,
-                    {"crop_rect", "rotation_degrees", "angle_degrees", "aspect_ratio_preset",
-                     "aspect_preset", "aspect_ratio", "expand_to_fit"},
-                    "crop_rotate");
+/// Read crop fields after the caller checks the field names.
+auto ParseCropGeometryFields(const nlohmann::json& object, ParseForm form)
+    -> ImageGeometryUpdate {
   if (object.contains("expand_to_fit")) {
     static_cast<void>(ReadBoolean(object.at("expand_to_fit"), "crop_rotate.expand_to_fit"));
   }
   ImageGeometryUpdate update;
+  if (const auto revision = object.find("document_format_version"); revision != object.end()) {
+    if (!(revision->is_number_unsigned() || revision->is_number_integer()) ||
+        !IsSupportedPipelineDocumentFormatVersion(revision->get<std::uint64_t>())) {
+      throw std::invalid_argument("Unsupported crop document_format_version");
+    }
+    update.document_format_version = revision->get<std::uint32_t>();
+  }
   if (object.contains("crop_rect")) {
     update.crop_rect = ParseNormalizedRect(object.at("crop_rect"), "crop_rotate.crop_rect");
   }
@@ -680,18 +685,180 @@ auto ParseGeometryUpdate(const nlohmann::json& params) -> ImageGeometryUpdate {
     update.aspect_ratio =
         ParseCropAspectRatio(object.at("aspect_ratio"), "crop_rotate.aspect_ratio");
   }
+  if (update.aspect_preset == ImageGeometryModel::kOriginalAspectPreset &&
+      (!update.crop_rect || !update.aspect_ratio)) {
+    throw std::invalid_argument("Original crop requires its frame and aspect ratio");
+  }
+  if (const auto orientation = ReadOptionalString(object, {"orientation"}, "crop_rotate")) {
+    update.orientation = ParseFrameOrientation(*orientation);
+  } else if (form == ParseForm::Value) {
+    update.orientation = FrameOrientation::Identity;
+  }
   return update;
 }
 
-auto ParseSharpenUpdate(const nlohmann::json& params) -> SharpenUpdate {
-  const auto& object = (params.contains("sharpen") && params.at("sharpen").is_object())
-                           ? UnwrapObject(params, {"sharpen"}, "sharpen")
-                           : RequireObject(params, "sharpen");
-  RejectUnknownKeys(object, {"amount", "offset", "radius", "threshold"}, "sharpen");
+/// Decode a crop patch or a complete saved crop value. Only saved values default orientation.
+auto ParseGeometryUpdate(const nlohmann::json& params, ParseForm form) -> ImageGeometryUpdate {
+  const auto& object = UnwrapObject(params, {"crop_rotate"}, "crop_rotate");
+  // History commits replay stored ImageGeometryModel JSON through this parser. Models stored
+  // before the crop-frame semantics carry `expand_to_fit`; the key has no meaning now and is read
+  // as a known key so that history still loads.
+  RejectUnknownKeys(
+      object,
+      {"crop_rect", "rotation_degrees", "angle_degrees", "aspect_ratio_preset", "aspect_preset",
+       "aspect_ratio", "expand_to_fit", "orientation", "document_format_version"},
+      "crop_rotate");
+  return ParseCropGeometryFields(object, form);
+}
+
+/// Read a partial transform write or a complete accepted geometry value from history.
+auto ParseGeometryTransformUpdate(const nlohmann::json& params, ParseForm form)
+    -> EditorParameterWrite {
+  constexpr std::string_view field  = "geometry_transform";
+  const auto&                object = UnwrapObject(params, {field}, field);
+  if (form == ParseForm::Write && object.contains("reset")) {
+    RejectUnknownKeys(object, {"reset"}, field);
+    const auto scope = ReadString(object.at("reset"), "geometry_transform.reset");
+    if (scope == "transform") return GeometryResetScope::Transform;
+    if (scope == "crop_and_rotate") return GeometryResetScope::CropAndRotate;
+    if (scope == "all") return GeometryResetScope::All;
+    throw std::invalid_argument("Unknown geometry reset scope: " + scope);
+  }
+  if (form == ParseForm::Value) {
+    RejectUnknownKeys(
+        object,
+        {"crop_rect", "rotation_degrees", "aspect_preset", "aspect_ratio", "horizontal", "vertical",
+         "aspect", "scale", "offset_x", "offset_y", "constrain_crop", "orientation",
+         "document_format_version"},
+        field);
+  } else {
+    RejectUnknownKeys(
+        object,
+        {"horizontal", "vertical", "aspect", "scale", "offset_x", "offset_y", "constrain_crop"},
+        field);
+  }
+  const auto read = [&](const char* key, double minimum = kManualTransformMinimum,
+                        double maximum = kManualTransformMaximum) {
+    return ReadOptionalValue(
+        object, {key}, field, [&](const nlohmann::json& value, std::string_view name) {
+          const double number = value.is_number() ? value.get<double>() : NAN;
+          if (!std::isfinite(number) || number < minimum || number > maximum) {
+            throw std::invalid_argument(std::string{name} +
+                                        " is outside the supported numeric range");
+          }
+          return number;
+        });
+  };
+  auto update = form == ParseForm::Value ? ParseCropGeometryFields(object, form)
+                                         : ImageGeometryUpdate{};
+  update.horizontal     = read("horizontal");
+  update.vertical       = read("vertical");
+  update.aspect         = read("aspect");
+  update.scale          = read("scale", kManualTransformScaleMinimum, kManualTransformScaleMaximum);
+  update.offset_x       = read("offset_x");
+  update.offset_y       = read("offset_y");
+  update.constrain_crop = ReadOptionalBool(object, {"constrain_crop"}, field);
+  if (form == ParseForm::Value) {
+    if (!update.crop_rect || !update.rotation_degrees || !update.aspect_preset ||
+        !update.aspect_ratio) {
+      throw std::invalid_argument("geometry_transform history value requires complete crop fields");
+    }
+    if (!update.horizontal || !update.vertical || !update.aspect || !update.scale ||
+        !update.offset_x || !update.offset_y || !update.constrain_crop) {
+      throw std::invalid_argument("geometry_transform history value requires all transform fields");
+    }
+  }
+  return update;
+}
+
+/// The value of @p property in @p object under its Model key or one of its aliases, checked against
+/// the range of the Model. The value of the property that @p field names also reads under the field
+/// key and under `value`; the Sharpen amount also reads under `offset`, the key of the editor
+/// before #1492.
+auto ReadDetailValue(const nlohmann::json& object, const EditorDetailField& field,
+                     EditorDetailProperty property) -> std::optional<float> {
+  const auto spec = EditorDetailPropertySpecOf(field.detail, field.scope, property);
+  const bool own  = property == field.property;
+  const bool sharpen_amount =
+      field.detail == EditorDetailAdjustment::Sharpen && property == EditorDetailProperty::Amount;
+  // An alias that does not apply repeats the Model key, which the read takes once.
+  const std::string_view legacy_key = sharpen_amount ? "offset" : spec.model_key;
+  const std::string_view field_key  = own ? field.field_key : spec.model_key;
+  const std::string_view value_key  = own ? "value" : spec.model_key;
+  const auto value = ReadOptionalFloat(object, {spec.model_key, legacy_key, field_key, value_key},
+                                       field.field_key);
+  if (value.has_value() &&
+      (*value < static_cast<float>(spec.minimum) || *value > static_cast<float>(spec.maximum))) {
+    std::ostringstream message;
+    message << field.field_key << "." << spec.model_key << " must be in [" << spec.minimum << ", "
+            << spec.maximum << "]";
+    throw std::invalid_argument(message.str());
+  }
+  return value;
+}
+
+/// A Clarity or Sharpen field: the object of its adjustment, `{"<Model key>": number, ...}`, or the
+/// object under the field key. A write may give any values of the adjustment and keeps the others;
+/// it needs one value at least. A complete value (a history side, the Model JSON) reads a value
+/// that it omits as its default, as the Model load does: the Model omits detail, edge masking,
+/// scale, midtone emphasis, and edge protection at their defaults. A value outside the range of
+/// the Model is rejected, not clamped. The legacy Clarity keys `scale` and `edge_protection`
+/// (v0.3.8-hotfix) are not read: the complete value reads those values as their defaults.
+auto ParseDetailWrite(const EditorDetailField& field, const nlohmann::json& params, ParseForm form)
+    -> EditorParameterWrite {
+  const auto& object =
+      (params.contains(field.field_key) && params.at(std::string{field.field_key}).is_object())
+          ? UnwrapObject(params, {field.field_key}, field.field_key)
+          : RequireObject(params, field.field_key);
+  const auto properties = field.detail == EditorDetailAdjustment::Clarity
+                              ? std::span<const EditorDetailProperty>{kClarityDetailProperties}
+                              : std::span<const EditorDetailProperty>{kSharpenDetailProperties};
+  for (const auto& [key, value] : object.items()) {
+    static_cast<void>(value);
+    // `scale` and `edge_protection` of the Clarity of v0.3.8-hotfix (#1530) are known and read as
+    // their defaults: a stored history side keeps them.
+    const bool legacy_clarity =
+        field.detail == EditorDetailAdjustment::Clarity &&
+        (key == kClarityLegacyScaleKey || key == kClarityLegacyEdgeProtectionKey);
+    bool known = key == "value" || key == field.field_key || legacy_clarity ||
+                 (key == "offset" && field.detail == EditorDetailAdjustment::Sharpen);
+    for (const auto property : properties) {
+      known =
+          known || key == EditorDetailPropertySpecOf(field.detail, field.scope, property).model_key;
+    }
+    if (!known) {
+      throw std::invalid_argument("Unknown parameter: " + std::string{field.field_key} + "." + key);
+    }
+  }
+  const auto read = [&](EditorDetailProperty property) -> std::optional<float> {
+    auto value = ReadDetailValue(object, field, property);
+    if (!value.has_value() && form == ParseForm::Value) {
+      value = static_cast<float>(
+          EditorDetailPropertySpecOf(field.detail, field.scope, property).default_value);
+    }
+    return value;
+  };
+  if (field.detail == EditorDetailAdjustment::Clarity) {
+    ClarityUpdate update;
+    update.amount           = read(EditorDetailProperty::Amount);
+    update.scale            = read(EditorDetailProperty::Scale);
+    update.midtone_emphasis = read(EditorDetailProperty::MidtoneEmphasis);
+    update.edge_protection  = read(EditorDetailProperty::EdgeProtection);
+    if (!update.amount && !update.scale && !update.midtone_emphasis && !update.edge_protection) {
+      throw std::invalid_argument(std::string{field.field_key} + " requires a numeric value");
+    }
+    return update;
+  }
   SharpenUpdate update;
-  update.amount    = ReadOptionalFloat(object, {"amount", "offset"}, "sharpen");
-  update.radius    = ReadOptionalFloat(object, {"radius"}, "sharpen");
-  update.threshold = ReadOptionalFloat(object, {"threshold"}, "sharpen");
+  update.amount       = read(EditorDetailProperty::Amount);
+  update.radius       = read(EditorDetailProperty::Radius);
+  update.threshold    = read(EditorDetailProperty::Threshold);
+  update.detail       = read(EditorDetailProperty::Detail);
+  update.edge_masking = read(EditorDetailProperty::EdgeMasking);
+  if (!update.amount && !update.radius && !update.threshold && !update.detail &&
+      !update.edge_masking) {
+    throw std::invalid_argument(std::string{field.field_key} + " requires a numeric value");
+  }
   return update;
 }
 
@@ -935,8 +1102,8 @@ auto ParseWriteOrThrow(std::string_view field, const nlohmann::json& params, Par
   if (field == "vibrance") {
     return ParseScalarWrite(params, field, "vibrance");
   }
-  if (field == "clarity") {
-    return ParseScalarWrite(params, field, "clarity");
+  if (const auto* detail = FindEditorDetailField(field); detail != nullptr) {
+    return ParseDetailWrite(*detail, params, form);
   }
   if (field == "halation") {
     return ParseScalarWrite(params, field, "strength");
@@ -972,9 +1139,6 @@ auto ParseWriteOrThrow(std::string_view field, const nlohmann::json& params, Par
   if (field == "grade_white_balance") {
     return ParseCat02Update(params);
   }
-  if (field == "sharpen") {
-    return ParseSharpenUpdate(params);
-  }
   if (field == "raw_decode") {
     return ParseRawDecodeUpdate(params, form);
   }
@@ -1000,7 +1164,10 @@ auto ParseWriteOrThrow(std::string_view field, const nlohmann::json& params, Par
     return update;
   }
   if (field == "crop_rotate") {
-    return ParseGeometryUpdate(params);
+    return ParseGeometryUpdate(params, form);
+  }
+  if (field == "geometry_transform") {
+    return ParseGeometryTransformUpdate(params, form);
   }
   RequireObject(params, field);
   if (params.contains("index") && params.contains("value") && params.at("value").is_string()) {

@@ -216,7 +216,7 @@ def_library(FSService
     SOURCES
         "${ALCEDO_APP_ROOT}/sleeve_service.cpp"
         "${ALCEDO_APP_ROOT}/mount_tree.cpp"
-    PUBLIC_DEPS SleeveFS PipelineHistory
+    PUBLIC_DEPS SleeveFS PipelineHistory ImagePoolService
 )
 
 # Mounted folder scan change list (mounted_folder_plan.md, MF3): compares the records of one
@@ -411,6 +411,14 @@ def_library(ModelDownloadService
     PUBLIC_DEPS DownloadService Qt6::Core Qt6::Network
 )
 
+def_library(PhotoStackService
+    SOURCES
+        "${ALCEDO_APP_ROOT}/photo_stack_service.cpp"
+        "${ALCEDO_INCLUDE_ROOT}/app/photo_stack_service.hpp"
+    PUBLIC_DEPS Storage
+    PRIVATE_DEPS Qt6::Core
+)
+
 def_library(ProjectService
     SOURCES
         "${ALCEDO_APP_ROOT}/project_service.cpp"
@@ -418,6 +426,7 @@ def_library(ProjectService
         "${ALCEDO_APP_ROOT}/project_package_service.cpp"
         "${ALCEDO_SRC_ROOT}/ui/alcedo_main/album_backend/path_utils.cpp"
     PUBLIC_DEPS FSService Storage ImagePoolService AlbumBrowseService SleeveFilterService MountService
+                PhotoStackService
                 AiSidecarRuntimeService ModelDownloadService SemanticQueryEmbeddingCache
                 StrConv JSON xxHash stduuid EditMaskCore
     PRIVATE_DEPS
@@ -634,6 +643,15 @@ def_library(EditorSupportModules
         "${ALCEDO_INCLUDE_ROOT}/ui/alcedo_main/editor_support/modules/hls_math.hpp"
 )
 
+# Focused crop-aspect calculations shared by the document writes and the panel catalog.
+def_library(EditorCropAspect
+    SOURCES
+        "${ALCEDO_APP_ROOT}/editor_crop_aspect.cpp"
+        "${ALCEDO_INCLUDE_ROOT}/app/editor_crop_aspect.hpp"
+    PUBLIC_DEPS EditGraph EditGeometry
+    PRIVATE_DEPS EditorSupportModules
+)
+
 # UI ranges, defaults, and UI-to-Model conversions of the editor fields. Qt-free; the QML value
 # models and the automation editor commands read the same table.
 def_library(EditorParameterCatalog
@@ -642,6 +660,7 @@ def_library(EditorParameterCatalog
         "${ALCEDO_INCLUDE_ROOT}/app/editor_parameter_catalog.hpp"
     PUBLIC_DEPS EditorAdjustmentPipeline EditorPanelProjection EditorSupportModules EditGeometry
                 EditGraph JSON
+    PRIVATE_DEPS EditorCropAspect
 )
 
 # Version name rules of the Versions panel and the automation Version commands. Qt-free.
@@ -666,7 +685,7 @@ def_library(EditorParameterWrite
         "${ALCEDO_APP_ROOT}/editor_parameter_write_parse.cpp"
         "${ALCEDO_INCLUDE_ROOT}/app/editor_parameter_write.hpp"
     PUBLIC_DEPS EditGraph JSON
-    PRIVATE_DEPS DcpCameraProfileBinding
+    PRIVATE_DEPS DcpCameraProfileBinding EditorCropAspect
 )
 
 def_library(EditorPipelineCommandService

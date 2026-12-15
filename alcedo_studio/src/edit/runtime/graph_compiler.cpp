@@ -4,10 +4,12 @@
 #include "edit/runtime/graph_compiler.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -21,8 +23,9 @@
 #include "edit/mask/mask_model.hpp"
 #include "edit/operators/models/builtin_type_ids.hpp"
 #include "edit/operators/models/operator_type_id.hpp"
-#include "edit/runtime/local_tone_mapping.hpp"
+#include "edit/runtime/adjustment_runtime.hpp"
 #include "edit/runtime/develop_demosaic.hpp"
+#include "edit/runtime/local_tone_mapping.hpp"
 
 namespace alcedo {
 namespace {
@@ -71,23 +74,15 @@ auto EstimatePeakTransientBytes(const DevelopCompileSource& source) -> std::size
 }
 
 /**
- * @brief User geometry that this frame binds. RotatedUncroppedSource keeps the document rotation,
- *        uses a full-frame crop, and frames the bounding box of the rotated source.
- *        ReferenceSource uses a full-frame crop and no rotation. The document is not changed.
+ * @brief Reads the document geometry for the frame. ReferenceSource uses identity geometry.
+ *        The editing view resolves its placement from the same crop and rotation as the product.
  */
 auto ImageParamsForRequest(const PipelineDocument& document, DocumentGeometryUse use)
     -> ImageGeometryParams {
-  ImageGeometryParams params;
   if (use == DocumentGeometryUse::ReferenceSource) {
-    return params;
+    return {};
   }
-  params.rotation_degrees = document.Geometry().RotationDegrees();
-  if (use == DocumentGeometryUse::RotatedUncroppedSource) {
-    params.output_frame = GeometryOutputFrame::RotatedSourceBounds;
-    return params;
-  }
-  params.crop_rect = document.Geometry().CropRect();
-  return params;
+  return document.Geometry().RenderParams();
 }
 
 auto MixU64(std::uint64_t hash, std::uint64_t value) -> std::uint64_t {
@@ -105,11 +100,84 @@ auto CompileAdjustmentAlgorithm(const OperatorTypeId& type) -> CompiledAdjustmen
   if (type == type_ids::Shadows() || type == type_ids::Highlights()) {
     return CompiledAdjustmentAlgorithm::LocalLaplacian;
   }
-  if (type == type_ids::Clarity() || type == type_ids::Sharpen() || type == type_ids::Halation() ||
-      type == type_ids::FilmGrain()) {
+  if (type == type_ids::Clarity() || type == type_ids::GradeClarity() ||
+      type == type_ids::Sharpen() || type == type_ids::GradeSharpen() ||
+      type == type_ids::Halation() || type == type_ids::FilmGrain()) {
     return CompiledAdjustmentAlgorithm::Neighborhood;
   }
   return CompiledAdjustmentAlgorithm::Pointwise;
+}
+
+/// What a region render needs for the neighborhood operations of a plan.
+struct NeighborhoodReach {
+  /// The render pixels around an output pixel that the operations read: the sum of their
+  /// supports, as each one reads the output of the one before.
+  std::uint32_t margin    = 0;
+  /// The multiple of render pixels for the origin of the render: the largest grid alignment of
+  /// the operations (a power of two).
+  std::uint32_t alignment = 1;
+};
+
+/// Adds the support and the grid alignment of one neighborhood adjustment to @p reach; nothing
+/// when it is disabled.
+void AddAdjustmentReach(const IOperatorModel& model, const OperatorTypeId& type,
+                        const ResolvedRenderGeometry& geometry, NeighborhoodReach& reach) {
+  const auto behavior = ResolveAdjustmentBehavior(type);
+  // Film Grain makes its noise from reference coordinates and reads no other image pixel.
+  if (behavior == AdjustmentBehavior::FilmGrain) {
+    return;
+  }
+  const auto params = MakeGradeNeighborParams(model, behavior, geometry);
+  if (params.enabled == 0U) {
+    return;
+  }
+  reach.margin += NeighborhoodSupportRadius(params);
+  reach.alignment = std::max(reach.alignment, NeighborhoodGridAlignment(params));
+}
+
+/// The support and the grid alignment of the neighborhood operations of @p plan.
+auto NeighborhoodReachOf(const ExecutionPlan& plan, const PipelineDocument& document,
+                         const ResolvedRenderGeometry& geometry) -> NeighborhoodReach {
+  NeighborhoodReach reach;
+  for (const auto& compiled_grade : plan.grade_nodes) {
+    const auto* grade =
+        dynamic_cast<const ColorGradeNodeModel*>(document.Graph().FindNode(compiled_grade.node_id));
+    if (grade == nullptr) {
+      throw std::runtime_error("GraphCompiler: compiled Color Grade is missing");
+    }
+    for (const auto& compiled : compiled_grade.adjustments) {
+      if (compiled.algorithm != CompiledAdjustmentAlgorithm::Neighborhood) {
+        continue;
+      }
+      const auto* model = grade->FindAdjustment(compiled.instance_id);
+      if (model == nullptr) {
+        throw std::runtime_error("GraphCompiler: compiled adjustment " +
+                                 std::string{compiled.instance_id.Value()} + " is missing");
+      }
+      AddAdjustmentReach(*model, compiled.type, geometry, reach);
+    }
+  }
+  const auto* drt = document.Drt();
+  if (drt != nullptr) {
+    for (const auto& compiled : plan.drt.post_adjustments) {
+      const auto* model = drt->FindAdjustment(compiled.instance_id);
+      if (model == nullptr) {
+        throw std::runtime_error("GraphCompiler: compiled adjustment " +
+                                 std::string{compiled.instance_id.Value()} + " is missing");
+      }
+      AddAdjustmentReach(*model, compiled.type, geometry, reach);
+    }
+  }
+  return reach;
+}
+
+/// @p margin rounded up to a power of two of at least 8, or 0: a radius drag then changes the
+/// size of a region render, and so its cached Develop result, only at a power of two.
+auto RoundNeighborhoodMargin(std::uint32_t margin) -> std::uint32_t {
+  if (margin == 0) {
+    return 0;
+  }
+  return std::bit_ceil(std::max<std::uint32_t>(margin, 8U));
 }
 
 auto StageKindFor(CompiledAdjustmentAlgorithm algorithm) -> CompiledGradeStageKind {
@@ -548,9 +616,29 @@ void GraphCompiler::BindFrameGeometry(ExecutionPlan& plan, const PipelineDocumen
   const auto geom_source =
       MakeSourceGeometry(plan.source.develop_output_extent, plan.source.full_reference_extent,
                          plan.source.sensor_active_area, plan.source.downsample_passes);
-  plan.geometry =
-      ResolveRenderGeometry(geom_source, ImageParamsForRequest(document, request.document_geometry),
-                            request.view, request.resolution, request.footprint);
+  if (request.final_frame_geometry &&
+      (request.document_geometry == DocumentGeometryUse::ReferenceSource ||
+       request.final_frame_geometry->output_frame != GeometryOutputFrame::CropFrame)) {
+    throw std::invalid_argument(
+        "GraphCompiler: explicit final-frame geometry requires crop input and an editing or "
+        "product render");
+  }
+  const auto params = request.final_frame_geometry
+                          ? *request.final_frame_geometry
+                          : ImageParamsForRequest(document, request.document_geometry);
+  plan.output_geometry =
+      request.document_geometry == DocumentGeometryUse::GeometryEditingSource
+          ? ResolveGeometryEditingView(geom_source, params, request.view, request.resolution,
+                                       request.footprint)
+          : ResolveRenderGeometry(geom_source, params, request.view, request.resolution,
+                                  request.footprint);
+  const auto reach  = request.view.visible_rect_in_edit_space.IsFullFrame()
+                          ? NeighborhoodReach{}
+                          : NeighborhoodReachOf(plan, document, plan.output_geometry);
+  auto       padded = PadRenderGeometry(plan.output_geometry, RoundNeighborhoodMargin(reach.margin),
+                                        request.footprint, reach.alignment);
+  plan.geometry      = std::move(padded.geometry);
+  plan.output_region = padded.output_region;
   plan.encode_geometry_resample = !IsIdentityResample(plan.geometry);
 }
 

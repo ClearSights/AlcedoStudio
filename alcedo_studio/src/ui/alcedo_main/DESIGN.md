@@ -580,7 +580,49 @@ edit state and the rating. The shared parts are `ThumbnailEditMark.qml` and
   no render (`ThumbnailTier.js`); a card without a thumbnail requests the new
   tier. The grouped view uses the same rules (260 ms).
 
-### Library justified rows
+### Library photo stacks
+
+`PhotoStackDisclosure.qml` reads scalar occurrence roles from `LibraryDisplayModel`.
+The control is independent of photo selection, rating, group-header collapse, and editor input.
+The displayed File opens in the editor, including a temporary cover.
+
+- User review (2026-11-13) explicitly requests the rounded stack control. It uses
+  `inspectorHeaderActionSize` (24 px) height, half-height radius, `spaceXs` side padding,
+  and `panel_icons/photo-stack.svg` in `iconOpticalSizeCompact` (body size on compact tiles).
+  The whole control is the pointer/keyboard target; focus has a 1 px white outline.
+- `photoStackBadgeFillColor` is black with alpha 180; `photoStackBadgeTextColor` is white.
+  Both are constant across themes so the control reads on bright and dark photographs.
+- Numbers use `headlineFontFamily`, `fontSizeTitle` (`fontSizeBody` at compact zoom),
+  `fontWeightStrong`, and tabular figures. A collapsed badge shows `3`; expanded badges
+  show `1/3`, `2/3`, `3/3` in actual displayed member order. With an accepted Inspector or
+  search filter, the text is `3 matched` or `2/3 matched`. Grouping alone adds no suffix.
+  The user approved omitting `matched` only when the full label cannot fit; its tooltip
+  still gives that status. The fraction is one ordinal value, not independent labels.
+  Compact counts of 1,000 or more use whole thousands (`12K`, `12千`); the accessible
+  description and tooltip always state the exact fragment, query, and saved totals.
+- The control stays on the top-left of the photo at caption-free zoom. Its target stays
+  24 px high. Existing edit and source marks keep their own hit areas. Space and Enter
+  on the disclosure change that fragment only and do not select or open its photo.
+- A temporary cover's accessible description explicitly identifies it. No error causes a
+  different cover to be selected. Selection summaries separately report hidden and
+  outside-result selections.
+- Context commands use one `Stack` submenu in the existing Basic menu family: Group into
+  Stack, Ungroup Stack, Add Selected to Stack, Remove from Stack, Set as Stack Cover,
+  Move Up/Down in Stack, Split Stack, Expand/Collapse Stack, Expand/Collapse All Stacks
+  (All Matched Stacks with a filter). The two stack-selection entries were removed by the
+  user review of 2026-11-14.
+  Stack captions stay on one line; submenu width follows actual row font and padding.
+  Split uses the right-clicked member in cover-first order; singleton sides become unstacked,
+  and both surviving stacks expand in the accepted view before display publication.
+  Set as Stack Cover moves the photo first. Moving across the first position updates the cover.
+  Ungrouping confirms when the clicked fragment hides members.
+  Cover changes explain their project-wide scope in the tooltip.
+- Query, command, and save errors use `AlertBadge`; Retry Save calls the project owner.
+  Expansion and cover replacement retain the first surviving occurrence using its opaque
+  typed identity and the real card or tile rectangle. Motion follows the existing view
+  transitions and `reduceMotion`.
+
+### Library justified row geometry
 
 Settings "Language / Theme" > Library > Photo layout selects the layout of the
 ungrouped Library: "Classic grid" (the cards above) or "Justified rows"
@@ -888,7 +930,7 @@ on every page and with the Inspect cards alone; the stack in the gap before its 
 | Edge | `spaceSm` wide, size-horizontal cursor; a 1 px `textMutedColor` line, `panelRadius` short of the ends, fades in on hover and while dragged |
 | Widths | Three: the left panel on the LUT page (default `editorLutBrowserPanelWidth`, minimum `editorLutBrowserPanelWidthMin`), the left panel on every other page (default `editorSidePanelWidth`, minimum `editorSidePanelWidthMin`), the stack (the same two tokens). The main window keeps them for the session, as it keeps the collections sidebar width |
 | Maximum | The row width less the rail, the other side's requested width, the 360 px viewport minimum, and the gaps. Each side reads the other's requested width, not its clamped one, so the clamps do not depend on each other |
-| Drag | The width follows the pointer and stops at the minimum. A drag `editorSidePanelFoldDistance` past the minimum folds the panel with the fold motion: the left panel closes its page and the Inspect area, the stack folds as the title-bar button does. A drag back out in the same gesture opens what it folded. A release while folded keeps the width from the start of the drag |
+| Drag | The width follows the pointer and stops at the minimum. A drag `editorSidePanelFoldDistance` past the minimum folds the panel with the fold motion: the left panel closes its page and the Inspect area, the stack folds as the title-bar button does. Dragging back out before release reopens the panel. A release while folded keeps the width from the start of the drag |
 | Double click | Restores the default width of the shown page |
 
 ### Photo strip
@@ -929,7 +971,7 @@ gain, and source). The default is Navigator + Histogram with the card area on.
 | Heights | Scope well `editorInspectScopeHeight`; the Vectorscope well is square (the card body width), so the plot circle spans the card; the Navigator well takes the image aspect up to `editorInspectNavigatorHeightMax`. Nothing shrinks: the page is as high as the scrolling column, so at the bottom it fills the panel |
 | Scroll | The cards and the page scroll as one column with an `AlcedoScrollBar`, by the wheel and touch only (a mouse drag keeps the meaning of the card or the page under it). A page list scrolls first |
 | Scroll to Page | A round button, `editorInspectJumpButtonSize`, `spaceLg` above the bottom of the panel and centered: `buttonIdleFillColor` (hover and press fills of the theme), a 1 px white border at 16 percent alpha, `arrow-bar-to-down.svg` in `textColor`. Shown while the cards and a page are both open and more than `editorInspectJumpHideDistance` is left to scroll; it fades in and out. A click scrolls to the bottom with the fold-open motion |
-| Navigator (`EditorInspectNavigatorBody.qml`) | The scope's Overview of the whole photograph (512 px on its long edge) at its aspect in a `bgBaseColor` well with a `spaceXs` inset. While the view is zoomed in, a box shows the visible part: a 1 px `textColor` line inside a 1 px black line at 60 percent alpha. In a divider comparison, a 1 px `textColor` line in the box marks the divider. A click centers the view on the point, a drag moves the box, and the wheel zooms about the pointer; with the crop frame shown the card takes no input. Header value: the zoom readout of the viewport ("FIT" or the true zoom percent) |
+| Navigator (`EditorInspectNavigatorBody.qml`) | The scope's Overview of the whole photograph (512 px on its long edge) at its aspect in a `bgBaseColor` well with a `spaceXs` inset. While the view is zoomed in, a box shows the visible part: a 1 px `textColor` line inside a 1 px black line at 60 percent alpha. In a divider comparison, a 1 px `textColor` line in the box marks the divider. A click centers the view on the point, a drag moves the box, and the wheel zooms about the pointer; with the crop frame shown the card takes no input. While the Detail page shows a region, a dashed box marks it: a 1 px `textColor` dash (3 on, 2 off) inside a 1 px black line at 60 percent alpha (`EditorInspectRegionBox.qml`, shared with the view box). With Locate of the Detail page on, a click centers its region on the point and a drag moves its box; the view stays and the wheel still zooms it. Header value: the zoom readout of the viewport ("FIT" or the true zoom percent) |
 | RGB Parade (`EditorInspectScopeBody.qml`, plot type `rgbParade`) | A scope well: the waveform of R, G, and B side by side, each in a third of the plot, tinted with its `scopeHistogram*Color`. Level lines at 25, 50, and 75 percent in `scopeGridColor`; a 1 px `scopePlotBorderColor` divider between the thirds |
 | Vectorscope (`EditorInspectScopeBody.qml`, plot type `vectorscope`) | A scope well with the largest centered square of the plot: Cb to the right, Cr up, with the luma weights of the display primaries. Each trace cell shows the hue it stands for, its alpha the log density. Graticule: the Cb and Cr axes and the circle of the square in `scopeGridColor`; the skin-tone line (123 degrees from +Cb) and 5 px boxes on the 75 percent targets of R, Y, G, C, B, and M in `scopePlotBorderColor`, each named R, Yl, G, Cy, B, or Mg in `textMutedColor` (data font, `fontSizeMicro`) on its far side from the center, or on its near side when the far side leaves the square. No baseline. Header value: the gain ("1×" or "2×"), a button that toggles it; 2× shows the middle half, and a target outside the square is not drawn |
 
@@ -942,6 +984,26 @@ Rules:
 - In a comparison each side has its own scope tap: side A computes the union of the expanded
   cards that show A (and the Navigator), side B that of the cards that show B. A side that no
   card shows computes nothing; side B then frees its device memory.
+
+### Detail page
+
+The Detail page of the adjustment stack (`EditorDetailPanel.qml`, #1490) follows Look in the
+navbar (`details.svg`). Every node kind keeps its selection on it: the view shows the whole
+pipeline, and the Clarity and Sharpen sections below it belong to the selected Color Grade
+(#1495). The view stays at the top of the page; only the sections below it scroll. With eight
+pages on page 0, the navbar slots (`SlidingIconNav.fitWidth`) shrink below
+`iconButtonHitSizeCompact` when the stack is too narrow for them; the glyph size stays.
+
+| Item | Rule |
+| --- | --- |
+| View (`EditorDetailView.qml`) | No header and no name, under the page title. The edited photograph at 100 or 200 percent: one edited pixel on one physical screen pixel, or on 2 x 2 of them (the device pixel ratio counts; nearest sampling, so an enlarged photo pixel stays a square), in an `EditorViewportItem` of its own, centered in a `bgBaseColor` well with a `spaceXs` inset. A photo smaller than the well is shown whole. The region opens at the middle of what the main view shows, stays through edits, node changes, and a change of magnification, and stops at the crop. A drag of the image moves the photo with the pointer; the arrow keys move it by a tenth of the well, with Shift by half; the main view does not move. The Navigator marks the region with a dashed box |
+| Magnification | A `SegmentedCardSwitcher` (100% / 200%, `fontSizeMicro`) in the top-right corner of the view, `spaceSm` from its edges. The choice stays across images and restarts (QSettings `editor/detailMagnification`) |
+| Height | A grip under the view (a 28 x 3 px bar, `cardBorderColor`, `textMutedColor` on hover and drag; vertical resize cursor) sets the height of the view, from 96 px to a square; the sections below keep at least 120 px. The first open is a square, as large as the page allows. The height stays across images and restarts (QSettings `editor/detailViewHeight`). A 1 px `cardBorderColor` line separates the view from the sections |
+| Focus | A 1 px `textColor` border on the well |
+| Status | Text in the middle of the well (`fontSizeCaption`): "Reading image" in `textMutedColor` until the first frame; a render failure in `dangerColor` on a `bgBaseColor` cover over the last image |
+| Rendering | Only while the page is shown and the stack is expanded; otherwise the view is unloaded, its frames are cancelled, and its presentation target goes. The region stays for the next time. Another photo clears the image; the region opens again at the middle of the view |
+| Clarity, Sharpen (`EditorDetailControls.qml`) | Two `CollapsibleSection`s of `AdjustmentSlider`s. Clarity: Amount, Scale (0 to 100, relative to the long edge), Midtone Emphasis, Edge Protection. Sharpen: Amount, Radius (px), Threshold, Detail, Edge Masking. Each slider writes one `grade_` field of the selected Color Grade; range, default, and step come from the catalog (Amount of a grade -100 to 100). The Post Processing page shows the same component for the DRT/Post finish (fields without `grade_`, Sharpen Amount 0 to 100) |
+| Owner | The name of the selected Color Grade at the right of each section header (`fontSizeCaption`, `textMutedColor`); "Whole Image" on the Post Processing page. With a Develop or DRT selection the sliders are off, show their defaults, and the header says "No Color Grade" |
 
 ### Color probe
 
@@ -1010,6 +1072,12 @@ session, retained QML tree, viewport, and presentation sink.
 The History/Versions rail width (60 px) and rail-button hit (46 px) stay under
 Icon and action geometry; the rail width is not tokenized because it is locked to
 the rail-button optical balance.
+
+### Geometry viewport
+
+When the crop tool is active, fit the editing image with `spaceXl` logical pixels around
+the photograph so a full-frame crop leaves room for the outside corner controls.
+Use the same image placement for the photograph, crop overlay, and pointer input.
 
 ### Scope plot colors
 
@@ -1699,6 +1767,13 @@ button uses `panel_icons/versions.svg` (Tabler `versions`). A custom-drawn
 icon requires a documented reason that no suitable Tabler symbol exists.
 Non-Tabler assets are preserved for established Alcedo-specific actions
 (adjustments, aperture, etc.) and for the history operation set.
+
+  In Geometry > Crop and Rotate, use compact `IconActionButton`s for Rotate Left,
+  Rotate Right, Flip Horizontal, Flip Vertical, and Swap Aspect in that order. The buttons use
+  Tabler `rotate-2`, `rotate-clockwise-2`, `flip-horizontal`, and `flip-vertical`
+  and Tabler `aspect-ratio` for Swap Aspect (user-approved 2026-11-22). Use white strokes at
+  1.5 px. Keep the actions in a wrapping row and give each button its own accessible name.
+  Use `ThemeCheckBox` for Lock aspect ratio below the Aspect menu.
 
 ---
 

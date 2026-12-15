@@ -6,6 +6,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QMetaObject>
+#include <QSaveFile>
 #include <QSettings>
 #include <QThread>
 #include <algorithm>
@@ -33,6 +34,24 @@ namespace alcedo {
 namespace {
 
 using namespace std::chrono_literals;
+
+/// Publish the workspace metadata atomically so a prior reader can reject this revision.
+void WriteProjectMetadata(const std::filesystem::path& path, const nlohmann::json& metadata) {
+  QSaveFile  file(QString::fromStdU16String(path.u16string()));
+  const auto bytes = QByteArray::fromStdString(metadata.dump(4));
+  if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+    throw std::runtime_error("Failed to write project metadata: " +
+                             file.errorString().toStdString());
+  }
+}
+
+void SetProjectMetadataVersion(nlohmann::json& metadata) {
+  metadata["project_file_version"] = std::string(project_pack::kProjectFileVersion);
+  metadata["project_file_min_supported_version"] =
+      std::string(project_pack::kMinSupportedProjectFileVersion);
+  metadata["project_file_max_supported_version"] =
+      std::string(project_pack::kMaxSupportedProjectFileVersion);
+}
 
 constexpr auto kAiSidecarRuntimeStartupTimeout = 60s;
 constexpr auto kJinaClipProfileId              = "jina-clip-v2-int8-multilingual";
@@ -360,11 +379,12 @@ ProjectService::ProjectService(const std::filesystem::path& db_path,
     : db_path_(db_path), meta_path_(meta_path) {
   const auto create_new_project = [this]() {
     storage_ = std::make_shared<Storage>(db_path_);
+    pool_service_ = std::make_shared<ImagePoolService>(storage_, 0);
     RecreateSleeveService(0);
-    pool_service_   = std::make_shared<ImagePoolService>(storage_, 0);
     filter_service_ = std::make_shared<SleeveFilterService>(storage_);
     RegisterSemanticSearchProvider();
     browse_service_  = std::make_shared<AlbumBrowseService>(sleeve_service_, filter_service_);
+    photo_stack_service_ = std::make_shared<PhotoStackService>(storage_);
     package_service_ = std::make_shared<ProjectPackageService>();
     mount_service_   = std::make_shared<MountService>(storage_, sleeve_service_, pool_service_);
 
@@ -408,6 +428,7 @@ void ProjectService::StopAiSidecarRuntime() {
 
 ProjectService::~ProjectService() {
   mount_service_.reset();
+  photo_stack_service_.reset();
   package_service_.reset();
   StopAiSidecarRuntime();
   browse_service_.reset();
@@ -429,23 +450,12 @@ void ProjectService::SaveProject(const std::filesystem::path& meta_path) {
   metadata["db_path"]              = conv::ToBytes(db_path_.wstring());
   metadata["meta_path"]            = conv::ToBytes(meta_path_.wstring());
   metadata["project_uuid"]         = project_uuid_;
-  metadata["project_file_version"] = std::string(project_pack::kProjectFileVersion);
-  metadata["project_file_min_supported_version"] =
-      std::string(project_pack::kMinSupportedProjectFileVersion);
-  metadata["project_file_max_supported_version"] =
-      std::string(project_pack::kMaxSupportedProjectFileVersion);
+  SetProjectMetadataVersion(metadata);
   metadata["start_id"]            = sleeve_service_->GetCurrentID();
   metadata["image_pool_start_id"] = pool_service_->GetCurrentID();
   metadata["data_summary"]        = ComputeProjectDataSummary(*storage_);
 
-  std::ofstream file(meta_path_);
-  if (!file.is_open()) {
-    throw std::runtime_error("Failed to open meta file for writing");
-  }
-  file << metadata.dump(4);
-  file.flush();
-  if (!file) throw std::runtime_error("Failed to write project metadata");
-  file.close();
+  WriteProjectMetadata(meta_path_, metadata);
 }
 
 void ProjectService::RefreshPackageDataSummary(const std::filesystem::path& meta_path,
@@ -479,6 +489,7 @@ void ProjectService::LoadProject(const std::filesystem::path& meta_path) {
 
   nlohmann::json metadata;
   file >> metadata;
+  file.close();
 
   if (!metadata.contains("project_file_version") ||
       !metadata.at("project_file_version").is_string()) {
@@ -543,6 +554,15 @@ void ProjectService::LoadProject(const std::filesystem::path& meta_path) {
           : 0;
 
   storage_ = std::make_shared<Storage>(db_path_);
+
+  // #1535: a damaged photo stack does not stop the open. Library reads show its members as
+  // ordinary photos; ProjectModule reports the stacks in the project_rows_skipped record.
+  damaged_photo_stacks_ = storage_->GetPhotoStackStore().FindDamagedStacks();
+  for (const auto& stack : damaged_photo_stacks_) {
+    qCWarning(diag::projectLog).noquote()
+        << QStringLiteral("project.open.photo_stack_skipped stack=%1 cause=%2")
+               .arg(QString::fromStdString(stack.stack_id), QString::fromStdString(stack.cause));
+  }
 
   // #1015: the metadata start ids are the values of the last save. A database that was written
   // after that save (a mount scan, then an exit without a save) holds larger ids. Each generator
@@ -616,20 +636,29 @@ void ProjectService::LoadProject(const std::filesystem::path& meta_path) {
     }
   }
 
+  pool_service_ = std::make_shared<ImagePoolService>(storage_, image_pool_start_id);
   RecreateSleeveService(start_id);
-  pool_service_   = std::make_shared<ImagePoolService>(storage_, image_pool_start_id);
   filter_service_ = std::make_shared<SleeveFilterService>(storage_);
   RegisterSemanticSearchProvider();
   browse_service_  = std::make_shared<AlbumBrowseService>(sleeve_service_, filter_service_);
+  photo_stack_service_ = std::make_shared<PhotoStackService>(storage_);
   package_service_ = std::make_shared<ProjectPackageService>();
   mount_service_   = std::make_shared<MountService>(storage_, sleeve_service_, pool_service_);
+  // An edit can reach the recovery journal before the packed project is saved. Advance the
+  // workspace metadata before exposing the services that can write that journal.
+  if (metadata.at("project_file_version").get_ref<const std::string&>() !=
+      project_pack::kProjectFileVersion) {
+    SetProjectMetadataVersion(metadata);
+    WriteProjectMetadata(meta_path, metadata);
+  }
 }
 
 void ProjectService::RecreateSleeveService(sl_element_id_t start_id) {
   if (!storage_) {
     throw std::runtime_error("Storage is not initialized");
   }
-  sleeve_service_ = std::make_shared<SleeveServiceImpl>(storage_, db_path_, start_id);
+  sleeve_service_ =
+      std::make_shared<SleeveServiceImpl>(storage_, pool_service_, db_path_, start_id);
 }
 
 void ProjectService::RegisterSemanticSearchProvider() {
