@@ -31,6 +31,7 @@
 #include "storage/query/filter_compiler.hpp"
 #include "storage/query/stats_dimension.hpp"
 #include "storage/store/ai/ai_store.hpp"
+#include "storage/store/edit_history/commit_graph_store.hpp"
 #include "storage/store/image/image_store.hpp"
 #include "storage/store/semantic/semantic_embedding_store.hpp"
 #include "storage/store/semantic/semantic_vector_search.hpp"
@@ -1088,6 +1089,12 @@ void ElementStore::WriteSyncInTransaction(duckorm::Connection&                  
     UpdateElementRows(conn, element);
   }
   if (!deletes.empty()) {
+    CommitGraphStore graphs(conn);
+    for (const auto& element : deletes) {
+      if (element->type_ == ElementType::FILE) {
+        graphs.DeleteGraphForElementInTransaction(element->element_id_);
+      }
+    }
     RemoveElementBatchRows(conn, deletes);
   }
 }

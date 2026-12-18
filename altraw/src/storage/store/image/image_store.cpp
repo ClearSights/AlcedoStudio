@@ -14,6 +14,7 @@
 #include "storage/mapper/duckorm/duckdb_expr.hpp"
 #include "storage/mapper/duckorm/duckdb_orm.hpp"
 #include "storage/mapper/image/image_mapper.hpp"
+#include "storage/mapper/sleeve/element/file_mapper.hpp"
 #include "utils/queue/queue.hpp"
 
 namespace altraw {
@@ -134,6 +135,18 @@ void ImageStore::RemoveImageByType(ImageType type) {
 void ImageStore::UpdateImage(const std::shared_ptr<Image> image) {
   auto db_lock = guard_.Lock();
   image_mapper_.Update(image, image->image_id_);
+}
+
+void ImageStore::ApplyFieldEdit(sl_element_id_t file, image_id_t id,
+                                const std::function<void(Image&)>& edit) {
+  auto lock = guard_.Lock();
+  if (file != 0 && FileMapper(guard_.conn_).GetBoundImageById(file) != id) {
+    throw std::runtime_error("The Library element no longer refers to this image");
+  }
+  auto images = image_mapper_.GetImageById(id);
+  if (images.empty()) throw std::runtime_error("The Library image no longer exists");
+  edit(*images.front());
+  image_mapper_.Update(images.front(), id);
 }
 
 void ImageStore::UpdateImages(

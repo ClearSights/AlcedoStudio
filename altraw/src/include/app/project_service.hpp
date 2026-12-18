@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -17,6 +18,7 @@
 #include "app/project_recovery_store.hpp"
 #include "app/sleeve_filter_service.hpp"
 #include "app/sleeve_service.hpp"
+#include "image/color_label.hpp"
 #include "image_pool_service.hpp"
 #include "sleeve/photo_stack.hpp"
 #include "sleeve/storage.hpp"
@@ -54,6 +56,12 @@ class ProjectService {
   }
   /// Verify the workspace identity or restore it for metadata without a stored UUID.
   void UseRecoveryIdentity(const std::string& uuid);
+  /// Commit the rating and its search value to working DuckDB before returning.
+  void CommitLibraryRating(sl_element_id_t element, image_id_t image, int rating);
+  /// Commit a color label or the delete mark on the file's current image.
+  void CommitLibraryMark(sl_element_id_t element, image_id_t image, std::optional<ColorLabel> color,
+                         bool enabled);
+
   auto GetStorage() const -> std::shared_ptr<Storage> { return storage_; }
 
   auto GetSleeveService() const -> std::shared_ptr<SleeveServiceImpl> { return sleeve_service_; }

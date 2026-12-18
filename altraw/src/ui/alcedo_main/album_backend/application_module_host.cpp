@@ -1144,6 +1144,7 @@ void ApplicationModuleHost::ShutdownModules() {
     if (mount_scans_) {
       mount_scans_->Stop();
     }
+    if (images_) images_->WaitForRatingWrites();
     // A project that the user did not enter (welcome surface preview) has no user changes; its
     // package stays as it is on disk and only the thumbnail cache index is flushed.
     if (project_) {

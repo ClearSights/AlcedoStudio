@@ -410,6 +410,72 @@ TEST_F(RatingTests, StartSetImageRatings_SavesOnWorkerAsBackgroundTask) {
   }
 }
 
+TEST_F(RatingTests, FailedEarlierRatingKeepsLaterPendingValue) {
+  const auto fixture = CreatePopulatedPackedProjectWithImages(temp_dir_, {1, 2});
+  ASSERT_TRUE(fixture);
+  const auto&           first = fixture->images_[0];
+  const auto&           other = fixture->images_[1];
+  ApplicationModuleHost backend;
+  ASSERT_TRUE(LoadPackedProject(backend, fixture->packed_path_));
+  QSignalSpy finished(backend.images(), &ImageController::ImageRatingsFinished);
+  int        completions = 0;
+  QObject::connect(backend.images(), &ImageController::ImageRatingsFinished, &backend,
+                   [&](const QVariantMap& result) {
+                     if (++completions == 1) {
+                       EXPECT_FALSE(result.value("success").toBool());
+                       EXPECT_EQ(ThumbnailRatingByElement(backend, first.element_id_), 5);
+                       EXPECT_EQ(backend.images()
+                                     ->GetImageRating(first.element_id_, first.image_id_)
+                                     .value("rating")
+                                     .toInt(),
+                                 5);
+                     }
+                   });
+  const QVariantMap stale{{"elementId", other.element_id_}, {"imageId", first.image_id_}};
+  ASSERT_TRUE(backend.images()->StartSetImageRatings({stale}, 3).value("started").toBool());
+  ASSERT_TRUE(
+      backend.images()->StartSetImageRatings(RatingTargets({first}), 5).value("started").toBool());
+  while (finished.size() < 2) ASSERT_TRUE(finished.wait(15000));
+  EXPECT_TRUE(finished.at(1).at(0).toMap().value("success").toBool());
+  EXPECT_EQ(ThumbnailRatingByElement(backend, first.element_id_), 5);
+  EXPECT_EQ(ThumbnailRatingByElement(backend, other.element_id_), 2);
+  EXPECT_EQ(ReadPackedImageRating(fixture->packed_path_, first.image_id_, temp_dir_), 5);
+}
+
+TEST_F(RatingTests, RejectedRatingRestoresTheCommittedValue) {
+  const auto fixture = CreatePopulatedPackedProjectWithImages(temp_dir_, {1, 2});
+  ASSERT_TRUE(fixture);
+  const auto&           first = fixture->images_[0];
+  const auto&           other = fixture->images_[1];
+  ApplicationModuleHost backend;
+  ASSERT_TRUE(LoadPackedProject(backend, fixture->packed_path_));
+  QSignalSpy        finished(backend.images(), &ImageController::ImageRatingsFinished);
+  const QVariantMap stale{{"elementId", other.element_id_}, {"imageId", first.image_id_}};
+  ASSERT_TRUE(backend.images()->StartSetImageRatings({stale}, 4).value("started").toBool());
+  EXPECT_EQ(ThumbnailRatingByElement(backend, first.element_id_), 4);
+  ASSERT_TRUE(WaitForSignal(finished, 15000));
+  EXPECT_FALSE(finished.front().front().toMap().value("success").toBool());
+  EXPECT_EQ(ThumbnailRatingByElement(backend, first.element_id_), 1);
+  EXPECT_EQ(ReadPackedImageRating(fixture->packed_path_, first.image_id_, temp_dir_), 1);
+}
+
+TEST_F(RatingTests, ExplicitSaveIncludesEarlierAdmittedRating) {
+  const auto fixture = CreatePopulatedPackedProjectWithImages(temp_dir_, {1});
+  ASSERT_TRUE(fixture);
+  ApplicationModuleHost backend;
+  ASSERT_TRUE(LoadPackedProject(backend, fixture->packed_path_));
+  QSignalSpy saved(backend.project(), &ProjectModule::projectSaveFinished);
+  ASSERT_TRUE(backend.images()
+                  ->StartSetImageRatings(RatingTargets(fixture->images_), 5)
+                  .value("started")
+                  .toBool());
+  ASSERT_TRUE(backend.project()->SaveProject());
+  ASSERT_TRUE(WaitForSignal(saved, 15000));
+  ASSERT_TRUE(saved.front().front().toBool());
+  EXPECT_EQ(ReadPackedImageRating(fixture->packed_path_, fixture->images_[0].image_id_, temp_dir_),
+            5);
+}
+
 TEST_F(RatingTests, ImageMetadata_NormalizesRatingToFiveStarStandard) {
   ExifDisplayMetaData metadata;
   metadata.FromJson({{"Rating", 99}});

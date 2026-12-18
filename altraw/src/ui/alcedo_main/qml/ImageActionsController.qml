@@ -616,30 +616,11 @@ Item {
         const menuTargets = root.resolveMenuTargets()
         const targets = menuTargets.length > 1 ? menuTargets : [root.pendingRatingTarget]
         const result = appModules.libraryMutations.RateTargetsAsUser(targets, normalizedRating)
-        if (result && result.batch === true) {
-            // Batch path: the library shows the new stars at once; the save runs as a
-            // background task and onImageRatingsFinished reports the result.
-            if (result.started === true) {
-                root.pendingRatingTarget = Object.assign({}, root.pendingRatingTarget, {
-                    rating: normalizedRating
-                })
-                return
-            }
-            if (result.message) {
-                host.showSnackbar(result.message)
-            }
-            return
-        }
-        if (result && result.success === true) {
+        if (result && result.started === true) {
             root.pendingRatingTarget = Object.assign({}, root.pendingRatingTarget, {
-                rating: Number(result.rating)
+                rating: normalizedRating
             })
-            if (Number(root.focusedImageTarget.imageId || 0)
-                    === Number(root.pendingRatingTarget.imageId || 0)) {
-                root.refreshFocusedImageInspection()
-            }
-        }
-        if (result && result.message) {
+        } else if (result && result.message) {
             host.showSnackbar(result.message)
         }
     }
@@ -659,6 +640,8 @@ Item {
             const ratedIds = result && result.ratedElementIds ? result.ratedElementIds : []
             const failedIds = result && result.failedElementIds ? result.failedElementIds : []
             const touched = ratedIds.concat(failedIds)
+            if (touched.includes(Number(appModules.editorSession.elementId || 0)))
+                root.editorImageRatingRevision += 1
             for (let i = 0; i < touched.length; ++i) {
                 if (focusedElementId > 0 && Number(touched[i]) === focusedElementId) {
                     root.refreshFocusedImageInspection()
@@ -691,12 +674,11 @@ Item {
             elementId: elementId,
             imageId: imageId
         }], normalizedRating)
-        if (result && result.success === true
+        if (result && result.started === true
                 && Number(root.focusedImageTarget.imageId || 0) === imageId) {
             root.focusedImageTarget = Object.assign({}, root.focusedImageTarget, {
                 rating: Number(result.rating)
             })
-            root.refreshFocusedImageInspection()
         }
         if (result && result.message) {
             host.showSnackbar(result.message)
@@ -729,11 +711,10 @@ Item {
             elementId: Number(root.focusedImageTarget.elementId || root.focusedImageTarget.fileId),
             imageId: Number(root.focusedImageTarget.imageId)
         }], normalizedRating)
-        if (result && result.success === true) {
+        if (result && result.started === true) {
             root.focusedImageTarget = Object.assign({}, root.focusedImageTarget, {
                 rating: Number(result.rating)
             })
-            root.refreshFocusedImageInspection()
         }
         if (result && result.message) {
             host.showSnackbar(result.message)

@@ -13,11 +13,13 @@
 #include <QJsonObject>
 #include <QStringList>
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "app/project_package_backend.hpp"
 #include "app/project_service.hpp"
 #include "app/sleeve_service.hpp"
 #include "automation/automation_protocol.hpp"
@@ -44,13 +46,13 @@ auto ErrorCode(const std::optional<AutomationResponse>& response)
   return response->error->code;
 }
 
-/// Encode a 24x16 JPEG whose pixels depend on @p seed at @p path.
-void WriteJpeg(const QString& path, int seed) {
+/// Encode a 24x16 JPEG whose pixels depend on @p pattern at @p path.
+void WriteJpeg(const QString& path, int pattern) {
   ASSERT_TRUE(QDir().mkpath(QFileInfo(path).absolutePath()));
   constexpr int             kWidth = 24, kHeight = 16, kChannels = 3;
   std::vector<std::uint8_t> pixels(kWidth * kHeight * kChannels);
   for (std::size_t index = 0; index < pixels.size(); ++index) {
-    pixels[index] = static_cast<std::uint8_t>(index * 7 + seed * 31);
+    pixels[index] = static_cast<std::uint8_t>(index * 7 + pattern * 31);
   }
   const std::string file   = path.toStdString();
   auto              output = OIIO::ImageOutput::create(file);
@@ -1150,6 +1152,60 @@ void ImportInto(InProcessAutomationSession& session, const QStringList& paths, d
                 .value("state")
                 .toString(),
             QStringLiteral("succeeded"));
+}
+
+TEST_F(AutomationLibraryCommandsTest, SingleReplyAndBatchTaskWaitForThePackedRatings) {
+  InProcessAutomationSession session;
+  ASSERT_FALSE(session
+                   .CallResult(QStringLiteral("project.create"),
+                               QJsonObject{{"folder", Folder()}, {"name", "rating_publication"}})
+                   .isEmpty());
+  const auto one = QDir(Folder()).filePath(QStringLiteral("one.jpg"));
+  const auto two = QDir(Folder()).filePath(QStringLiteral("two.jpg"));
+  WriteJpeg(one, 1);
+  WriteJpeg(two, 2);
+  ASSERT_NO_FATAL_FAILURE(ImportInto(session, {one, two}, 0));
+  const auto items = session.CallResult(QStringLiteral("library.list")).value("items").toArray();
+  ASSERT_EQ(items.size(), 2);
+  const auto       first  = items.at(0).toObject().value("element_id");
+  const auto       second = items.at(1).toObject().value("element_id");
+  const std::array ids{static_cast<sl_element_id_t>(first.toDouble()),
+                       static_cast<sl_element_id_t>(second.toDouble())};
+  const auto       package       = session.host().project()->handler().package_path();
+
+  const auto       check_package = [&](const char* name, int first_rating, int second_rating) {
+    const auto workspace = temp_dir_ / name;
+    ASSERT_TRUE(std::filesystem::create_directory(workspace));
+    std::filesystem::path db, meta;
+    QString               error;
+    ASSERT_TRUE(project_pack::UnpackProjectToWorkspace(package, workspace, QStringLiteral("check"),
+                                                       &db, &meta, &error))
+        << error.toStdString();
+    ProjectService reopened(db, meta, ProjectOpenMode::kLoadExisting);
+    const auto     rows = reopened.GetAlbumBrowseService()->ReadAlbumFileRows(ids);
+    ASSERT_EQ(rows.size(), 2u);
+    for (const auto& row : rows) {
+      EXPECT_EQ(row.rating_, row.file_id_ == ids[0] ? first_rating : second_rating);
+    }
+  };
+
+  const auto single =
+      session.CallResult(QStringLiteral("library.rate"),
+                         QJsonObject{{"element_ids", QJsonArray{first}}, {"rating", 5}});
+  EXPECT_EQ(single.value("applied_count").toInt(), 1);
+  EXPECT_EQ(single.value("rating").toInt(), 5);
+  ASSERT_NO_FATAL_FAILURE(check_package("single_reply", 5, 0));
+
+  const auto batch =
+      session.CallResult(QStringLiteral("library.rate"),
+                         QJsonObject{{"element_ids", QJsonArray{first, second}}, {"rating", 2}});
+  const auto task = batch.value("task_id").toString();
+  ASSERT_FALSE(task.isEmpty());
+  EXPECT_EQ(session.CallResult(QStringLiteral("tasks.wait"), QJsonObject{{"task_id", task}})
+                .value("state")
+                .toString(),
+            QStringLiteral("succeeded"));
+  ASSERT_NO_FATAL_FAILURE(check_package("batch_finished", 2, 2));
 }
 
 // #1190: the folder commands change the tree through the FolderController edits and answer with

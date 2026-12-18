@@ -117,11 +117,17 @@ class ImagePoolService {
   /// @throws std::runtime_error when the pool manager is not initialized.
   auto Contains(image_id_t image_id) -> bool;
 
+  /// Change only the specified fields in storage, then mirror the committed values in a
+  /// resident image. The deterministic edit cannot call the pool or storage.
+  void ApplyStoredFieldEdit(sl_element_id_t file, image_id_t id,
+                            const std::function<void(Image&)>& edit);
   /// Marks the image @p image_id deleted in the pool, or removes its row when the pool does not
   /// hold it. A row that a file still binds stays (#1528).
   void Remove(image_id_t image_id);
   /// Remove for each id of @p image_ids, with one storage statement.
   void RemoveBatch(std::span<const image_id_t> image_ids);
+  /// Drop cached images whose last persisted file binding was deleted in a Library transaction.
+  void EvictRemovedImages(std::span<const image_id_t> image_ids);
   auto SyncWithStorage() -> ImagePoolSyncStatus;
   /**
    * @brief Pass the images of @p image_ids that have no stored row yet (UNSYNCED in the pool) to

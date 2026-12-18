@@ -355,6 +355,31 @@ auto FileExists(duckorm::Connection conn, sl_element_id_t file_id) -> bool {
   return duckorm::scalar<int64_t>(conn, query).has_value();
 }
 
+constexpr const char* kManualAnnotationIdentity = "manual";
+constexpr const char* kManualAnnotationModel    = "user";
+constexpr const char* kDescribeTaskId           = "describe";
+constexpr const char* kScoreTaskId              = "rate";
+
+void                  FillManualDescriptionIdentity(AiDescription& description) {
+  if (description.task_id_.empty()) description.task_id_ = kDescribeTaskId;
+  if (description.provider_id_.empty()) description.provider_id_ = kManualAnnotationIdentity;
+  if (description.model_id_.empty()) description.model_id_ = kManualAnnotationModel;
+  if (description.prompt_profile_id_.empty()) {
+    description.prompt_profile_id_ = kManualAnnotationIdentity;
+  }
+  if (description.rendition_kind_.empty()) description.rendition_kind_ = kManualAnnotationIdentity;
+}
+
+void FillManualRatingIdentity(AiRating& rating) {
+  if (rating.task_id_.empty()) rating.task_id_ = kScoreTaskId;
+  if (rating.provider_id_.empty()) rating.provider_id_ = kManualAnnotationIdentity;
+  if (rating.model_id_.empty()) rating.model_id_ = kManualAnnotationModel;
+  if (rating.prompt_profile_id_.empty()) rating.prompt_profile_id_ = kManualAnnotationIdentity;
+  if (rating.rendition_kind_.empty()) rating.rendition_kind_ = kManualAnnotationIdentity;
+  if (rating.rubric_id_.empty()) rating.rubric_id_ = kManualAnnotationIdentity;
+  if (rating.rubric_version_.empty()) rating.rubric_version_ = kManualAnnotationIdentity;
+}
+
 }  // namespace
 
 AiStore::AiStore(Database& db_ctrl) : database_(db_ctrl) {
@@ -442,6 +467,33 @@ auto AiStore::GetActiveUnderstanding(sl_element_id_t file_id) const
   return MapUnderstanding(rows.front());
 }
 
+auto AiStore::SetManualCaption(sl_element_id_t file, const std::string& caption) const -> bool {
+  auto guard = database_.GetConnectionGuard();
+  auto lock  = guard.Lock();
+  if (caption.empty() || !FileExists(guard.conn_, file)) {
+    return false;
+  }
+  auto rows        = duckorm::select(guard.conn_, kUnderstandingTable, kSelectUnderstandingFields,
+                                     kSelectUnderstandingFields.size(), ActiveRowOfFile(file));
+  auto description = rows.empty() ? AiDescription{} : MapUnderstanding(rows.front());
+  description.file_id_ = file;
+  description.caption_ = caption;
+  description.active_  = true;
+  FillManualDescriptionIdentity(description);
+
+  EnsureFtsDocumentTable(guard.conn_);
+  {
+    duckorm::Transaction transaction(guard.conn_);
+    duckorm::insert_or_replace(guard.conn_, kUnderstandingTable, &description,
+                               kInsertUnderstandingFields, kInsertUnderstandingFields.size());
+    WriteUnderstandingSearchText(guard.conn_, description);
+    RewriteSearchDocuments(guard.conn_, std::array{file});
+    transaction.commit();
+  }
+  understanding_fts_index_ready_.store(RebuildFtsIndex(guard.conn_));
+  return true;
+}
+
 auto AiStore::HasUnderstandingFtsIndex() const -> bool {
   return understanding_fts_index_ready_.load();
 }
@@ -474,6 +526,25 @@ auto AiStore::UpsertRatingReasons(const AiRating& rating) const -> bool {
   if (!FileExists(guard.conn_, rating.file_id_)) {
     return false;  // no Element row for file_id — refuse the orphan annotation
   }
+  duckorm::insert_or_replace(guard.conn_, kRatingTable, &rating, kInsertRatingFields,
+                             kInsertRatingFields.size());
+  return true;
+}
+
+auto AiStore::SetManualRatingReason(sl_element_id_t file, const std::string& reason) const -> bool {
+  auto guard = database_.GetConnectionGuard();
+  auto lock  = guard.Lock();
+  if (reason.empty() || !FileExists(guard.conn_, file)) {
+    return false;
+  }
+  auto rows       = duckorm::select(guard.conn_, kRatingTable, kSelectRatingFields,
+                                    kSelectRatingFields.size(), ActiveRowOfFile(file));
+  auto rating     = rows.empty() ? AiRating{} : MapRating(rows.front());
+  rating.file_id_ = file;
+  rating.rating_  = 0;
+  rating.reasons_ = reason;
+  rating.active_  = true;
+  FillManualRatingIdentity(rating);
   duckorm::insert_or_replace(guard.conn_, kRatingTable, &rating, kInsertRatingFields,
                              kInsertRatingFields.size());
   return true;

@@ -73,6 +73,8 @@ class ProjectHandler {
   /// Queue an explicit or final save on the writer. Completion runs on the writer thread.
   /// A final save for an unentered project only flushes its thumbnail cache.
   void RequestSave(bool closing, ProjectPackageWriter::Completion completion);
+  /// Queue publication of a committed Library update without waiting on the calling thread.
+  void               RequestPackage(ProjectPackageWriter::Completion completion) const;
   /// Final save for teardown paths that have already stopped the editor and mount scans.
   bool PersistProjectForClose(QString* error);
   /// Closes the loaded project without saving it: clears the project UI state and the project

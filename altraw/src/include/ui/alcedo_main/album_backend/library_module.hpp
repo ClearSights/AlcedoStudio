@@ -406,6 +406,8 @@ class LibraryModule final : public QObject, public IAlbumCatalog {
    *        UI thread only.
    */
   void                   NoteRatingsChanged();
+  /// Consult the admitted rating when a query replaces rows while its write is pending.
+  void SetPendingRatingReader(std::function<std::optional<int>(image_id_t)> reader);
 
   /**
    * @brief The color labels or the Delete mark of loaded photos changed in storage, and their
@@ -496,6 +498,7 @@ class LibraryModule final : public QObject, public IAlbumCatalog {
  private:
   /// Queue one complete expansion update. nullopt toggles from the live choices after key read.
   void ChangeStackExpansion(std::optional<bool> expanded, std::vector<std::string> stack_ids = {});
+  std::function<std::optional<int>(image_id_t)> pending_rating_;
   /// How a submitted refresh changes the shown result.
   enum class RefreshKind : std::uint8_t {
     kReplace,  ///< A new result replaces the shown one (model reset).

@@ -75,8 +75,7 @@ class ImagePoolManager {
   /// allows. The pool grows past its capacity while no entry is evictable.
   void EnsureCapacityForInsert();
   /// True when @p id is unpinned and its Image has no pending write (sync state SYNCED).
-  auto IsEvictable(image_id_t id) -> bool;
-  void EvictByKey(image_id_t id);
+  auto                                                    IsEvictable(image_id_t id) -> bool;
   void Pin(image_id_t id);
   void Unpin(image_id_t id);
 
@@ -90,6 +89,8 @@ class ImagePoolManager {
   void Insert(const std::shared_ptr<Image> img);
   auto CreateAndReturnPinnedEmpty() -> PinnedImageHandle;
   auto PoolContains(const image_id_t& id) -> bool;
+  /// Drop the image and its cache bookkeeping. Outstanding handles retain their image.
+  void EvictByKey(image_id_t id);
 
   auto GetImage(const image_id_t& id) -> std::shared_ptr<Image>;
   auto GetImagePinned(const image_id_t& id) -> std::optional<PinnedImageHandle>;

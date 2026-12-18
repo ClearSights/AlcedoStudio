@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -60,6 +61,9 @@ class ImageStore {
   void RemoveImageByType(const ImageType type);
 
   void UpdateImage(const std::shared_ptr<Image> image);
+  /// Apply an image edit and update its search columns in the same DuckDB write. Validate
+  /// a nonzero file ID against its current image binding while holding the storage lock.
+  void ApplyFieldEdit(sl_element_id_t file, image_id_t id, const std::function<void(Image&)>& edit);
   // Bulk-update a batch of images in a single transaction, keyed by image id.
   void UpdateImages(std::span<const std::pair<image_id_t, std::shared_ptr<Image>>> updates);
   

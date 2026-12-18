@@ -49,6 +49,21 @@ auto ImagePoolService::Contains(image_id_t image_id) -> bool {
   return storage_->GetImageStore().GetImageById(image_id) != nullptr;
 }
 
+void ImagePoolService::ApplyStoredFieldEdit(sl_element_id_t file, image_id_t id,
+                                            const std::function<void(Image&)>& edit) {
+  std::unique_lock lock(pool_lock_);
+  const auto       image = pool_manager_->GetImage(id);
+  if (image && image->GetSyncState() == ImageSyncState::DELETED) {
+    throw std::runtime_error("The Library image is being deleted");
+  }
+  storage_->GetImageStore().ApplyFieldEdit(file, id, edit);
+  if (image) {
+    const auto previous_state = image->GetSyncState();
+    edit(*image);
+    image->MarkSyncState(previous_state);
+  }
+}
+
 void ImagePoolService::Remove(image_id_t image_id) {
   std::unique_lock lock(pool_lock_);
   if (!pool_manager_) {
@@ -99,6 +114,16 @@ void ImagePoolService::RemoveBatch(std::span<const image_id_t> image_ids) {
     } catch (std::exception& e) {
       throw std::runtime_error(std::format(
           "[ERROR] ImagePoolService: Failed to remove images from storage: {}", e.what()));
+    }
+  }
+}
+
+void ImagePoolService::EvictRemovedImages(std::span<const image_id_t> image_ids) {
+  std::unique_lock lock(pool_lock_);
+  auto&            storage = storage_->GetImageStore();
+  for (const auto id : image_ids) {
+    if (pool_manager_->PoolContains(id) && !storage.GetImageById(id)) {
+      pool_manager_->EvictByKey(id);
     }
   }
 }

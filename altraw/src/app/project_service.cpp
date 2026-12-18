@@ -467,6 +467,36 @@ void ProjectService::UseRecoveryIdentity(const std::string& uuid) {
   }
 }
 
+void ProjectService::CommitLibraryRating(sl_element_id_t element, image_id_t image, int rating) {
+  if (image == 0 || rating < ExifDisplayMetaData::kMinRating ||
+      rating > ExifDisplayMetaData::kMaxRating) {
+    throw std::invalid_argument("Invalid Library rating");
+  }
+  pool_service_->ApplyStoredFieldEdit(element, image, [rating](Image& value) {
+    if (!value.has_exif_display_.load()) {
+      ExifDisplayMetaData metadata;
+      if (value.has_exif_json_.load()) metadata.FromJson(value.exif_json_);
+      metadata.rating_ = rating;
+      value.SetExifDisplayMetaData(std::move(metadata));
+    } else {
+      value.exif_display_.rating_ = rating;
+      value.has_exif_json_        = false;
+    }
+  });
+}
+
+void ProjectService::CommitLibraryMark(sl_element_id_t element, image_id_t image,
+                                       std::optional<ColorLabel> color, bool enabled) {
+  if (image == 0) throw std::invalid_argument("Invalid Library mark image");
+  pool_service_->ApplyStoredFieldEdit(element, image, [color, enabled](Image& value) {
+    if (color) {
+      value.SetColorLabel(*color, enabled);
+    } else {
+      value.SetDeleteMark(enabled);
+    }
+  });
+}
+
 void ProjectService::SaveProject(const std::filesystem::path& meta_path) {
   if (!sleeve_service_) {
     throw std::runtime_error("SleeveService is not initialized");

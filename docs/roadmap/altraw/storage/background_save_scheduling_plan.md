@@ -1,7 +1,7 @@
 # Background project save scheduling
 
 - Draft dated 2026-12-11.
-- Implementation status. BS1 is complete. BS2 native recovery is implemented and verified on Windows.
+- Implementation status. BS1 is complete. BS2 and BS3 are complete and verified on Windows.
 - Source audit at upstream `main` revision `e75eb6b56a73ddfdde6ba36cf420a8131eae90ee`.
 - Parent [development roadmap](../../README.md).
 
@@ -148,7 +148,7 @@ build registration, and documentation.
 | --- | --- | --- | --- | ---: | --- |
 | BS1 | One package writer and asynchronous explicit save | App, project lifecycle, package service, automation | Audited main | 1,500–1,850 | Complete |
 | BS2 | Native DuckDB and Mini-Git recovery with project-open choices | App, loader, editor recovery, package backend | BS1 | 1,200–1,900 | Complete |
-| BS3 | Responsive rating input and committed Library changes | Library, image pool, image and folder stores | BS2 | 800–1,300 | Planned |
+| BS3 | Responsive rating input and committed Library changes | Library, image pool, image and folder stores | BS2 | 800–1,300 | Complete |
 | BS4 | Editor checkpoint and asset recovery verification | Editor, pipeline history, mask storage | BS2 | 500–900 | Planned |
 | BS5 | Recoverable import, mount, and semantic commits | Import, mounts, semantic results | BS2–BS4 | 750–1,300 | Planned |
 | BS6 | Timed publication and paced verification | Writer, project status, rating and lifecycle tests | BS1–BS5 | 1,200–1,750 | Planned |
@@ -437,6 +437,39 @@ GUI actions. Keep package completion for commands that depend on it.
 `RecoveredRatingMatchesStoredSearchValue`, and
 `RecoveryPreservesCommittedFolderLinksAndRemovals`. Read the stored values through their
 owners after native recovery and after explicit package publication. Use the BS3 targets below.
+
+#### BS3 completion record (2026-12-18)
+
+Ported from `cbb928426` onto native BS2 at `a53bc8118`. Single and batch GUI ratings
+present the requested value on the Qt thread while one worker commits the image and its
+search columns in DuckDB. A failed rating restores the stored value when the photo has no
+later pending rating. Each accepted rating keeps its existing package publication request.
+Single-photo automation replies and batch tasks wait for publication. Explicit Save waits
+for the admitted Library work through the existing project lifecycle.
+
+Marks and annotations write through the image and AI stores. Folder creation, rename, move,
+links, and removal use the existing Library and Sleeve owners. Removing a file from the catalog
+commits its edit history deletion with its file and orphaned image rows. Source files stay on
+disk. DuckDB restores these transactions when BS2 opens the retained workspace.
+
+```text
+Library rating → optimistic model update → serial DuckDB write → reconcile on Qt
+  → request an immediate package save → finish the task or automation reply
+Storage error → read the stored rating → restore it when no later request is pending
+Abrupt process exit → open the retained database → verify metadata, search and membership
+```
+
+The Windows Release selection passed 108 tests.
+4 tests skipped because their RAW fixtures were unavailable.
+The crash tests verified the stored rating against its Library search columns,
+marks and annotations, folder links, catalog removals, and source file contents. They also
+reopened the explicitly published package. The GUI-side C++ tests drove stale binding failures,
+overlapping requests, and explicit Save during an admitted write. QML tests covered star clicks.
+Stack tests covered ratings and deletion through selection. Tests that inspect or reopen the saved
+stack package wait for the existing save completion signal. Automation verified its reply and
+task completion against the portable package. Logs are under
+`build/tmp/bs3-native-library-edits/`. The storage boundary, console output, and thread checks
+passed. Timed publication and the paced benchmark belong to BS6.
 
 ### BS4 — Editor checkpoints
 
